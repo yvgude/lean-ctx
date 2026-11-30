@@ -837,13 +837,18 @@ pub(in crate::server) async fn reversible_post_process(
     // Gated on `!machine_readable` (short-circuits before the swap) so a
     // json-first call does not consume this once-per-session slot for a tip
     // we would immediately discard; it then surfaces on the next call.
+    // rc7-13: rules steering is for an agent host, an MCP client that named
+    // itself in `initialize`. A caller with no client name (the app over
+    // `/v1/tools/call`, the CLI) parses the answer: it consumes neither slot,
+    // so a named host on the same server still gets its self-heal or tip.
+    let client = server.client_name.read().await.clone();
     if !machine_readable
+        && !client.is_empty()
         && !server
             .rules_stale_checked
             .swap(true, std::sync::atomic::Ordering::Relaxed)
     {
-        let client = server.client_name.read().await.clone();
-        if !client.is_empty() && lean_ctx::rules_inject::check_rules_freshness(&client).is_some() {
+        if lean_ctx::rules_inject::check_rules_freshness(&client).is_some() {
             // Self-heal: auto-refresh the rules on disk instead of asking
             // the user to run setup manually (#2365). The rewrite is
             // idempotent and cheap; run it off the async runtime.

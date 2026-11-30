@@ -5,6 +5,14 @@ use serde_json::{Value, json};
 
 use super::*;
 
+/// A `[cloud]` section with the capture gate on.
+fn capturing() -> lean_ctx_cloud::CloudConfig {
+    lean_ctx_cloud::CloudConfig {
+        auto_capture: true,
+        ..Default::default()
+    }
+}
+
 fn parse(document: &str) -> Value {
     serde_json::from_str(document).expect("one JSON object")
 }
@@ -39,8 +47,8 @@ fn unlink_list_damage_is_the_cloud_status_problem() {
     std::fs::create_dir_all(&project).unwrap();
     let answer = status::of_state(
         &report,
-        store.data_dir(),
-        true,
+        &store,
+        &capturing(),
         Some(project.to_string_lossy().into_owned()),
     );
     let shown: serde_json::Value = serde_json::from_str(&answer.text).unwrap();
@@ -106,8 +114,8 @@ fn unlink_of_a_worktree_is_not_linked_in_the_status_document() {
     let shown = |root: &std::path::Path| -> serde_json::Value {
         let answer = status::of_state(
             &report,
-            store.data_dir(),
-            true,
+            &store,
+            &capturing(),
             Some(root.to_string_lossy().into_owned()),
         );
         serde_json::from_str(&answer.text).unwrap()

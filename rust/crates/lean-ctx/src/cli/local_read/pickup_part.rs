@@ -338,7 +338,7 @@ pub(crate) fn status_of(
     let worker_on = optin_key::bound_optin_key(&session.store).is_some();
     let kept = optin_key::pending_optin_key(&session.store);
     let derived = derive(&optin, &raw, &local);
-    let instance_id = session.instance.instance_id.clone();
+    let instance_id = super::chat_sign::signed_instance_id(&session.instance.instance_id);
     let map = lean_ctx::core::vault_map::VaultMap::load(session.store.data_dir());
     let name_of = |vault_id: &str| vault_name(&map, &raw, vault_id);
     Ok(Pickup {
@@ -585,7 +585,11 @@ pub(crate) fn turn_on(
     if let Some(root) = folder {
         names_vault(signed, &folder_vault(session.store.data_dir(), root)?)?;
     }
-    check_turn_on(signed, key.as_ref(), &session.instance.instance_id)?;
+    check_turn_on(
+        signed,
+        key.as_ref(),
+        &super::chat_sign::signed_instance_id(&session.instance.instance_id),
+    )?;
     // Only a 2xx lifts the kept off and the pause (`worker::send_turn_on`).
     if let Err((status, answer)) = worker::send_turn_on(&session, signed)? {
         let refusal = refused(status, &answer);
@@ -1079,6 +1083,31 @@ mod tests {
             turn_on.body["daily_budget"]
         );
         assert_eq!(vault_name(&VaultMap::default(), &none(), VAULT), None);
+    }
+
+    #[test]
+    fn pickup_turn_on_of_a_1x_enrolment_signs_the_dashed_uuid() {
+        // rc4-82: `pickup` and `check_turn_on` sign and check this id.
+        let instance_id =
+            super::super::chat_sign::signed_instance_id("inst_3f1c2b6a8d4e4a7b9c105e2f6a7b8c09");
+        assert_eq!(instance_id, INSTANCE);
+        let turn_on = proposal(
+            &optin(none()),
+            vec![VAULT.into()],
+            None,
+            &instance_id,
+            &no_names,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(
+            turn_on
+                .signing_input
+                .contains(&format!("\"instance_id\":\"{INSTANCE}\"")),
+            "{}",
+            turn_on.signing_input
+        );
+        assert!(!turn_on.signing_input.contains("inst_"));
     }
 
     #[test]

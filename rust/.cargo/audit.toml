@@ -13,4 +13,9 @@ ignore = [
     # lettre (RUSTSEC-2026-0141). Only affects the Boring TLS backend; we build
     # with rustls.
     "RUSTSEC-2026-0141",
+    # curve25519-dalek 4.1.3 (RUSTSEC-2026-0620). Only the AVX-512 backend is
+    # affected, compiled on nightly with --cfg curve25519_dalek_backend="simd";
+    # engine CI, releases and Homebrew bottles are stable and set no such cfg.
+    # Drop with the ed25519-dalek 3 / curve25519-dalek 5.1 upgrade (as deny.toml).
+    "RUSTSEC-2026-0620",
 ]

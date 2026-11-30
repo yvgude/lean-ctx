@@ -129,6 +129,9 @@ pub struct Account {
     /// a handle must not stop the card from being read.
     #[serde(default)]
     pub handle: Option<String>,
+    /// rc3-9: the owner's sign-in address; only Clouds since p37 !543 send it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -557,6 +560,12 @@ mod tests {
         nameless["account"]["handle"] = Value::Null;
         let card = card_from(200, nameless).unwrap();
         assert_eq!(card.account.handle, None);
+        assert_eq!(card.account.email, None);
+        // rc3-9: a Cloud since p37 !543 names the owner's sign-in address.
+        let mut named = fixture("routes/instance_card.response.json");
+        named["account"]["email"] = json!("dana@example.test");
+        let card = card_from(200, named).unwrap();
+        assert_eq!(card.account.email.as_deref(), Some("dana@example.test"));
         assert!(card_from(404, json!({"error": {"code": "not_found"}})).is_err());
     }
 

@@ -36,7 +36,7 @@ default-members = [".", "crates/lean-ctx", "crates/lean-ctx-hooks", "crates/lean
 # split upward out of the Engine can sit between the two.
 [package]
 name = "lean-ctx-engine"
-version = "3.12.8"
+version = "3.12.9"
 edition = "2024"
 autobins = false
 # Integration tests are listed below: one binary instead of one per
@@ -154,9 +154,9 @@ grammar-julia = ["tree-sitter", "lean-ctx-syntax/grammar-julia"]
 wasm = ["dep:wasmi"]
 
 [dependencies]
-lean-ctx-ocla = { path = "crates/lean-ctx-ocla", version = "8.0.0" }
-lean-ctx-protocol = { path = "crates/lean-ctx-protocol", version = "0.8.0" }
-lean-ctx-workgraph = { path = "crates/lean-ctx-workgraph", version = "0.4.0" }
+lean-ctx-ocla = { path = "crates/lean-ctx-ocla", version = "10.0.0" }
+lean-ctx-protocol = { path = "crates/lean-ctx-protocol", version = "0.10.0" }
+lean-ctx-workgraph = { path = "crates/lean-ctx-workgraph", version = "0.6.0" }
 lean-ctx-patterns = { path = "crates/lean-ctx-patterns", version = "0.1.0" }
 lean-ctx-compress = { path = "crates/lean-ctx-compress", version = "0.1.0" }
 lean-ctx-fs = { path = "crates/lean-ctx-fs", version = "0.2.1" }

@@ -313,12 +313,23 @@ fn chat_key_missing() -> Failure {
     )
 }
 
-/// This machine's Cloud store, Instance id and bound chat key.
+/// This machine's Cloud store, Instance id and bound chat key. The id is
+/// the one the Cloud verifies with (the dashed lowercase UUID): a 1.x
+/// enrolment stores `inst_<32 hex>`, and signing that spelling made the
+/// Cloud refuse every post (rc4-82).
 fn connected() -> Result<(CloudStore, String, Option<ChatKeyCheck>), Failure> {
     let store = CloudStore::open()?;
     let instance = store.instance()?.ok_or(CloudError::NotConnected)?;
-    let check = ChatKeyCheck::load(&store, &instance.instance_id);
-    Ok((store, instance.instance_id, check))
+    let instance_id = signed_instance_id(&instance.instance_id);
+    let check = ChatKeyCheck::load(&store, &instance_id);
+    Ok((store, instance_id, check))
+}
+
+/// The instance id a person signature covers: the dashed lowercase UUID the
+/// Cloud verifies with (`instance_id.to_string()`), whatever the spelling
+/// stored at enrolment.
+pub(crate) fn signed_instance_id(stored: &str) -> String {
+    lean_ctx_cloud::workers::canonical_instance_id(stored)
 }
 
 /// Whether `chat.prepare` is offered: a chat key is bound to the connected
@@ -780,6 +791,47 @@ mod tests {
         )
         .unwrap();
         B64URL.encode(key.sign(&input).to_bytes())
+    }
+
+    /// rc4-82: a 1.x enrolment stores `inst_<32 hex>`; the Cloud verifies
+    /// with the dashed lowercase UUID (p37 `team_chat_engine.rs`).
+    const STORED_1X: &str = "inst_3F1C2B6A8D4E4A7B9C105E2F6A7B8C09";
+
+    #[test]
+    fn signed_instance_id_is_the_dashed_uuid_for_a_1x_enrolment() {
+        assert_eq!(signed_instance_id(STORED_1X), INSTANCE);
+        assert_eq!(
+            signed_instance_id("inst_3f1c2b6a8d4e4a7b9c105e2f6a7b8c09"),
+            INSTANCE
+        );
+        assert_eq!(signed_instance_id(INSTANCE), INSTANCE);
+    }
+
+    #[test]
+    fn a_1x_enrolment_signs_and_checks_the_dashed_uuid() {
+        let frame = rest_signed_object_post("CH_1", &post_frame());
+        let instance_id = signed_instance_id(STORED_1X);
+        let input = lean_ctx_cloud::consent::person_sign::signing_input(
+            PERSON_PUBLISH_DOMAIN,
+            &Value::Object(frame.clone()),
+            &instance_id,
+        )
+        .unwrap();
+        let text = String::from_utf8(input).unwrap();
+        assert!(
+            text.contains(&format!("\"instance_id\":\"{INSTANCE}\"")),
+            "{text}"
+        );
+        assert!(!text.contains("inst_"), "{text}");
+        // What the Cloud verifies (the dashed UUID) is what the check admits.
+        let key = key();
+        let mut check = check(&key);
+        check.instance_id = instance_id;
+        assert!(check.admits(
+            PERSON_PUBLISH_DOMAIN,
+            &Value::Object(frame.clone()),
+            &sign(&key, &frame)
+        ));
     }
 
     fn post_frame() -> Map<String, Value> {

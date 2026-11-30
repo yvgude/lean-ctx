@@ -153,6 +153,10 @@ pub struct CloudCliStatusV1 {
     /// only while the team is stopped and this person may release it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub step_up_url: Option<String>,
+    /// 1.9 (rc3-9): the linked account as the Cloud's instance card names it;
+    /// absent before the first card, after a disconnect and from older Clouds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<CloudStatusUserV1>,
 }
 
 /// A member that is present, even as `null` (`Some(None)`); absent is `None`.
@@ -185,6 +189,13 @@ pub struct CloudStatusTeamStopV1 {
     pub cache: String,
     /// Seconds since the Cloud answered; `null` when unknown.
     pub age_s: Option<u64>,
+}
+
+/// `user` of `cloud status --json` (1.9, rc3-9).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CloudStatusUserV1 {
+    /// The account's sign-in address (C0 E44 `account.email`).
+    pub email: String,
 }
 
 /// `company` of `cloud status --json` (1.8).
@@ -273,6 +284,7 @@ impl CloudCliStatusV1 {
             org_slug: None,
             company: None,
             step_up_url: None,
+            user: None,
         }
     }
 }

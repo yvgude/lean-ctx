@@ -1240,4 +1240,44 @@ mod tests {
         let page = json!({"team": "acme", "released": false, "step_up_url": "https://cloud.leanctx.com/o/acme/stop/"});
         assert!(human(RELEASE, &page).ends_with("https://cloud.leanctx.com/o/acme/stop/"));
     }
+
+    /// rc4-87: LeanCTX Code reads the stop banner from the Local Read
+    /// status (`cloud status --json --contract local-read/1`,
+    /// `/v1/local/status`); it carries the same `team_stop`, `role` and
+    /// `org_slug` as plain `cloud status --json`.
+    #[test]
+    fn the_local_read_status_carries_the_team_stop_of_plain_status() {
+        let (_dir, store) = enrolled("https://cloud.example.test");
+        let config = lean_ctx_cloud::config::CloudConfig::default();
+        wire::keep(&store, Some(&wire::decode(&stopped()).unwrap()));
+        let mut report =
+            lean_ctx_cloud::status::report(&store, &config, lean_ctx_time::UtcDateTime::now());
+        report.instance = store.instance().unwrap();
+        report.problem = None;
+        report.lease_state = Some(lean_ctx_protocol::cloud::lease::LeaseState::Valid);
+        assert!(report.connected());
+
+        let local: Value = serde_json::from_str(
+            &super::super::status::of_state(&report, &store, &config, None).text,
+        )
+        .unwrap();
+        let mut plain = report.cli_status();
+        fill_status(&mut plain, &store, &config);
+        let plain = serde_json::to_value(&plain).unwrap();
+
+        assert_eq!(local["kind"], "cloud.status");
+        assert_eq!(local["team_stop"]["active"], true, "{local}");
+        assert_eq!(local["role"], "admin");
+        assert_eq!(local["org_slug"], "acme");
+        // `age_s` may tick between the two reads; everything else is equal.
+        let without_age = |doc: &Value| {
+            let mut stop = doc["team_stop"].clone();
+            stop.as_object_mut().unwrap().remove("age_s");
+            stop
+        };
+        assert_eq!(without_age(&local), without_age(&plain));
+        for field in ["role", "org_slug", "company", "step_up_url"] {
+            assert_eq!(local[field], plain[field], "{field}");
+        }
+    }
 }

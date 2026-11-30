@@ -3551,6 +3551,13 @@ and so do the three kinds above. A failed refresh keeps the last answer.
 - `step_up_url`: the release page, only while the team is stopped.
 
 Apart from `age_s`, the members are deterministic functions of the kept answer (#498).
+
+`user` (`CloudCliStatusV1` 1.9, rc3-9): `{email}`, the linked account's sign-in address
+as the Cloud's instance card (C0 E44 `account.email`) last named it. The engine keeps it
+with the account record in `<data>/account.json` when the card is read, and status reads
+only that file. Absent when not connected, before the first card, and from a Cloud whose
+card does not name it. Status never calls the Cloud for it.
+
 Text `cloud status` adds a `Team stop:` line only while the kept answer says the team
 is stopped, and marks it when the answer is stale.
 
