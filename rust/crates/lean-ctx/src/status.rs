@@ -7,7 +7,7 @@ pub struct StatusReport {
     pub schema_version: u32,
     pub generated_at: UtcDateTime,
     pub version: String,
-    pub setup_report: Option<lean_ctx::core::setup_report::SetupReport>,
+    pub setup_report: Option<lean_ctx_ext::core::setup_report::SetupReport>,
     pub doctor_compact_passed: u32,
     pub doctor_compact_total: u32,
     pub mcp_targets: Vec<McpTargetStatus>,
@@ -80,11 +80,12 @@ fn build_status_report() -> Result<(StatusReport, std::path::PathBuf), String> {
     let errors: Vec<String> = Vec::new();
 
     let setup_report = {
-        let path = lean_ctx::core::setup_report::SetupReport::default_path()?;
+        let path = lean_ctx_ext::core::setup_report::SetupReport::default_path()?;
         if path.exists() {
             match std::fs::read_to_string(&path) {
                 Ok(s) => {
-                    match serde_json::from_str::<lean_ctx::core::setup_report::SetupReport>(&s) {
+                    match serde_json::from_str::<lean_ctx_ext::core::setup_report::SetupReport>(&s)
+                    {
                         Ok(r) => Some(r),
                         Err(e) => {
                             warnings.push(format!("setup report parse error: {e}"));
@@ -148,7 +149,7 @@ fn build_status_report() -> Result<(StatusReport, std::path::PathBuf), String> {
 
     let rules_targets = lean_ctx::rules_inject::collect_rules_status(&home);
 
-    let path = lean_ctx::core::setup_report::status_report_path()?;
+    let path = lean_ctx_ext::core::setup_report::status_report_path()?;
 
     let report = StatusReport {
         schema_version: 1,

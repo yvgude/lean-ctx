@@ -16,8 +16,8 @@ fn tracker_tests() -> std::sync::MutexGuard<'static, ()> {
 /// must pass output through unfiltered.
 #[test]
 fn missing_task_text_profile_passes_output_through() {
-    use lean_ctx::core::decision_loop_runtime::DecisionLoopRuntime;
     use lean_ctx::core::triage::TriageEngine;
+    use lean_ctx_ext::core::decision_loop_runtime::DecisionLoopRuntime;
 
     let runtime = DecisionLoopRuntime::with_triage(TriageEngine::default());
     runtime.on_tool_start("ctx_read", None, "gate-no-task-text", "agent");

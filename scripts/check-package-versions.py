@@ -72,9 +72,10 @@ LOCKSTEP_CRATES = [
     "rust/crates/lean-ctx-hooks/Cargo.toml",
     "rust/crates/lean-ctx-shell-policy/Cargo.toml",
     "rust/crates/lean-ctx-apps/Cargo.toml",
+    "rust/crates/lean-ctx-engine-ext/Cargo.toml",
 ]
 LOCKSTEP_NAMES = ("lean-ctx-engine", "lean-ctx-cloud", "lean-ctx-proxy", "lean-ctx-server", "lean-ctx-hooks",
-                 "lean-ctx-shell-policy", "lean-ctx-apps")
+                 "lean-ctx-shell-policy", "lean-ctx-apps", "lean-ctx-engine-ext")
 LOCKSTEP_PIN = re.compile(
     r'^(' + "|".join(map(re.escape, LOCKSTEP_NAMES)) + r')\s*=\s*\{[^}\n]*version\s*=\s*"=([^"]+)"',
     re.M,

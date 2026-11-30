@@ -24,7 +24,7 @@ use lean_ctx::core::cache::ReuseOutcome;
 /// Backed by the shared `core::path_locks` registry so reads and edits of the
 /// same path coordinate through a single mutex (see issue #320).
 fn per_file_lock(path: &str) -> Arc<Mutex<()>> {
-    lean_ctx::core::path_locks::per_file_lock(path)
+    lean_ctx_ext::core::path_locks::per_file_lock(path)
 }
 
 pub struct CtxReadTool;
@@ -189,7 +189,7 @@ impl CtxReadTool {
             fresh = true;
         }
         let aggressiveness =
-            lean_ctx::core::aggressiveness::effective(get_f64(args, "aggressiveness"));
+            lean_ctx_ext::core::aggressiveness::effective(get_f64(args, "aggressiveness"));
         let protect = get_str_array(args, "protect").unwrap_or_default();
         // One-knob UX: when the caller sets aggressiveness without pinning a mode,
         // route through the proven density path at the mapped target. An explicit
@@ -198,7 +198,8 @@ impl CtxReadTool {
             // SSOT mode construction via the typed `ReadMode` (#528): the typed
             // `Density` Display emits the same `density:0.NN` the pipeline parses.
             mode = crate::tools::ctx_read::ReadMode::Density(
-                lean_ctx::core::aggressiveness::AggressivenessProfile::from_level(a).density_target,
+                lean_ctx_ext::core::aggressiveness::AggressivenessProfile::from_level(a)
+                    .density_target,
             )
             .to_string();
         }
@@ -1266,7 +1267,7 @@ impl CtxReadTool {
                 .as_ref()
                 .map(|c| c.blocking_read().clone())
                 .unwrap_or_default();
-            lean_ctx::core::rule_discovery::rules_suffix_for_read(
+            lean_ctx_ext::core::rule_discovery::rules_suffix_for_read(
                 path,
                 &ctx.project_root,
                 &client_id,
@@ -1286,9 +1287,11 @@ impl CtxReadTool {
             warnings.push(w.as_str());
         }
         let file_summary = extract_file_summary(&output, path);
-        // Decisions in scope (`.leanctx/decisions`): foreign content like graph hints.
+        // Decisions in scope (`.leanctx/decisions`) and hotspot hints (§39):
+        // foreign content like graph hints.
         let graph_suffix = graph_hint.map(|h| format!("\n{h}")).unwrap_or_default()
-            + &lean_ctx::core::decisions::suffix_for_read(path);
+            + &lean_ctx_ext::core::decisions::suffix_for_read(path)
+            + &lean_ctx_ext::core::hotspots::suffix_for_read(path);
         // #977: notices (mode override, budget, delta) go BEFORE the
         // payload so client-side truncation of large outputs cannot hide them.
         let final_output = if !warnings.is_empty() {

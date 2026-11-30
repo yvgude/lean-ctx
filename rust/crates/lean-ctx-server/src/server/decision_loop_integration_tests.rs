@@ -11,7 +11,8 @@
 use rmcp::model::CallToolRequestParams;
 use serde_json::{Value, json};
 
-use lean_ctx::core::{decision_loop_runtime::DecisionLoopRuntime, session::EvidenceKind};
+use lean_ctx::core::session::EvidenceKind;
+use lean_ctx_ext::core::decision_loop_runtime::DecisionLoopRuntime;
 
 fn request(name: &str, arguments: Value) -> CallToolRequestParams {
     CallToolRequestParams::new(name.to_owned()).with_arguments(

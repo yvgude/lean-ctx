@@ -385,16 +385,17 @@ fn handle_export(
     }
     {
         let requested_privacy =
-            lean_ctx::core::ccp_session_bundle::BundlePrivacyV1::parse(opts.privacy);
-        if requested_privacy == lean_ctx::core::ccp_session_bundle::BundlePrivacyV1::Full
+            lean_ctx_ext::core::ccp_session_bundle::BundlePrivacyV1::parse(opts.privacy);
+        if requested_privacy == lean_ctx_ext::core::ccp_session_bundle::BundlePrivacyV1::Full
             && lean_ctx::core::roles::active_role_name() != "admin"
         {
             return "ERROR: privacy=full requires role 'admin'.".to_string();
         }
 
         let bundle =
-            lean_ctx::core::ccp_session_bundle::build_bundle_v1(session, requested_privacy);
-        let json = match lean_ctx::core::ccp_session_bundle::serialize_bundle_v1_pretty(&bundle) {
+            lean_ctx_ext::core::ccp_session_bundle::build_bundle_v1(session, requested_privacy);
+        let json = match lean_ctx_ext::core::ccp_session_bundle::serialize_bundle_v1_pretty(&bundle)
+        {
             Ok(s) => s,
             Err(e) => return e,
         };
@@ -444,7 +445,7 @@ fn handle_export(
             if let Err(e) = lean_ctx::core::pathjail::enforce_writable(&jailed) {
                 return format!("Export write failed: {e}");
             }
-            if let Err(e) = lean_ctx::core::ccp_session_bundle::write_bundle_v1(
+            if let Err(e) = lean_ctx_ext::core::ccp_session_bundle::write_bundle_v1(
                 &root_path, &candidate, &jailed, &json,
             ) {
                 return format!("Export write failed: {e}");
@@ -519,7 +520,7 @@ fn handle_import(
             Err(e) => return e,
         };
 
-        let bundle = match lean_ctx::core::ccp_session_bundle::read_bundle_v1(&jailed) {
+        let bundle = match lean_ctx_ext::core::ccp_session_bundle::read_bundle_v1(&jailed) {
             Ok(b) => b,
             Err(e) => return format!("Import failed: {e}"),
         };
@@ -543,7 +544,7 @@ fn handle_import(
         }
 
         let mut candidate = session.clone();
-        let report = lean_ctx::core::ccp_session_bundle::import_bundle_v1_into_session(
+        let report = lean_ctx_ext::core::ccp_session_bundle::import_bundle_v1_into_session(
             &mut candidate,
             &bundle,
             Some(&root),
@@ -869,7 +870,7 @@ fn handle_diff(value: Option<&str>) -> String {
 
         match (load(id_a), load(id_b)) {
             (Some(a), Some(b)) => {
-                let d = lean_ctx::core::session_diff::diff_sessions(&a, &b);
+                let d = lean_ctx_ext::core::session_diff::diff_sessions(&a, &b);
                 match format {
                     "json" => d.format_json(),
                     _ => d.format_summary(),
@@ -886,7 +887,7 @@ fn handle_output_stats() -> String {
         let snap = lean_ctx::core::output_verification::stats_snapshot();
         let mut out = snap.format_compact();
         // Agent-output echo summary (#501).
-        let echo = lean_ctx::core::output_echo::load_stats();
+        let echo = lean_ctx_ext::core::output_echo::load_stats();
         if !echo.reports.is_empty() {
             out.push_str(&format!(
                 "\nOutput echo: {:.0}% avg over last {} replies ({} analyzed total)",

@@ -13,7 +13,7 @@
 use serde_json::json;
 
 use super::helpers::{detect_project_root_for_dashboard, extract_query_param};
-use lean_ctx::core::context_snapshot;
+use lean_ctx_ext::core::context_snapshot;
 
 pub(super) fn handle(
     path: &str,

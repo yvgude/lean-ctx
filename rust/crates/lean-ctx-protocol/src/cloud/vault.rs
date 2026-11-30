@@ -36,8 +36,8 @@ pub const VAULT_MATCH_REQUEST_SCHEMA: &str = "leanctx.cloud.vault-match-request/
 pub const VAULT_MATCH_SCHEMA: &str = "leanctx.cloud.vault-match/v1";
 
 /// Why a vault that says it is sealed is refused.
-pub const SEALED_VAULT_UNSUPPORTED: &str = "LeanCTX Cloud sent a sealed vault, but sealed vaults are not \
-     supported; self-host LeanCTX Cloud or use a private cloud to keep content off the shared service";
+pub const SEALED_VAULT_UNSUPPORTED: &str = "The Cloud sent a sealed vault, but sealed vaults are not \
+     supported; run your own Cloud server or a private cloud to keep content off the shared service";
 
 /// Longest vault label, in characters.
 pub const MAX_VAULT_LABEL_CHARS: usize = 64;

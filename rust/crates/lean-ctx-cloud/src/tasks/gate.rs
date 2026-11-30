@@ -900,7 +900,7 @@ fn judge_cargo_run(
 /// The reason of the Instance's record when everything it checks holds.
 fn awaiting_ci_reason(artifact: &str) -> String {
     format!(
-        "locked paths unchanged and the gate's rerun green at {}; the Instance does not read CI, so LeanCTX Cloud completes this record with ci (§5.1)",
+        "locked paths unchanged and the gate's rerun green at {}; the Instance does not read CI, so the Cloud completes this record with ci (§5.1)",
         &artifact[..12]
     )
 }

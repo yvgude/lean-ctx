@@ -4,7 +4,7 @@
 //! (#539); they stay accepted as no-ops until their announced removal
 //! (DEPRECATIONS.toml `cli-learning-export-import`).
 
-use lean_ctx::core;
+use lean_ctx_ext::core;
 
 /// What `learning export|import` answers since the calibration was retired.
 const RETIRED_NOTE: &str = "is retired and has no effect: the LITM placement calibration it \

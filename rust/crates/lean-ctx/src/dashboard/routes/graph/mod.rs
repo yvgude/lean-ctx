@@ -37,7 +37,7 @@ fn open_graph(
     root: &str,
 ) -> Result<lean_ctx::core::graph_provider::OpenGraphProvider, (&'static str, &'static str, String)>
 {
-    lean_ctx::core::graph_coordinator::get_or_start_build(root)
+    lean_ctx_ext::core::graph_coordinator::get_or_start_build(root)
         .map_err(|progress| building_response(&progress))
 }
 
@@ -45,7 +45,7 @@ fn open_graph(
 /// being built in the background (#452). The dashboard polls the same route and
 /// renders the data once it returns `200`.
 fn building_response(
-    progress: &lean_ctx::core::graph_coordinator::GraphBuildProgress,
+    progress: &lean_ctx_ext::core::graph_coordinator::GraphBuildProgress,
 ) -> (&'static str, &'static str, String) {
     let json =
         serde_json::to_string(progress).unwrap_or_else(|_| "{\"status\":\"building\"}".to_string());

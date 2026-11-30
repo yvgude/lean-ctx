@@ -15,9 +15,9 @@ use super::{
     is_shell_tool, payload, read_stdin_with_timeout, resolve_binary, safe_commands, shell_quote,
     shell_tokenize,
 };
-use lean_ctx::compound_lexer;
 use lean_ctx::core::debug_log::{self, Route};
-use lean_ctx::rewrite_registry;
+use lean_ctx_ext::compound_lexer;
+use lean_ctx_ext::rewrite_registry;
 
 /// Decide the rewrite hook's stdout (a rewrite, a deny or a neutral pass-through) without
 /// printing, so `handle_rewrite` can run it under the fail-open timeout (#1035).
@@ -271,9 +271,9 @@ fn powershell_output(
 /// hooks are plain CLI processes without a Tokio reactor, so
 /// `append_best_effort` (spawn_blocking) is unavailable here.
 fn record_native_passthrough() {
-    if let Ok(store) = lean_ctx::core::metering::MeterStore::from_data_dir() {
-        let _ = store.append(&lean_ctx::core::metering::MeterEntry::new(
-            lean_ctx::core::metering::NATIVE_PASSTHROUGH_TOOL,
+    if let Ok(store) = lean_ctx_ext::core::metering::MeterStore::from_data_dir() {
+        let _ = store.append(&lean_ctx_ext::core::metering::MeterEntry::new(
+            lean_ctx_ext::core::metering::NATIVE_PASSTHROUGH_TOOL,
             0,
             0,
             0,
@@ -509,6 +509,11 @@ pub(super) fn classify_rewrite(cmd: &str, binary: &str) -> Option<Rewrite> {
         return Some(Rewrite::for_original(cmd, rewritten));
     }
 
+    // gh-2277: `[cd <dir> &&] cat <file> | head|tail -n N` reads like `head`.
+    if let Some(rewritten) = super::pipe_rewrite::classify_cat_pipe(cmd, binary) {
+        return Some(Rewrite::for_original(cmd, rewritten));
+    }
+
     if let Some(rewritten) = build_rewrite_compound(cmd, binary) {
         return Some(Rewrite::for_original(cmd, rewritten));
     }
@@ -562,7 +567,7 @@ pub(super) fn passes_rewrite_guards(cmd: &str, binary: &str) -> bool {
     // would bury the flag inside a string literal where is_disabled() can't
     // see it. Skip rewrite entirely. (#1320)
     {
-        let stripped = lean_ctx::rewrite_registry::strip_env_prefix(cmd);
+        let stripped = lean_ctx_ext::rewrite_registry::strip_env_prefix(cmd);
         if stripped.len() != cmd.len() {
             let prefix_part = &cmd[..cmd.len() - stripped.len()];
             if prefix_part.contains("LEAN_CTX_DISABLED") || prefix_part.contains("LEAN_CTX_NO_HOOK")
@@ -1069,6 +1074,10 @@ pub(super) fn parse_head_tail_args<'a>(args: &[&'a str]) -> (Option<LineCount>, 
                 n = Some(LineCount::Plain(num));
             }
             i += 1;
+        } else if path.is_some() {
+            // gh-2277: `head -n 5 a b` prints both files with headers; no
+            // single read stands in for it (it used to read only `b`).
+            return (n, None);
         } else {
             path = Some(args[i]);
             i += 1;

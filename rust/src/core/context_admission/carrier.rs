@@ -157,7 +157,9 @@ pub fn admit_carrier_text(
 /// [`admit_carrier_text`] under one caller-captured policy snapshot, so the
 /// policy a copy is bound to is the one it was admitted under. Notes
 /// nothing: its callers admit text for a store, outside the call's ledger.
-pub(crate) fn admit_carrier_text_under(
+// pub only for lean-ctx-engine-ext; not public API
+#[doc(hidden)]
+pub fn admit_carrier_text_under(
     text: &str,
     policy: Option<&AdmissionPolicy>,
     class: &super::origin::SourceClass,
@@ -191,7 +193,9 @@ pub fn admit_relayed_text(
 /// The class a copy entering or leaving a derived store is checked under:
 /// the store keeps text a reader admitted before; whoever serves it again
 /// admits it under its own class at serve time.
-pub(crate) const STORED: super::origin::SourceClass = super::origin::SourceClass::Project;
+// pub only for lean-ctx-engine-ext; not public API
+#[doc(hidden)]
+pub const STORED: super::origin::SourceClass = super::origin::SourceClass::Project;
 
 /// [`admit_carrier_text`] for text entering a derived store: restricted
 /// content is delivered to its reader but never persisted (E3).

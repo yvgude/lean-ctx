@@ -1844,3 +1844,54 @@ fn the_archive_download_gets_its_own_transfer_bound() {
     let bits = super::manifest::MAX_ARCHIVE as u64 * 8;
     assert!(bits / archive.as_secs() < 1_000_000);
 }
+
+/// A build without the runtime channel (development or source build) says
+/// the runtime is not offered, never a policy rejection or argument error:
+/// with no configuration, and with the production configuration an
+/// official build wrote.
+#[test]
+fn a_build_without_the_channel_reports_not_offered() {
+    let data = crate::core::data_dir::isolated_data_dir();
+    if super::bootstrap::offers_channel() {
+        return; // this test binary carries a bundled channel
+    }
+    let sync = [
+        "sync-configured".to_string(),
+        "--accept-proprietary".to_string(),
+    ];
+    let error = super::run(&sync).unwrap_err();
+    assert!(matches!(error, super::InstallError::NotOffered), "{error}");
+    assert_eq!(error.to_string(), "Runtime is not offered by this build");
+
+    let root = data.path().join("intelligence-runtime-production");
+    crate::core::config::Config::update_global(|config| {
+        let runtime = &mut config.intelligence_runtime;
+        runtime.staging = false;
+        runtime.root = root.to_string_lossy().into_owned();
+        runtime.channel_url = "https://runtime.example.invalid/channel.json".into();
+        runtime.channel_signature_url = "https://runtime.example.invalid/channel.sig".into();
+        runtime.channel_root_key_hex = "11".repeat(32);
+    })
+    .unwrap();
+    for args in [vec!["status".to_string()], sync.to_vec()] {
+        let error = super::run(&args).unwrap_err();
+        assert!(
+            matches!(error, super::InstallError::NotOffered),
+            "{args:?}: {error}"
+        );
+    }
+}
+
+#[test]
+fn stale_channel_catalog_has_its_own_error() {
+    let now = 1_800_000_000_000_u64;
+    assert!(super::catalog::fresh_for(now + 60_000, now).is_ok());
+    assert!(super::catalog::fresh_for(now + 7 * 24 * 60 * 60 * 1000, now).is_ok());
+    for expires in [now - 1, now] {
+        let error = super::catalog::fresh_for(expires, now).unwrap_err();
+        assert!(matches!(error, super::InstallError::ChannelExpired));
+        assert!(error.to_string().contains("catalog has expired"));
+    }
+    let error = super::catalog::fresh_for(now + 8 * 24 * 60 * 60 * 1000, now).unwrap_err();
+    assert!(matches!(error, super::InstallError::ChannelMismatch));
+}

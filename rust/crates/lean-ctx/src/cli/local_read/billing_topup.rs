@@ -142,11 +142,11 @@ pub(crate) fn outcome(status: u16, body: &Value) -> Result<Value, Failure> {
         )),
         (404, _) => refused(
             Code::Unavailable,
-            "this LeanCTX Cloud does not sell top-ups to the app yet, open billing in the browser",
+            "this Cloud does not sell top-ups to the app yet, open billing in the browser",
         ),
         (_, Some("not_configured")) => refused(
             Code::Unavailable,
-            "top-ups are not on sale on this LeanCTX Cloud right now",
+            "top-ups are not on sale on this Cloud right now",
         ),
         _ => billing_part::outcome(status, body),
     }
@@ -198,7 +198,7 @@ fn run_human(args: &[String]) {
 /// `cloud billing topup --help`: printed instead of asking for a link.
 const USAGE: &str = "Usage: lean-ctx cloud billing topup [--packs N] [--idempotency-key UUID] [--json]\n\n\
 Opens a Stripe checkout to top up prepaid credit (1 to 10 packs of $10;\n\
-LeanCTX Cloud sells $20 when --packs is not given). Credit pays model use\n\
+The cloud sells $20 when --packs is not given). Credit pays model use\n\
 after the plan's model credit and computer minutes after the free hours.\n\
 --idempotency-key UUID: a retry with the same key opens the same checkout.";
 
@@ -470,7 +470,7 @@ mod tests {
             429,
             json!({"code": "rate_limited", "message": "x"}),
             Code::RateLimited,
-            "LeanCTX Cloud asks to retry later",
+            "The Cloud asks to try again later",
         );
         check(
             502,
@@ -482,13 +482,13 @@ mod tests {
             503,
             json!({"code": "not_configured", "message": "x"}),
             Code::Unavailable,
-            "top-ups are not on sale on this LeanCTX Cloud right now",
+            "top-ups are not on sale on this Cloud right now",
         );
         check(
             404,
             json!({"code": "not_found", "message": "x"}),
             Code::Unavailable,
-            "this LeanCTX Cloud does not sell top-ups to the app yet, open billing in the browser",
+            "this Cloud does not sell top-ups to the app yet, open billing in the browser",
         );
         let down = outcome(500, &json!("<html>")).expect_err("down");
         assert_eq!(down.code, Code::Unavailable);

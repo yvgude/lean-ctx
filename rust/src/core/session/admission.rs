@@ -200,7 +200,9 @@ pub fn admit_tool_value(session: &SessionState, text: &str) -> Result<String, St
 }
 
 /// Admit a pathless string before retaining it outside a session record.
-pub(crate) fn admit_storable_tool_text(text: &str) -> Result<String, String> {
+// pub only for lean-ctx-engine-ext; not public API
+#[doc(hidden)]
+pub fn admit_storable_tool_text(text: &str) -> Result<String, String> {
     let store = StoreAdmission::current();
     let request_root = request_project_root()?;
     let root = request_root

@@ -72,22 +72,34 @@ const SESSION: Param = Param {
 };
 
 /// This part's routes (Route as in `routes.rs`).
-pub(crate) const ROUTES: &[Route] = &[Route {
-    kind: "task.receipt",
-    method: Method::Get,
-    path: "/v1/local/task/{id}/receipt",
-    cli: &["task", "receipt", "<id>", "--json"],
-    action: &["receipt"],
-    params: &[SESSION],
-    project: Project::None,
-    names: None,
-}];
+pub(crate) const ROUTES: &[Route] = &[
+    Route {
+        kind: "task.receipt",
+        method: Method::Get,
+        path: "/v1/local/task/{id}/receipt",
+        cli: &["task", "receipt", "<id>", "--json"],
+        action: &["receipt"],
+        params: &[SESSION],
+        project: Project::None,
+        names: None,
+    },
+    Route {
+        kind: "task.trace",
+        method: Method::Get,
+        path: "/v1/local/task/{id}/trace",
+        cli: &["task", "trace", "<id>", "--json"],
+        action: &["trace"],
+        params: &[SESSION],
+        project: Project::None,
+        names: None,
+    },
+];
 
 /// This part's document kinds (sorted).
-pub(crate) const KINDS: &[&str] = &["task.receipt"];
+pub(crate) const KINDS: &[&str] = &["task.receipt", "task.trace"];
 
 /// Command path → CLI verbs, as `capabilities::COMMANDS`.
-pub(crate) const COMMANDS: &[(&str, &[&str])] = &[("task", &["receipt"])];
+pub(crate) const COMMANDS: &[(&str, &[&str])] = &[("task", &["receipt", "trace"])];
 
 /// The release root: the receipt names no project.
 const NO_PROJECT: &str = "";
@@ -422,6 +434,88 @@ fn build_local(task: &str, sessions: &[String]) -> TaskReceiptDoc {
     )
 }
 
+/// The `task.receipt` document text of `task` over `sessions`, as
+/// `lean-ctx task receipt <task> --json --session …` prints it (without the
+/// final newline): the receipt source of the Cloud task evidence (§36).
+/// `None` for an id the receipt refuses, or while another receipt is built.
+pub(crate) fn receipt_text(task: &str, sessions: &[String]) -> Option<String> {
+    let valid = id_of(task).is_some()
+        && !sessions.is_empty()
+        && sessions.len() <= MAX_SESSIONS
+        && sessions.iter().all(|s| id_of(s).is_some());
+    if !valid {
+        return None;
+    }
+    let _building = claim(&BUILDING)?;
+    Some(super::document(
+        "task.receipt",
+        &build_local(task, sessions),
+    ))
+}
+
+/// `task.trace` (§36): what this machine pins of a Cloud task when its
+/// agent submits or verifies it. Ids and digests only; the receipt it
+/// digests is `lean-ctx task receipt <task> --json` with these sessions, in
+/// this order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct TaskTraceDoc {
+    pub task: String,
+    /// The Cloud vault of the current checkout, when Cloud resolved it here.
+    pub vault: Option<String>,
+    pub sessions: Vec<String>,
+    pub brief_digest: Option<String>,
+    /// `sha256:` of the receipt as printed, final newline included.
+    pub receipt_digest: String,
+}
+
+/// The trace of `trace <task> [--session ID…]`: the named sessions, else
+/// those the local work trace and this process name.
+fn trace(args: &[String]) -> Result<TaskTraceDoc, Failure> {
+    const ID: &str = "1-128 of [A-Za-z0-9._:-]";
+    let raw = super::positionals(args)
+        .get(1)
+        .copied()
+        .ok_or_else(|| Failure::invalid("task trace <task> is required"))?;
+    let task = id_of(raw).ok_or_else(|| Failure::invalid(format!("the task id is {ID}")))?;
+    let mut sessions: Vec<String> = Vec::new();
+    for raw in super::flags(args, "--session")? {
+        let id = id_of(raw).ok_or_else(|| Failure::invalid(format!("--session is {ID}")))?;
+        if !sessions.contains(&id) {
+            sessions.push(id);
+        }
+    }
+    let local = match (task.parse::<u64>(), std::env::current_dir()) {
+        (Ok(number), Ok(root)) => lean_ctx_cloud::task_evidence::local_trace(&root, number),
+        _ => lean_ctx_cloud::task_evidence::LocalTrace::default(),
+    };
+    if sessions.is_empty() {
+        sessions = local.sessions;
+    }
+    if sessions.is_empty() {
+        return Err(Failure::invalid(
+            "no session of this task is known here; name each with --session <id>",
+        ));
+    }
+    if sessions.len() > MAX_SESSIONS {
+        return Err(Failure::invalid(format!(
+            "at most {MAX_SESSIONS} sessions per trace"
+        )));
+    }
+    let text = receipt_text(&task, &sessions).ok_or_else(|| {
+        Failure::new(
+            Code::Unavailable,
+            "a task receipt is still being built; retry later",
+        )
+    })?;
+    Ok(TaskTraceDoc {
+        receipt_digest: lean_ctx_cloud::task_evidence::receipt_digest(&text),
+        task,
+        vault: local.vault,
+        sessions,
+        brief_digest: local.brief_digest,
+    })
+}
+
 /// One id of a request: 1–128 of `[A-Za-z0-9._:-]`, without surrounding
 /// whitespace (the receipt echoes what it was asked for).
 fn id_of(raw: &str) -> Option<String> {
@@ -472,6 +566,7 @@ pub(crate) fn answer(kind: &str, args: &[String], via: Via) -> Answer {
             })?;
             Ok(build_local(&task, &sessions))
         }),
+        "task.trace" => super::answer_released("ctx_proof", NO_PROJECT, kind, via, || trace(args)),
         other => Answer::failure(&Failure::invalid(format!("unknown kind {other}"))),
     }
 }
@@ -481,6 +576,7 @@ fn kind_of(command: &str, rest: &[String]) -> Option<&'static str> {
     let verb = super::positionals(rest).first().copied()?;
     match (command, verb) {
         ("task", "receipt") => Some("task.receipt"),
+        ("task", "trace") => Some("task.trace"),
         _ => None,
     }
 }
@@ -716,6 +812,60 @@ mod tests {
         );
         assert!(caps.kinds.contains(&"task.receipt"));
         assert!(super::super::part_of("task.receipt").is_some());
+    }
+
+    #[test]
+    fn the_task_trace_kind_is_served_and_listed() {
+        use super::super::{capabilities, routes};
+        let table = routes::table_json();
+        let caps = capabilities::build_with(table.clone(), routes::events_json());
+        let path = "/v1/local/task/{id}/trace";
+        let route = routes::all().find(|r| r.path == path).expect("routed");
+        assert_eq!(route.kind, "task.trace");
+        let row = table
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["path"] == path)
+            .expect("listed in capabilities.routes");
+        assert_eq!(row["verb"], "trace");
+        assert_eq!(row["params"], json!(["session"]));
+        assert!(caps.kinds.contains(&"task.trace"));
+        assert_eq!(
+            kind_of("task", &words(&["trace", "42", "--json"])),
+            Some("task.trace")
+        );
+        let refused = trace(&words(&["trace", "../x", "--json", "--session", "s1"]));
+        assert!(refused.is_err());
+    }
+
+    /// The trace digests exactly the bytes `task receipt` prints.
+    #[test]
+    fn the_trace_digest_is_the_printed_receipt() {
+        let _dir = lean_ctx::core::data_dir::isolated_data_dir();
+        let sessions = words(&["s1", "s2"]);
+        let text = receipt_text("418", &sessions).expect("a receipt");
+        assert_eq!(
+            text,
+            super::super::document("task.receipt", &build_local("418", &sessions))
+        );
+        let doc = trace(&words(&[
+            "trace",
+            "418",
+            "--json",
+            "--session",
+            "s1",
+            "--session",
+            "s2",
+        ]))
+        .unwrap();
+        assert_eq!(doc.sessions, sessions);
+        assert_eq!(
+            doc.receipt_digest,
+            lean_ctx_cloud::task_evidence::receipt_digest(&text)
+        );
+        assert!(receipt_text("418", &[]).is_none());
+        assert!(receipt_text("a/b", &sessions).is_none());
     }
 
     #[test]

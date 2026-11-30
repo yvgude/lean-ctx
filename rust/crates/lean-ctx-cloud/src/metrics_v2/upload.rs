@@ -338,6 +338,12 @@ fn refused(
     Ok(MetricsV2Run::Off(Sharing::Off { reason, level }))
 }
 
+/// The vault map the hourly upload attributes to, `None` when it belongs
+/// to another Cloud or account than `scope` (the session's).
+pub(crate) fn vault_map_of(cloud_data: &Path, scope: &str) -> Option<VaultMap> {
+    crate::vault::map_in(cloud_data, scope)
+}
+
 /// `GET /v1/metrics/sharing`.
 fn fetch_sharing(session: &Session) -> Result<SharingStateV2, CloudError> {
     let answer = session.with_client(|client| client.get(SHARING_ROUTE))?;
@@ -452,7 +458,12 @@ pub fn run(
         .map_or(now - Duration::days(BACKFILL_DAYS), |h| {
             h.start().min(now - Duration::days(3))
         });
-    let scope = Scope::load(&data, &VaultMap::load(cloud_data), scope_since);
+    // The vaults of this session's Cloud and account (rc3-81, bd 39791 M2):
+    // after an enrollment elsewhere nothing is collected or sent here.
+    let Some(map) = vault_map_of(cloud_data, &session.instance.vault_scope()) else {
+        return Ok(MetricsV2Run::Empty);
+    };
+    let scope = Scope::load(&data, &map, scope_since);
     let buffer = Buffer::at(cloud_data);
     let allowed = Allowed {
         vaults_off,
@@ -559,7 +570,7 @@ pub fn run(
             Err(CloudError::NotFound) => {
                 if state.retry_at.is_none() {
                     tracing::info!(
-                        "cloud: instance metrics route not served by this LeanCTX Cloud server; retried in {}h",
+                        "cloud: instance metrics route not served by this Cloud server; retried in {}h",
                         NOT_FOUND_BACKOFF / 3_600
                     );
                 }
@@ -826,7 +837,7 @@ fn local_buckets(
     };
     let scope = Scope::load(
         &data,
-        &VaultMap::load(store.data_dir()),
+        &crate::vault::connected_map(store),
         first.start() - Duration::days(3),
     );
     let end = last.start() + Duration::hours(1);

@@ -474,8 +474,8 @@ pub(crate) fn exchange(client: &CloudClient, call: &Call) -> Result<(u16, Value)
 /// Shown when the Cloud no longer accepts this machine's credential (the
 /// instance was revoked, or the person left the team or was disabled).
 /// Kept word for word the same as `cli::tasks_vault::RECONNECT`.
-pub(crate) const RECONNECT: &str = "LeanCTX Cloud no longer accepts this machine for the person \
-it is linked to: reconnect this machine to LeanCTX Cloud, then try again";
+pub(crate) const RECONNECT: &str = "The Cloud no longer accepts this machine for the person \
+it is linked to: reconnect this machine to the Cloud, then try again";
 
 /// A failure of the connection itself: no instance is `not_connected`, a
 /// credential the Cloud no longer accepts is `forbidden` with what to do.
@@ -509,7 +509,7 @@ pub(crate) fn outcome(status: u16, body: Value) -> Result<Value, Failure> {
             Value::Object(_) => Ok(body),
             _ => Err(Failure::new(
                 Code::Internal,
-                "LeanCTX Cloud answered without a JSON object",
+                "The Cloud answered without a JSON object",
             )),
         };
     }
@@ -551,7 +551,7 @@ pub(crate) fn outcome(status: u16, body: Value) -> Result<Value, Failure> {
         ),
         Some(Code::InvalidField) => (
             Code::InvalidField,
-            "LeanCTX Cloud refused a field of the request".to_owned(),
+            "The Cloud refused a field of the request".to_owned(),
         ),
         Some(Code::Forbidden) => (
             Code::Forbidden,
@@ -559,15 +559,15 @@ pub(crate) fn outcome(status: u16, body: Value) -> Result<Value, Failure> {
         ),
         Some(Code::NotFound) => (
             Code::NotFound,
-            "LeanCTX Cloud does not know that channel or message".to_owned(),
+            "The Cloud does not know that channel or message".to_owned(),
         ),
         Some(Code::RateLimited) => (
             Code::RateLimited,
-            "LeanCTX Cloud asks to retry later".to_owned(),
+            "The Cloud asks to try again later".to_owned(),
         ),
         Some(Code::Unavailable) => (
             Code::Unavailable,
-            format!("LeanCTX Cloud could not answer ({status})"),
+            format!("The Cloud could not answer ({status})"),
         ),
         _ => {
             let shown = if !code.is_empty()
@@ -580,7 +580,7 @@ pub(crate) fn outcome(status: u16, body: Value) -> Result<Value, Failure> {
             };
             (
                 Code::Internal,
-                format!("LeanCTX Cloud answered {status} ({shown})"),
+                format!("The Cloud answered {status} ({shown})"),
             )
         }
     };
@@ -1080,7 +1080,7 @@ mod tests {
         assert_eq!(code(502, json!("<html>")), Code::Unavailable);
         let other = outcome(418, json!({"error": {"code": "x\u{1b}[2J"}})).expect_err("refused");
         assert_eq!(other.code, Code::Internal);
-        assert_eq!(other.message, "LeanCTX Cloud answered 418 (unknown)");
+        assert_eq!(other.message, "The Cloud answered 418 (unknown)");
         assert_eq!(code(200, json!([1])), Code::Internal);
     }
 
@@ -1103,7 +1103,7 @@ mod tests {
         );
         assert_eq!(
             outcome(404, json!({})).expect_err("refused").message,
-            "LeanCTX Cloud does not know that channel or message"
+            "The Cloud does not know that channel or message"
         );
         // A named Cloud code wins over the status.
         assert_eq!(

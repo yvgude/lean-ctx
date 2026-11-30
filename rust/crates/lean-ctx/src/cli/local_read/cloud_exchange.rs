@@ -71,7 +71,7 @@ pub(crate) fn run(args: &[String]) {
 /// The document as lines for people.
 pub(crate) fn render(doc: &AuditDoc) -> String {
     if doc.entries.is_empty() {
-        return "No agent exchange through LeanCTX Cloud recorded on this machine.\n".into();
+        return "No agent exchange through the Cloud recorded on this machine.\n".into();
     }
     let mut out = format!(
         "Agent exchange audit ({} of {} records, newest first)\n",

@@ -235,7 +235,7 @@ fn every_invalid_hours_fixture_is_refused_by_the_engine_types() {
         // A tampered batch is well formed; only the signature refuses it.
         assert!(
             refused || name.contains("tampered"),
-            "{name}: the engine types accept a body LeanCTX Cloud must refuse"
+            "{name}: the engine types accept a body the Cloud must refuse"
         );
     }
     assert!(
@@ -496,6 +496,6 @@ fn k2_finding_policy_ack_refusal_detail_keeps_local_paths() {
     let detail = refusal_detail(&line).unwrap_or_default();
     assert!(
         !detail.contains(MARK) && !detail.contains("/Users/"),
-        "refusal detail sent to LeanCTX Cloud: {detail:?}"
+        "refusal detail sent to the Cloud: {detail:?}"
     );
 }

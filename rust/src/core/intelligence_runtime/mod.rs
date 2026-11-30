@@ -151,6 +151,10 @@ pub enum InstallError {
     /// The channel carries no package for this operating system and CPU.
     #[error("Runtime for this platform is not available yet")]
     PlatformUnavailable,
+    /// This build carries no runtime channel (a development or source
+    /// build): the runtime is not offered here, nothing was rejected.
+    #[error("Runtime is not offered by this build")]
+    NotOffered,
     #[error("runtime signature does not match the independent trust key")]
     Signature,
     #[error("runtime archive is invalid or incompatible with this host")]

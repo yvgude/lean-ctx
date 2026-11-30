@@ -581,7 +581,7 @@ fn normalize_optional_upstream(value: &str) -> Option<String> {
 }
 
 pub fn cmd_benchmark(args: &[String]) {
-    use lean_ctx::core::benchmark;
+    use lean_ctx_ext::core::benchmark;
 
     let action = args.first().map_or("run", std::string::String::as_str);
 
@@ -591,7 +591,7 @@ pub fn cmd_benchmark(args: &[String]) {
         "dual-arm" => {
             let is_json = args.iter().any(|a| a == "--json");
             let output = parse_flag_value(args, "--output");
-            match lean_ctx::core::scorecard::dual_arm::run_dual_arm() {
+            match lean_ctx_ext::core::scorecard::dual_arm::run_dual_arm() {
                 Ok(sc) => {
                     let rendered = if is_json { sc.to_json() } else { sc.to_human() };
                     if let Some(path) = output {
@@ -613,7 +613,7 @@ pub fn cmd_benchmark(args: &[String]) {
         "scorecard" => {
             let is_json = args.iter().any(|a| a == "--json");
             let output = parse_flag_value(args, "--output");
-            match lean_ctx::core::scorecard::run_scorecard() {
+            match lean_ctx_ext::core::scorecard::run_scorecard() {
                 Ok(sc) => {
                     let rendered = if is_json { sc.to_json() } else { sc.to_human() };
                     if let Some(path) = output {

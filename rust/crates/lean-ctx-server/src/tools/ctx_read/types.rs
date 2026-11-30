@@ -85,7 +85,7 @@ pub(crate) fn compressed_cache_key(
     // both must change the key (#498). Empty fragments keep pre-feature keys
     // byte-identical, so unmodified reads still hit their existing cache entries.
     let mut key = keyed;
-    let aggr_frag = lean_ctx::core::aggressiveness::cache_fragment(aggressiveness);
+    let aggr_frag = lean_ctx_ext::core::aggressiveness::cache_fragment(aggressiveness);
     if !aggr_frag.is_empty() {
         key = format!("{key}:{aggr_frag}");
     }

@@ -142,7 +142,7 @@ fn cloud_computer_refusals_keep_the_cloud_code_and_message() {
     assert_eq!(failure.code, Code::BalanceEmpty);
     assert_eq!(
         failure.message,
-        "The top-up is used up. Add a top-up to continue. (LeanCTX Cloud: 402 balance_empty)"
+        "The top-up is used up. Add a top-up to continue. (Cloud: 402 balance_empty)"
     );
     for (status, code, want) in [
         (409, "computer_exists", Code::ComputerExists),
@@ -175,7 +175,7 @@ fn cloud_computer_refusals_keep_the_cloud_code_and_message() {
         assert!(
             failure
                 .message
-                .ends_with(&format!("(LeanCTX Cloud: {status} {code})"))
+                .ends_with(&format!("(Cloud: {status} {code})"))
         );
         if status == 429 {
             assert!(failure.message.contains("Try again in 30 s."));
@@ -406,7 +406,7 @@ fn cloud_computer_ack_text_never_shows_a_zero_price() {
     };
     assert_eq!(
         billing_text(&serde_json::to_value(&bill).expect("json")),
-        "billed; LeanCTX Cloud did not report the price per hour"
+        "billed; the Cloud did not report the price per hour"
     );
     let unknown = Billing {
         basis: None,
@@ -414,7 +414,7 @@ fn cloud_computer_ack_text_never_shows_a_zero_price() {
     };
     assert_eq!(
         billing_text(&serde_json::to_value(&unknown).expect("json")),
-        "LeanCTX Cloud did not say who pays"
+        "The Cloud did not say who pays"
     );
     let started = ack(
         Action::Start,

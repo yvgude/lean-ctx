@@ -36,7 +36,7 @@ fn hook_payload_admission_precedes_every_text_bearing_derivation() {
 
     // Restricted original whose derived summary lacks the marking.
     let body = format!("*** TOP SECRET ***\n{marker}");
-    let summary = lean_ctx::core::solution_auto_capture::detect_debt_marker(&body)
+    let summary = lean_ctx_ext::core::solution_auto_capture::detect_debt_marker(&body)
         .expect("the debt marker is what solution capture reacts to");
     assert!(
         !summary.contains("TOP SECRET"),

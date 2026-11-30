@@ -25,11 +25,11 @@ const BUILTIN_SOURCES: &[(&str, &str)] = &[
 /// with that tier. Naming one yields a pointer instead of "unknown pack", so
 /// an existing `extends = "healthcare"` fails with an actionable message.
 const PAID_PACKS: &[(&str, &str)] = &[
-    ("healthcare", "LeanCTX Cloud Personal"),
-    ("finance-eu", "LeanCTX Cloud Personal"),
-    ("eu-ai-act-deployer", "LeanCTX Cloud Enterprise"),
-    ("iso42001-aligned", "LeanCTX Cloud Enterprise"),
-    ("soc2-context", "LeanCTX Cloud Enterprise"),
+    ("healthcare", "LeanCTX Personal"),
+    ("finance-eu", "LeanCTX Personal"),
+    ("eu-ai-act-deployer", "LeanCTX Enterprise"),
+    ("iso42001-aligned", "LeanCTX Enterprise"),
+    ("soc2-context", "LeanCTX Enterprise"),
 ];
 
 /// The paid tier a former built-in now belongs to, if any.
@@ -114,7 +114,7 @@ mod tests {
         for (pack, tier) in PAID_PACKS {
             assert!(get(pack).is_none(), "'{pack}' must not be bundled");
             assert!(unknown_pack_hint(pack).contains(&format!("requires {tier} ")));
-            assert!(tier.starts_with("LeanCTX Cloud "), "{tier}");
+            assert!(tier.starts_with("LeanCTX "), "{tier}");
         }
         assert!(unknown_pack_hint("no-such-pack").contains("built-ins: baseline"));
     }

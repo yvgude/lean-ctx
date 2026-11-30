@@ -168,7 +168,9 @@ impl ProjectKnowledge {
     }
 }
 
-pub(crate) fn imported_origin(origin: &FactOrigin) -> FactOrigin {
+// pub only for lean-ctx-engine-ext; not public API
+#[doc(hidden)]
+pub fn imported_origin(origin: &FactOrigin) -> FactOrigin {
     match origin {
         // Source dependencies survive import; the next read reacquires them.
         FactOrigin::Provider(source) => FactOrigin::Provider(source.clone()),

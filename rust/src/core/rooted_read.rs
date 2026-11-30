@@ -238,9 +238,15 @@ pub struct RootedUnitSource {
 // database importers use too.
 use crate::core::context_admission::carrier::gateway_snapshot as gateway_rules_now;
 
+// The unit read itself (records, seams, admission of each): the only way
+// out of a `RootedUnitSource` for a caller outside this crate.
+#[path = "rooted_read_units.rs"]
+mod units;
+pub use units::{UnitBounds, UnitRefusal};
+
 /// One unit of a [`RootedUnitSource`] after the admission of its ORIGINAL bytes.
 #[derive(Debug)]
-pub struct AdmittedUnit {
+pub(crate) struct AdmittedUnit {
     /// The delivered text (project and gateway transformations applied).
     pub(crate) content: String,
     /// Whether the original may enter a derived store.
@@ -303,7 +309,9 @@ pub fn open_rooted_unit_source(
 
 impl RootedUnitSource {
     /// Size of the opened file, read from its descriptor.
-    pub(crate) fn byte_len(&self) -> u64 {
+    // pub only for lean-ctx-engine-ext; not public API
+    #[doc(hidden)]
+    pub fn byte_len(&self) -> u64 {
         self.byte_len
     }
 
@@ -312,7 +320,9 @@ impl RootedUnitSource {
     /// fingerprint, `StoreAdmission::digest`). Asked immediately before what
     /// was read is taken over; the pack side is verified by the caller's
     /// source view when it ends.
-    pub(crate) fn gateway_rules_unchanged(&self) -> bool {
+    // pub only for lean-ctx-engine-ext; not public API
+    #[doc(hidden)]
+    pub fn gateway_rules_unchanged(&self) -> bool {
         gateway_rules_now().digest() == self.gateway.digest()
     }
 

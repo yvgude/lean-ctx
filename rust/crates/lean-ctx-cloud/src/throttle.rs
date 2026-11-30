@@ -173,7 +173,7 @@ impl Throttle {
     #[must_use]
     pub fn refusal(&self) -> CloudError {
         CloudError::Refused(format!(
-            "waiting for LeanCTX Cloud until {}: {}",
+            "waiting for the Cloud until {}: {}",
             self.until, self.line
         ))
     }

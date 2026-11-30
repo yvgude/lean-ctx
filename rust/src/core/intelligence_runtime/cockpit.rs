@@ -465,6 +465,9 @@ fn install_failure(error: &InstallError) -> CockpitUnavailable {
         // #2270: a failed download is not "not installed"; that line named
         // the very command that had just failed.
         InstallError::Download => CockpitUnavailable::DownloadFailed,
+        // A build without the channel does not offer the Cockpit: that is a
+        // source build, not a missing install the same command could fix.
+        InstallError::NotOffered => CockpitUnavailable::SourceBuild,
         _ => CockpitUnavailable::NotInstalled,
     }
 }

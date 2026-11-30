@@ -598,7 +598,7 @@ fn connect_warns_when_another_instance_bound_the_repository_elsewhere() {
         out.contains("syncs with the vault yves/leanctx-cloud"),
         "{out}"
     );
-    assert!(!out.contains("Warning: LeanCTX Cloud binds"), "{out}");
+    assert!(!out.contains("Warning: the Cloud binds"), "{out}");
 
     let pounce = Machine::new();
     let repo = checkout(&pounce, "leanctx-cloud");
@@ -612,9 +612,7 @@ fn connect_warns_when_another_instance_bound_the_repository_elsewhere() {
     let out = pounce.connect(&fake, &repo);
     assert!(out.contains("syncs with the vault yves/cloud"), "{out}");
     assert!(
-        out.contains(
-            "Warning: LeanCTX Cloud binds this repository to the vault yves/leanctx-cloud"
-        ),
+        out.contains("Warning: the Cloud binds this repository to the vault yves/leanctx-cloud"),
         "{out}"
     );
     assert!(out.contains("another Instance"), "{out}");

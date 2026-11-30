@@ -274,7 +274,7 @@ fn ctx_search_has_pattern_length_limit() {
 // ---------------------------------------------------------------------------
 #[test]
 fn mcp_stdio_has_bounded_max_length() {
-    let src = include_str!("../../src/mcp_stdio.rs");
+    let src = include_str!("../../crates/lean-ctx-engine-ext/src/mcp_stdio.rs");
 
     assert!(
         !src.contains("max_length: usize::MAX"),

@@ -107,18 +107,11 @@ impl McpTool for CtxExecuteTool {
                     Some((lang, code))
                 })
                 .collect();
-            let rights = batch
-                .iter()
-                .try_for_each(|(language, code)| session_rights_check(ctx, language, code));
-            match rights.and_then(|()| {
-                crate::tools::ctx_execute::refuse_unapproved(
-                    batch.iter().map(|(language, _)| language.as_str()),
-                )
-            }) {
+            match admit_code(ctx, &batch) {
                 Ok(()) => {
                     crate::tools::ctx_execute::handle_batch_in(&batch, rights_cwd(ctx).as_deref())
                 }
-                Err(message) => (message, ShellOutcome::Blocked),
+                Err(refusal) => (refusal.into_message(), ShellOutcome::Blocked),
             }
         } else if action == "file" {
             let path = require_resolved_path(ctx, args, "path")?;
@@ -136,9 +129,7 @@ impl McpTool for CtxExecuteTool {
                 .ok_or_else(|| ErrorData::invalid_params("code is required", None))?;
             let intent = get_str(args, "intent");
             let timeout = get_int(args, "timeout").and_then(|t| u64::try_from(t).ok());
-            match session_rights_check(ctx, &language, &code)
-                .and_then(|()| crate::tools::ctx_execute::refuse_unapproved([language.as_str()]))
-            {
+            match admit_code(ctx, &[(language.as_str(), code.as_str())]) {
                 Ok(()) => crate::tools::ctx_execute::handle_in(
                     &language,
                     &code,
@@ -146,7 +137,7 @@ impl McpTool for CtxExecuteTool {
                     timeout,
                     rights_cwd(ctx).as_deref(),
                 ),
-                Err(message) => (message, ShellOutcome::Blocked),
+                Err(refusal) => (refusal.into_message(), ShellOutcome::Blocked),
             }
         };
 
@@ -172,6 +163,45 @@ impl McpTool for CtxExecuteTool {
             .and_then(Value::as_str)
             == Some("file")
     }
+}
+
+/// Why [`admit_code`] refused code before anything ran.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum CodeRefusal {
+    /// The session's rights profile refuses it.
+    Rights(String),
+    /// A language that needs the user's approval has none in this dispatch.
+    Unapproved(String),
+}
+
+impl CodeRefusal {
+    pub(crate) fn into_message(self) -> String {
+        match self {
+            Self::Rights(message) | Self::Unapproved(message) => message,
+        }
+    }
+}
+
+/// The gates `ctx_execute` code passes before anything runs: the session's
+/// rights for every item, then the user's approval of every language that
+/// needs one (GHSA-rxv5-4c3x-g4q6). Every path that runs code through
+/// `tools::ctx_execute` — this tool's code and batch actions and the
+/// interpreter heredoc `ctx_shell` reroutes here (GHSA-hqgc-cjh7-q3w4) —
+/// goes through this one function, so the paths cannot drift apart.
+pub(crate) fn admit_code<S: AsRef<str>>(
+    ctx: &ToolContext,
+    items: &[(S, S)],
+) -> Result<(), CodeRefusal> {
+    items
+        .iter()
+        .try_for_each(|(language, code)| {
+            session_rights_check(ctx, language.as_ref(), code.as_ref())
+        })
+        .map_err(CodeRefusal::Rights)?;
+    crate::tools::ctx_execute::refuse_unapproved(
+        items.iter().map(|(language, _)| language.as_ref()),
+    )
+    .map_err(CodeRefusal::Unapproved)
 }
 
 /// The session's rights profile (process-v1 §9) for code this tool runs:

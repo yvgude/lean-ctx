@@ -62,7 +62,7 @@ pub fn render(
         let n = row.sessions.len();
         out.push_str(&format!(
             "  {} {} · {} state={state} ({n} session{}, last active {last}m ago)\n",
-            row.worker_id.as_deref().unwrap_or("(not on LeanCTX Cloud)"),
+            row.worker_id.as_deref().unwrap_or("(not on the Cloud)"),
             host_display(&row.host_app),
             row.role,
             if n == 1 { "" } else { "s" },

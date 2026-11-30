@@ -311,7 +311,6 @@ pub fn plan_gc_in(data_dir: &Path) -> GcPlan {
 /// how many were removed.
 #[must_use]
 pub fn apply_gc_in(data_dir: &Path, plan: &GcPlan) -> usize {
-    use fs2::FileExt;
     plan.removable
         .iter()
         .filter(|dir| {
@@ -323,13 +322,11 @@ pub fn apply_gc_in(data_dir: &Path, plan: &GcPlan) -> usize {
             else {
                 return false;
             };
-            if lock.try_lock_exclusive().is_err() {
+            let Ok(Some(_lock)) = crate::core::file_lock::FlockGuard::try_exclusive(lock) else {
                 return false;
-            }
-            let removed = matches!(classify(data_dir, dir, false), GcClass::Removable)
-                && std::fs::remove_dir_all(dir).is_ok();
-            let _ = FileExt::unlock(&lock);
-            removed
+            };
+            matches!(classify(data_dir, dir, false), GcClass::Removable)
+                && std::fs::remove_dir_all(dir).is_ok()
         })
         .count()
 }

@@ -339,10 +339,7 @@ fn a_view_without_what_g6_needs_is_not_supported_yet() {
             )
             .unwrap_err(),
         );
-        assert!(
-            text.starts_with("not supported by LeanCTX Cloud yet"),
-            "{text}"
-        );
+        assert!(text.starts_with("not supported by the Cloud yet"), "{text}");
     }
 }
 
@@ -464,10 +461,7 @@ fn verify_without_a_g6_record_is_refused() {
         &head,
     );
     let text = refusal(verify_gate(&t, &repo.root, &work(&repo)).unwrap_err());
-    assert!(
-        text.starts_with("not supported by LeanCTX Cloud yet"),
-        "{text}"
-    );
+    assert!(text.starts_with("not supported by the Cloud yet"), "{text}");
 }
 
 #[test]
@@ -609,10 +603,7 @@ fn verify_refuses_a_cloud_record_without_green_ci() {
     let mut no_ci = green.clone();
     no_ci.as_object_mut().unwrap().remove("ci");
     let text = refusal(verify_gate(&with(no_ci), &repo.root, &work(&repo)).unwrap_err());
-    assert!(
-        text.starts_with("not supported by LeanCTX Cloud yet"),
-        "{text}"
-    );
+    assert!(text.starts_with("not supported by the Cloud yet"), "{text}");
     assert!(text.contains("ci"), "{text}");
 
     // A pipeline for the parent, or a failed required job.

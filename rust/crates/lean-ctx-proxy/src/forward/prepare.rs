@@ -186,7 +186,7 @@ pub(crate) fn prepare_request_body(
     // directive for it (and says so honestly when no proxy does).
     let session = compaction_session(parts);
     if let Some(session) = session.as_deref() {
-        lean_ctx::core::compact_directive::note_carried(session);
+        lean_ctx_ext::core::compact_directive::note_carried(session);
     }
     let encoding = request_body_encoding(parts);
     let decoded = match encoding {

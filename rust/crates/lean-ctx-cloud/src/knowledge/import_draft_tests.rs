@@ -116,7 +116,7 @@ fn imported_facts_become_import_drafts_once() {
     }
     std::fs::write(place.root.join("AGENTS.md"), &agents).unwrap();
     commit(&place.root);
-    let mut imported = lean_ctx::core::import::markdown::import(&place.root, &[]);
+    let mut imported = lean_ctx_ext::core::import::markdown::import(&place.root, &[]);
     assert_eq!(imported.facts.len(), 20, "{:?}", imported.errors);
     let mut confidential = imported.facts[0].clone();
     confidential.key = "AGENTS.md#agents/secret/1".into();
@@ -254,7 +254,7 @@ fn without_the_local_key_no_import_draft_is_queued() {
     )
     .unwrap();
     commit(&place.root);
-    let imported = lean_ctx::core::import::markdown::import(&place.root, &[]);
+    let imported = lean_ctx_ext::core::import::markdown::import(&place.root, &[]);
     assert!(!imported.facts.is_empty(), "{:?}", imported.errors);
     ProjectKnowledge::mutate_locked(&place.root.to_string_lossy(), |knowledge| {
         knowledge.facts.extend(imported.facts);
@@ -284,7 +284,7 @@ fn import_sources_follow_the_contract() {
         "# Agents\n\n## Rules\n\n- Keep every file below 1500 lines.\n",
     )
     .unwrap();
-    let mut fact = lean_ctx::core::import::markdown::import(&place.root, &[])
+    let mut fact = lean_ctx_ext::core::import::markdown::import(&place.root, &[])
         .facts
         .pop()
         .unwrap();
@@ -313,6 +313,6 @@ fn import_sources_follow_the_contract() {
     assert_eq!(
         source(&fact),
         None,
-        "LeanCTX Cloud revisions are never proposed back"
+        "Cloud revisions are never proposed back"
     );
 }

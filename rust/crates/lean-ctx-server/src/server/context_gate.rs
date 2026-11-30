@@ -57,12 +57,12 @@ pub struct PostDispatchResult {
 /// Best-effort KnowledgeRouter advice for the completed Context Gate flow.
 pub fn knowledge_advice(
     query: &str,
-) -> lean_ctx::core::knowledge_router::gate_integration::KnowledgeAdvice {
+) -> lean_ctx_ext::core::knowledge_router::gate_integration::KnowledgeAdvice {
     let current = lean_ctx::core::context_kernel::ContextState::new(
         Vec::new(),
         lean_ctx::core::knowledge::KnowledgeQuery::default(),
     );
-    lean_ctx::core::knowledge_router::gate_integration::KnowledgeGateAdvisor::advise(
+    lean_ctx_ext::core::knowledge_router::gate_integration::KnowledgeGateAdvisor::advise(
         query, &current,
     )
 }

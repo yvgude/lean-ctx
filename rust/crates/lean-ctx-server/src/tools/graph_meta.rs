@@ -5,7 +5,7 @@
 use serde_json::{Value, json};
 use std::path::Path;
 
-use lean_ctx::core::git_util::{git_dirty, git_out};
+use lean_ctx_ext::core::git_util::{git_dirty, git_out};
 
 /// Stable project identity + current git state, used as the `"project"` block
 /// of a tool's JSON envelope.

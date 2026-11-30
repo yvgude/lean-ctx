@@ -25,7 +25,7 @@ use axum::{
     response::Response,
 };
 
-use lean_ctx::core::cloud_models::{
+use lean_ctx_ext::core::cloud_models::{
     CloudTokenSource, ModelsAdmission, ModelsRefusal, PROVIDER_ID, TOKEN_UNAVAILABLE_CODE,
     UNAVAILABLE_CODE, cloud_token_source,
 };
@@ -71,7 +71,7 @@ pub(super) fn refusal_response(refusal: &ModelsRefusal) -> Response {
             &error(
                 UNAVAILABLE_CODE,
                 "the subscription models are not available to this instance \
-                 (connect it to LeanCTX Cloud on a plan that includes them)",
+                 (connect it to the Cloud on a plan that includes them)",
             ),
             None,
         ),
@@ -81,7 +81,7 @@ pub(super) fn refusal_response(refusal: &ModelsRefusal) -> Response {
                 StatusCode::FORBIDDEN,
                 &error(
                     UNAVAILABLE_CODE,
-                    "[cloud] models_url is not on the LeanCTX Cloud host; the instance token is not sent",
+                    "[cloud] models_url is not on the Cloud host; the instance token is not sent",
                 ),
                 None,
             )
@@ -104,7 +104,7 @@ pub(super) fn refusal_response(refusal: &ModelsRefusal) -> Response {
             StatusCode::SERVICE_UNAVAILABLE,
             &error(
                 TOKEN_UNAVAILABLE_CODE,
-                "no LeanCTX Cloud instance token could be had; try again shortly",
+                "no Cloud instance token could be had; try again shortly",
             ),
             Some(30),
         ),
@@ -277,7 +277,7 @@ mod tests {
             status: 429,
             code: "quota_exceeded".into(),
             retry_after_s: 120,
-            line: "waiting for LeanCTX Cloud until 2026-11-10T12:02:00Z: credit".into(),
+            line: "waiting for the Cloud until 2026-11-10T12:02:00Z: credit".into(),
         });
         assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
         assert_eq!(response.headers().get("retry-after").unwrap(), "120");

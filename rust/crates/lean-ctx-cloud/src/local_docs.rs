@@ -52,9 +52,8 @@ pub fn store(root: &str) -> Result<LocalDocs, CloudError> {
 /// (`not_connected`) until the machine signs in again; nothing is written
 /// locally for later.
 pub fn is_linked(root: &str) -> Result<bool, String> {
-    let unavailable = |e: &dyn std::fmt::Display| {
-        format!("the LeanCTX Cloud link of this project cannot be read: {e}")
-    };
+    let unavailable =
+        |e: &dyn std::fmt::Display| format!("the Cloud link of this project cannot be read: {e}");
     let store = crate::CloudStore::open().map_err(|e| unavailable(&e))?;
     let path = store
         .data_dir()

@@ -571,7 +571,7 @@ fn a_release_delivers_exactly_the_goal_and_the_agents_own_brief() {
             agent_a.as_str(),
             "plan_AbCdEf12:3:api",
             format!(
-                "LeanCTX Cloud: plan plan_AbCdEf12 v3, sent by the person from LeanCTX Code.\nGoal:\nShip billing v2\nYour part (api):\nBuild the api part, v3.\n{}",
+                "LeanCTX: plan plan_AbCdEf12 v3, sent by the person from LeanCTX Code.\nGoal:\nShip billing v2\nYour part (api):\nBuild the api part, v3.\n{}",
                 hint("plan_AbCdEf12:3:api")
             ),
         ),
@@ -579,7 +579,7 @@ fn a_release_delivers_exactly_the_goal_and_the_agents_own_brief() {
             agent_b.as_str(),
             "plan_AbCdEf12:3:all",
             format!(
-                "LeanCTX Cloud: plan plan_AbCdEf12 v3, sent by the person from LeanCTX Code.\nGoal:\nShip billing v2\nNo part of this plan names you: check that your work still fits its goal.\n{}",
+                "LeanCTX: plan plan_AbCdEf12 v3, sent by the person from LeanCTX Code.\nGoal:\nShip billing v2\nNo part of this plan names you: check that your work still fits its goal.\n{}",
                 hint("plan_AbCdEf12:3:all")
             ),
         ),

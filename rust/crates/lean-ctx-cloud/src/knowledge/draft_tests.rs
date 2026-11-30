@@ -324,7 +324,7 @@ fn a_vault_on_the_v2_replica_gets_no_v1_draft() {
     assert!(!syncs_through_replica(&place.store, &stable, &place.root));
     assert!(
         draft(Trigger::SessionEnd).is_some(),
-        "a 1.x LeanCTX Cloud server still drafts"
+        "a 1.x Cloud server still drafts"
     );
     assert_eq!(queued_drafts(&place).len(), 1);
 }

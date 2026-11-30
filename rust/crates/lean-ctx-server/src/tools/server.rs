@@ -100,8 +100,8 @@ pub struct LeanCtxServer {
     /// `coder`) into a context engine.
     pub(crate) presence_role: Arc<RwLock<Option<String>>>,
     pub client_name: Arc<RwLock<String>>,
-    pub autonomy: Arc<lean_ctx::core::autonomy::AutonomyState>,
-    pub loop_detector: Arc<RwLock<lean_ctx::core::loop_detection::LoopDetector>>,
+    pub autonomy: Arc<lean_ctx_ext::core::autonomy::AutonomyState>,
+    pub loop_detector: Arc<RwLock<lean_ctx_ext::core::loop_detection::LoopDetector>>,
     pub workflow: Arc<RwLock<Option<lean_ctx::core::workflow::WorkflowRun>>>,
     pub ledger: Arc<RwLock<lean_ctx::core::context_ledger::ContextLedger>>,
     pub pipeline_stats: Arc<RwLock<lean_ctx::core::pipeline::PipelineStats>>,

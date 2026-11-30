@@ -50,6 +50,7 @@ const VIEW_SUBCOMMANDS: &[&str] = &[
     "graph",
     "smells",
     "heatmap",
+    "hotspots",
     "index",
     "gain",
     "spend",
@@ -252,7 +253,7 @@ fn classify(args: &[String]) -> Result<Verdict, String> {
         "session" => matches!(next, Some("status")),
         // A Workspace bounds the agent itself (#2120): `remove` narrows,
         // `show`/`diagnose` only read.
-        "workspace" => lean_ctx::core::workspace_args::agent_shell_may_run(rest),
+        "workspace" => lean_ctx_ext::core::workspace_args::agent_shell_may_run(rest),
         "addon" | "addons" => matches!(next, None | Some("list" | "ls")),
         "policy" => matches!(
             (next, third),
@@ -571,11 +572,82 @@ thread_local! {
     /// `CDPATH`, `HOME` or `OLDPWD`.
     static LINE_CD_HAZARD: std::cell::RefCell<Option<String>> =
         const { std::cell::RefCell::new(None) };
+    /// The `cd` word of a line that is one leading literal `cd DIR`
+    /// followed by `&&` and git commands only ([`git_chain_cd_word`]),
+    /// set when the line is bound (gh-2276).
+    static LINE_CD_ANCHOR: std::cell::RefCell<Option<String>> =
+        const { std::cell::RefCell::new(None) };
+    /// Where the git commands of such a line run, once its `cd` has been
+    /// followed: only there, since `&&` runs them only after that `cd`
+    /// succeeded. `None` on every other line and after any other directory
+    /// change.
+    static LINE_GIT_CWD: std::cell::RefCell<Option<Vec<std::path::PathBuf>>> =
+        const { std::cell::RefCell::new(None) };
+    /// Git's location variables (`GIT_DIR`, `GIT_WORK_TREE`, …) that may
+    /// apply to the segment being checked: its prefix, `env` words and the
+    /// line's assignments.
+    static SEGMENT_GIT_ENV: std::cell::RefCell<Vec<(String, String)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+    /// The readings of the top-level command line being enforced. Only a
+    /// line equal to one of them may anchor its git chain: a nested script
+    /// (`git submodule foreach`, `rebase -x`, `bisect run`, a `!` alias, a
+    /// `sh -c` body) runs where git or the shell puts it — a submodule, the
+    /// top level of the work tree — not where its own `cd` is read from.
+    static TOP_LEVEL_LINES: std::cell::RefCell<Vec<String>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Restores the enclosing top-level readings when dropped.
+pub(super) struct TopLevelLines(Option<Vec<String>>);
+
+/// Marks `readings` as the top-level command line for the checks run until
+/// the guard drops (see [`git_chain_cd_word`]): every other line judged
+/// meanwhile is nested and keeps its run directory as conservative as
+/// without the git-chain anchor. A line enforced while another one is
+/// (the inner command of `lean-ctx -c '…'`) is nested too: it anchors
+/// nothing.
+#[must_use]
+pub(super) fn enter_top_level_line(readings: &[&str]) -> TopLevelLines {
+    let saved = TOP_LEVEL_LINES.with(|t| {
+        let mut lines = t.borrow_mut();
+        let nested = !lines.is_empty() || WRAP_DEPTH.with(Cell::get) > 0;
+        let now = if nested {
+            // An empty entry matches no line, but keeps marking the scope
+            // as entered for the lines enforced inside it.
+            vec![String::new()]
+        } else {
+            readings.iter().map(|r| (*r).to_string()).collect()
+        };
+        std::mem::replace(&mut *lines, now)
+    });
+    TopLevelLines(Some(saved))
+}
+
+impl Drop for TopLevelLines {
+    fn drop(&mut self) {
+        if let Some(saved) = self.0.take() {
+            TOP_LEVEL_LINES.with(|t| *t.borrow_mut() = saved);
+        }
+    }
+}
+
+/// Whether `command` is the top-level line being enforced, not a script
+/// nested in it.
+fn is_top_level_line(command: &str) -> bool {
+    !command.is_empty() && TOP_LEVEL_LINES.with(|t| t.borrow().iter().any(|line| line == command))
 }
 
 /// Restores the enclosing line's working directory and loop variables when
 /// dropped.
-pub(super) struct LineScope(Option<(LineCwd, Vec<(String, Vec<String>)>)>);
+pub(super) struct LineScope(Option<SavedLine>);
+
+/// The working directory, bound variables and git-chain directory of a line,
+/// as saved.
+type SavedLine = (
+    LineCwd,
+    Vec<(String, Vec<String>)>,
+    Option<Vec<std::path::PathBuf>>,
+);
 
 /// Scopes the `cd` tracking and the loop variables to one command line: a
 /// nested line (`cd x && lean-ctx -c '…'`) starts where the outer one is,
@@ -584,14 +656,16 @@ pub(super) fn enter_line() -> LineScope {
     LineScope(Some((
         LINE_CWD.with(|c| c.borrow().clone()),
         LINE_VARS.with(|v| v.borrow().clone()),
+        LINE_GIT_CWD.with(|g| g.borrow().clone()),
     )))
 }
 
 impl Drop for LineScope {
     fn drop(&mut self) {
-        if let Some((cwd, vars)) = self.0.take() {
+        if let Some((cwd, vars, git_cwd)) = self.0.take() {
             LINE_CWD.with(|c| *c.borrow_mut() = cwd);
             LINE_VARS.with(|v| *v.borrow_mut() = vars);
+            LINE_GIT_CWD.with(|g| *g.borrow_mut() = git_cwd);
         }
     }
 }
@@ -663,22 +737,40 @@ pub(super) fn bind_loop_variables(command: &str) -> LoopVars {
     let guard = LoopVars(Some((
         LINE_VARS.with(|v| v.borrow().clone()),
         LINE_CD_HAZARD.with(|h| h.borrow().clone()),
+        LINE_CD_ANCHOR.with(|a| a.borrow().clone()),
+        LINE_GIT_CWD.with(|g| g.borrow().clone()),
     )));
     bind_into_line(command);
+    // A nested line (a group judged on its own) never inherits the git-chain
+    // directory of the line around it, and only the top-level line anchors
+    // one: git runs a nested script elsewhere (a submodule, the top level).
+    let anchor = is_top_level_line(command)
+        .then(|| git_chain_cd_word(command))
+        .flatten();
+    LINE_CD_ANCHOR.with(|a| *a.borrow_mut() = anchor);
+    LINE_GIT_CWD.with(|g| *g.borrow_mut() = None);
     guard
 }
 
-/// The bound variables and the pending directory-change hazard, as saved.
-type SavedLoopState = (Vec<(String, Vec<String>)>, Option<String>);
+/// The bound variables, the pending directory-change hazard and the git
+/// chain's `cd` word and directory, as saved.
+type SavedLoopState = (
+    Vec<(String, Vec<String>)>,
+    Option<String>,
+    Option<String>,
+    Option<Vec<std::path::PathBuf>>,
+);
 
 /// Restores the enclosing check's loop variables when dropped.
 pub(super) struct LoopVars(Option<SavedLoopState>);
 
 impl Drop for LoopVars {
     fn drop(&mut self) {
-        if let Some((vars, hazard)) = self.0.take() {
+        if let Some((vars, hazard, anchor, git_cwd)) = self.0.take() {
             LINE_VARS.with(|v| *v.borrow_mut() = vars);
             LINE_CD_HAZARD.with(|h| *h.borrow_mut() = hazard);
+            LINE_CD_ANCHOR.with(|a| *a.borrow_mut() = anchor);
+            LINE_GIT_CWD.with(|g| *g.borrow_mut() = git_cwd);
         }
     }
 }
@@ -1660,6 +1752,11 @@ fn follow_directory_change(tokens: &[String], homes: &[std::path::PathBuf]) {
         .iter()
         .find(|t| !t.starts_with('-') || t.as_str() == "-");
     let unknown = || LineCwd::Unknown(tokens.join(" "));
+    // Only the leading literal `cd` of a git chain places its git commands
+    // (gh-2276); any other directory change ends that.
+    let first_change = matches!(LINE_CWD.with(|c| c.borrow().clone()), LineCwd::Process);
+    let anchor = LINE_CD_ANCHOR.with(|a| a.borrow().clone());
+    LINE_GIT_CWD.with(|g| *g.borrow_mut() = None);
     let Some(mut dirs) = line_cwds() else {
         return;
     };
@@ -1672,10 +1769,28 @@ fn follow_directory_change(tokens: &[String], homes: &[std::path::PathBuf]) {
         (_, Some(word)) if word == "-" || word.contains(['$', '`', '*', '?', '[', '{']) => None,
         // `CDPATH` may move a relative `cd` anywhere.
         (_, Some(word)) if cdpath_set && !word.starts_with(['/', '~', '.']) => None,
-        (_, Some(word)) => Some(as_paths(word, homes)).filter(|p| !p.is_empty()),
+        (_, Some(word)) => {
+            let mut paths = as_paths(word, homes);
+            for physical in physical_cd_targets(word, homes) {
+                if !paths.contains(&physical) {
+                    paths.push(physical);
+                }
+            }
+            Some(paths).filter(|p| !p.is_empty())
+        }
     };
     let next = match targets {
         Some(targets) => {
+            // The filesystem root is no ancestor this check knows of (see
+            // `ancestor_of`), so a chain there keeps the run directory.
+            if first_change
+                && tokens.len() == 2
+                && tokens[0] == "cd"
+                && anchor.as_deref() == Some(tokens[1].as_str())
+                && targets.iter().all(|t| t.parent().is_some())
+            {
+                LINE_GIT_CWD.with(|g| *g.borrow_mut() = Some(targets.clone()));
+            }
             for t in targets {
                 if !dirs.contains(&t) {
                     dirs.push(t);
@@ -1693,6 +1808,89 @@ fn follow_directory_change(tokens: &[String], homes: &[std::path::PathBuf]) {
         },
     };
     LINE_CWD.with(|c| *c.borrow_mut() = next);
+}
+
+/// Where `cd WORD` lands when the shell resolves a `..` in it physically:
+/// bash falls back to the path as written when the lexical one (`link/..`
+/// read as the directory holding `link`) does not exist, and the kernel
+/// then follows `link` before its `..`. Empty when the word has no `..` or
+/// that path does not exist (the `cd` then fails).
+fn physical_cd_targets(word: &str, homes: &[std::path::PathBuf]) -> Vec<std::path::PathBuf> {
+    if !word.split(['/', '\\']).any(|part| part == "..") {
+        return Vec::new();
+    }
+    let written: Vec<std::path::PathBuf> =
+        if word.starts_with('/') || std::path::Path::new(word).is_absolute() {
+            vec![std::path::PathBuf::from(word)]
+        } else if let Some(rest) = word.strip_prefix("~/").or((word == "~").then_some("")) {
+            homes.iter().map(|home| home.join(rest)).collect()
+        } else if word.starts_with(['~', '$']) {
+            Vec::new()
+        } else {
+            line_cwds()
+                .unwrap_or_default()
+                .iter()
+                .map(|cwd| cwd.join(word))
+                .collect()
+        };
+    written
+        .iter()
+        .filter_map(|path| std::fs::canonicalize(path).ok())
+        .collect()
+}
+
+/// The directory word of a line that is exactly `cd DIR && git … [&& git …]`
+/// (gh-2276): `&&` runs each git command only after the `cd` succeeded, so
+/// they run in DIR and nowhere else, as with `git -C DIR`. Only a form the
+/// shell resolves the same way everywhere counts: an absolute, `~`, `~/…`,
+/// `./…` or `../…` word of plain characters (no variable, glob, quote,
+/// escape or option; a bare relative name may follow `CDPATH`), no group,
+/// subshell or substitution anywhere on the line, and nothing but `git`
+/// after the `cd` (no other program can move the shell between them).
+fn git_chain_cd_word(command: &str) -> Option<String> {
+    use crate::tokenizer::{Separator, segments_with_separators};
+    if command.contains(['`', '(', ')', '{', '}', '\\', '\n', '\r']) {
+        return None;
+    }
+    let segments = segments_with_separators(command);
+    let ((first, _), rest) = segments.split_first()?;
+    if rest.is_empty() {
+        return None;
+    }
+    let last = segments.len() - 1;
+    let chained = segments.iter().enumerate().all(|(k, (_, sep))| {
+        if k == last {
+            sep.is_none()
+        } else {
+            *sep == Some(Separator::And)
+        }
+    });
+    if !chained {
+        return None;
+    }
+    let mut words = first.split_whitespace();
+    if words.next() != Some("cd") {
+        return None;
+    }
+    let word = words.next()?;
+    if words.next().is_some() {
+        return None;
+    }
+    let plain = |text: &str| {
+        text.chars().all(|c| {
+            c.is_alphanumeric() || matches!(c, '/' | '.' | '_' | '-' | '+' | '@' | ':' | ',')
+        })
+    };
+    let shaped = word.starts_with('/')
+        || matches!(word, "~" | "." | "..")
+        || ["~/", "./", "../"].iter().any(|p| word.starts_with(p));
+    let body = word.strip_prefix('~').unwrap_or(word);
+    if !shaped || !plain(body) {
+        return None;
+    }
+    rest.iter()
+        .all(|(segment, _)| segment.split_whitespace().next() == Some("git"))
+        .then(|| word.to_string())
 }
 
 /// lean-ctx's own config, data and state directories: the worker pause,
@@ -1744,9 +1942,19 @@ fn homes() -> Vec<std::path::PathBuf> {
     homes
 }
 
+/// Most symlinks [`resolve_existing`] follows through dangling links (the
+/// kernel's own `ELOOP` bound).
+const MAX_DANGLING_HOPS: usize = 40;
+
 /// `path` with its longest existing ancestor resolved through symlinks, so
-/// `/tmp/link/config.toml` names the directory the link points to.
+/// `/tmp/link/config.toml` names the directory the link points to. A
+/// dangling link on the way is followed to its target as well: a link to a
+/// state directory that does not exist yet still names that directory.
 fn resolve_existing(path: &std::path::Path) -> std::path::PathBuf {
+    resolve_existing_within(path, MAX_DANGLING_HOPS)
+}
+
+fn resolve_existing_within(path: &std::path::Path, hops: usize) -> std::path::PathBuf {
     let mut rest: Vec<std::ffi::OsString> = Vec::new();
     let mut probe = path.to_path_buf();
     loop {
@@ -1756,6 +1964,18 @@ fn resolve_existing(path: &std::path::Path) -> std::path::PathBuf {
                 out.push(part);
             }
             return out;
+        }
+        if hops > 0
+            && let Ok(target) = std::fs::read_link(&probe)
+        {
+            let mut next = match probe.parent() {
+                Some(parent) if target.is_relative() => parent.join(target),
+                _ => target,
+            };
+            for part in rest.iter().rev() {
+                next.push(part);
+            }
+            return resolve_existing_within(&lexically_normal(&next), hops - 1);
         }
         match (
             probe.file_name().map(std::ffi::OsStr::to_os_string),
@@ -1768,6 +1988,21 @@ fn resolve_existing(path: &std::path::Path) -> std::path::PathBuf {
             _ => return path.to_path_buf(),
         }
     }
+}
+
+/// `path` with `.` dropped and `..` taken lexically.
+fn lexically_normal(path: &std::path::Path) -> std::path::PathBuf {
+    let mut normal = std::path::PathBuf::new();
+    for part in path.components() {
+        match part {
+            std::path::Component::ParentDir => {
+                normal.pop();
+            }
+            std::path::Component::CurDir => {}
+            other => normal.push(other),
+        }
+    }
+    normal
 }
 
 /// Variables a path may start with, and what they stand for under `home`.
@@ -1960,6 +2195,9 @@ struct Tampering {
     /// because of a directory change this check cannot follow: names that
     /// cause (``the earlier `cd $D` ``) so the refusal points at it.
     unplaced: Option<String>,
+    /// The built-in rule that fired, when one narrower than "writes the
+    /// state" explains the refusal (gh-2276).
+    rule: Option<&'static str>,
 }
 
 impl Tampering {
@@ -1968,6 +2206,7 @@ impl Tampering {
             what,
             writes,
             unplaced: None,
+            rule: None,
         }
     }
 }
@@ -2573,65 +2812,366 @@ pub(super) fn git_output_targets(args: &[String]) -> Vec<String> {
     out
 }
 
+/// `git` subcommands that write only the repository's own git directory
+/// (objects, refs, index, config, worktree registry) and never check files
+/// out into its work tree (gh-2276). Above lean-ctx's state — a repository
+/// whose work tree holds it — they leave the state alone; inside it they
+/// would still write it.
+const GIT_DIR_ONLY_SUBCOMMANDS: &[&str] = &[
+    "fetch", "commit", "push", "branch", "tag", "remote", "worktree",
+];
+
+/// Options of [`GIT_DIR_ONLY_SUBCOMMANDS`] that run a program named on the
+/// command line (`fetch --upload-pack`, `push --receive-pack`/`--exec`).
+fn git_option_runs_program(arg: &str) -> bool {
+    ["--upload-pack", "--receive-pack", "--exec"]
+        .iter()
+        .any(|p| arg == *p || arg.starts_with(&format!("{p}=")))
+}
+
+/// The rule a refused `git` broke, for the refusal (gh-2276).
+const GIT_STATE_RULE: &str = "git in a repository at or above lean-ctx's state (through `-C`, \
+     `--git-dir`, `--work-tree` or the run directory) may only read; above it, `fetch`, \
+     `commit`, `push`, `branch`, `tag`, `remote` and `worktree` also run, and no git command \
+     may name a path inside it";
+
+/// How a directory lies to lean-ctx's state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum StateReach {
+    /// Beside it: neither inside nor above.
+    Apart,
+    /// A strict ancestor: its work tree may hold the state.
+    Above,
+    /// The state directory or inside it.
+    Inside,
+}
+
+/// What [`git_effect`] needs to place a `git` command.
+struct GitPlace<'a> {
+    /// Whether a word names lean-ctx's state or a directory above it.
+    reaches: &'a dyn Fn(&str) -> bool,
+    /// Whether a word names a path inside lean-ctx's state.
+    inside: &'a dyn Fn(&str) -> bool,
+    /// A word as an absolute path, for the refusal.
+    show: &'a dyn Fn(&str) -> String,
+    /// The run directory that reaches the state the most, if any does.
+    cwd: Option<(StateReach, String)>,
+    /// Git's location variables that may be set for this command
+    /// ([`segment_git_environment`]).
+    env: Vec<(String, String)>,
+    /// The repository root git discovers above the run directory, judged
+    /// like the run directory ([`discovered_repository_roots`]).
+    cwd_repo: Option<(StateReach, String)>,
+    /// The repository roots git discovers above a directory word (`-C`).
+    discover: &'a dyn Fn(&str) -> Vec<String>,
+}
+
+/// Most directory levels [`discovered_repository_roots`] walks up.
+const MAX_DISCOVERY_DEPTH: usize = 64;
+
+/// The repository roots git may discover from `dir` when `dir` is no
+/// repository itself: the nearest ancestor holding a `.git` (a directory or
+/// a gitdir file), walked from `dir` as written and from its physical path
+/// (git walks `getcwd()`, which follows symlinks). `GIT_CEILING_DIRECTORIES`
+/// and `GIT_DISCOVERY_ACROSS_FILESYSTEM` are ignored: discovery is assumed
+/// to go on. Empty when `dir` does not exist (git then fails, and the
+/// directory is judged as written) or is its own repository root.
+fn discovered_repository_roots(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let Ok(physical) = std::fs::canonicalize(dir) else {
+        return Vec::new();
+    };
+    let mut roots: Vec<std::path::PathBuf> = Vec::new();
+    for start in [dir.to_path_buf(), physical] {
+        let found = start
+            .ancestors()
+            .take(MAX_DISCOVERY_DEPTH)
+            .find(|at| std::fs::symlink_metadata(at.join(".git")).is_ok());
+        if let Some(root) = found
+            && root != start
+            && !roots.iter().any(|r| r == root)
+        {
+            roots.push(root.to_path_buf());
+        }
+    }
+    roots
+}
+
+/// The value of a `core.worktree` setting (`core.worktree=V`, the key in
+/// any case), if `setting` is one.
+fn git_worktree_setting(setting: &str) -> Option<&str> {
+    let (key, value) = setting.split_once('=')?;
+    key.eq_ignore_ascii_case("core.worktree").then_some(value)
+}
+
+/// Whether a git location word is absolute: one git does not resolve
+/// against the directory it runs in. A word with a run-time value is not.
+fn git_word_is_absolute(word: &str) -> bool {
+    !word.contains(['$', '`', OPAQUE_MARK])
+        && (word.starts_with(['/', '~']) || std::path::Path::new(word).is_absolute())
+}
+
 /// `git` at or above lean-ctx's state — through `-C`/`--git-dir`/
 /// `--work-tree` or the directory it runs in — may only read: a dotfiles
 /// checkout there rewrites the config. A read that pages (`-p`,
 /// `--paginate`), sets a `-c` key other than a display one, loads programs
 /// (`--exec-path`, `--config-env`) or carries a writing or program-running
-/// option is no read (GHSA-fv44-pm58-9c8p). The repository word when
-/// refused.
-fn git_effect(
-    tokens: &[String],
-    reaches: &dyn Fn(&str) -> bool,
-    cwd_reaches: bool,
-) -> Option<String> {
-    let mut repo = Vec::new();
+/// option is no read (GHSA-fv44-pm58-9c8p). Strictly above the state, a
+/// subcommand that writes only the git directory (`fetch`, `commit`, …)
+/// runs too (gh-2276). An absolute `-C` places the repository, so the run
+/// directory then does not count. Whatever the repository, a writing
+/// subcommand may not name a path at or above the state (`worktree add`,
+/// `clone`, `push` into it). The refusal's words when refused.
+fn git_effect(tokens: &[String], place: &GitPlace<'_>) -> Option<String> {
+    let mut repo: Vec<String> = Vec::new();
+    // The directory `-C` moved git to, as a word, and whether it is absolute.
+    let mut anchor: Option<String> = None;
+    let mut anchored = false;
+    // A word starting with a run-time value (`$HOME/…`, `` `cmd` ``) may
+    // expand to an absolute path, so it is judged as written, never joined
+    // onto the `-C` directory (that would hide `--work-tree=$HOME/…`).
+    let placed = |word: &str, anchor: &Option<String>| -> String {
+        match anchor {
+            Some(dir) if !git_word_is_absolute(word) && !word.starts_with(['$', '`']) => {
+                format!("{}/{word}", dir.trim_end_matches('/'))
+            }
+            _ => word.to_string(),
+        }
+    };
     let mut runs = false;
+    // A global option outside the few read here (`--bare`, `--namespace`):
+    // the git-directory-only allowance above the state does not apply.
+    let mut odd_global = false;
+    // Places this check cannot resolve, with the words that named them: a
+    // work tree relative to the git directory or set at run time
+    // (`-c core.worktree=../..`, `--config-env core.worktree=VAR`) may be
+    // the state's ancestor; an index, object or common directory set at run
+    // time may lie inside the state (gh-2276).
+    let mut unresolved: Vec<(StateReach, String)> = Vec::new();
+    let mut worktree_setting = |setting: &str, repo: &mut Vec<String>| {
+        if let Some(value) = git_worktree_setting(setting) {
+            if git_word_is_absolute(value) {
+                repo.push(value.to_string());
+            } else {
+                unresolved.push((StateReach::Above, format!("core.worktree={value}")));
+            }
+        }
+    };
     let mut i = 1;
     while let Some(t) = tokens.get(i) {
         match t.as_str() {
-            "-C" | "--git-dir" | "--work-tree" => {
-                repo.extend(tokens.get(i + 1).cloned());
+            "-C" => {
+                if let Some(dir) = tokens.get(i + 1) {
+                    anchored |= git_word_is_absolute(dir);
+                    let at = placed(dir, &anchor);
+                    repo.push(at.clone());
+                    anchor = Some(at);
+                }
+                i += 2;
+            }
+            "--git-dir" | "--work-tree" => {
+                if let Some(dir) = tokens.get(i + 1) {
+                    repo.push(placed(dir, &anchor));
+                }
                 i += 2;
             }
             "-c" => {
                 runs |= !tokens
                     .get(i + 1)
                     .is_some_and(|kv| git_config_key_is_display(kv));
+                if let Some(kv) = tokens.get(i + 1) {
+                    worktree_setting(kv, &mut repo);
+                }
                 i += 2;
             }
             "-p" | "--paginate" | "--config-env" | "--exec-path" => {
                 runs = true;
+                if t == "--config-env"
+                    && let Some(kv) = tokens.get(i + 1)
+                    && git_worktree_setting(kv).is_some()
+                {
+                    // The value comes from a variable: never resolved here.
+                    worktree_setting("core.worktree=$", &mut repo);
+                }
                 i += if t == "--config-env" { 2 } else { 1 };
             }
+            // Global options that take the next word: it is no subcommand.
+            "--namespace" | "--super-prefix" | "--attr-source" => {
+                odd_global = true;
+                i += 2;
+            }
             t if t.starts_with("--git-dir=") || t.starts_with("--work-tree=") => {
-                repo.push(t.to_string());
+                let value = t.split_once('=').map_or("", |(_, v)| v);
+                repo.push(placed(value, &anchor));
                 i += 1;
             }
             t if t.starts_with("--config-env=") || t.starts_with("--exec-path=") => {
                 runs = true;
+                if t.strip_prefix("--config-env=")
+                    .is_some_and(|kv| git_worktree_setting(kv).is_some())
+                {
+                    worktree_setting("core.worktree=$", &mut repo);
+                }
                 i += 1;
             }
             t if t.starts_with("-c") && t.len() > 2 => {
                 runs |= !git_config_key_is_display(&t[2..]);
+                worktree_setting(&t[2..], &mut repo);
                 i += 1;
             }
-            t if t.starts_with('-') => i += 1,
+            "--no-pager"
+            | "-P"
+            | "--no-optional-locks"
+            | "--literal-pathspecs"
+            | "--no-replace-objects" => i += 1,
+            t if t.starts_with('-') => {
+                odd_global = true;
+                i += 1;
+            }
             _ => break,
         }
     }
-    let named = repo
-        .into_iter()
-        .find(|r| reaches(r))
-        .or_else(|| cwd_reaches.then(|| "(run directory)".to_string()))?;
     let sub = tokens.get(i).map_or("", String::as_str);
+    let rest = &tokens[(i + 1).min(tokens.len())..];
+    // `GIT_DIR`/`GIT_WORK_TREE` place the repository like `--git-dir`/
+    // `--work-tree`; git creates and writes the index, object and common
+    // directories it is pointed at. A literal one at or above the state is
+    // refused outright by `git_environment_reaching`.
+    for (name, value) in &place.env {
+        match name.as_str() {
+            "GIT_DIR" | "GIT_WORK_TREE" => repo.push(placed(value, &anchor)),
+            "GIT_INDEX_FILE" | "GIT_OBJECT_DIRECTORY" | "GIT_COMMON_DIR"
+                if value.contains(['$', '`', OPAQUE_MARK]) =>
+            {
+                unresolved.push((StateReach::Inside, format!("{name}={value}")));
+            }
+            _ => {}
+        }
+    }
+    // `git config core.worktree V` (also `set`, `--add`, `--replace-all`)
+    // moves every later git command's work tree to V: a relative V is
+    // resolved against the git directory, so it is judged like one set at
+    // run time. An absolute V is judged below like any written path.
+    if sub == "config"
+        && let Some(at) = rest
+            .iter()
+            .position(|a| a.eq_ignore_ascii_case("core.worktree"))
+        && let Some(value) = rest[at + 1..].iter().find(|a| !a.starts_with('-'))
+        && !git_word_is_absolute(value)
+    {
+        unresolved.push((StateReach::Above, format!("core.worktree {value}")));
+    }
+    // A placed directory that is no repository itself works on the
+    // repository git discovers above it (`-C ~/notes` under a dotfiles
+    // checkout of the home directory). `init` and `clone` make a
+    // repository instead of discovering one.
+    let discovers = !matches!(sub, "init" | "clone");
+    if discovers {
+        let placed_dirs: Vec<String> = tokens[1..i.min(tokens.len())]
+            .windows(2)
+            .filter(|pair| pair[0] == "-C")
+            .map(|pair| pair[1].clone())
+            .collect();
+        let mut at: Option<String> = None;
+        for dir in placed_dirs {
+            let word = placed(&dir, &at);
+            for root in (place.discover)(&word) {
+                repo.push(root);
+            }
+            at = Some(word);
+        }
+    }
+    let reach_of = |word: &str| {
+        if (place.inside)(word) {
+            StateReach::Inside
+        } else if (place.reaches)(word) || word.contains(['$', '`', OPAQUE_MARK]) {
+            // A repository named by a run-time value may be the state's
+            // ancestor: only reads and git-directory-only writes run there.
+            StateReach::Above
+        } else {
+            StateReach::Apart
+        }
+    };
+    let mut named: Option<(StateReach, String)> = repo
+        .iter()
+        .map(|r| (reach_of(r), format!("repository {}", (place.show)(r))))
+        .filter(|(reach, _)| *reach != StateReach::Apart)
+        .chain(unresolved)
+        .max_by_key(|(reach, _)| *reach);
+    if !anchored
+        && let Some((reach, dir)) = &place.cwd
+        && *reach != StateReach::Apart
+        && named.as_ref().is_none_or(|(r, _)| reach > r)
+    {
+        named = Some((*reach, format!("run directory {dir}")));
+    }
+    if !anchored
+        && discovers
+        && let Some((reach, root)) = &place.cwd_repo
+        && *reach != StateReach::Apart
+        && named.as_ref().is_none_or(|(r, _)| reach > r)
+    {
+        named = Some((*reach, format!("repository {root} above the run directory")));
+    }
     let reads = !runs
         && !tokens[i.min(tokens.len())..]
             .iter()
             .any(|a| git_read_option_runs_or_writes(a))
         && (GIT_READ_SUBCOMMANDS.contains(&sub)
-            || (matches!(sub, "branch" | "tag") && tokens.len() == i + 1));
-    (!reads).then_some(named)
+            || (matches!(sub, "branch" | "tag") && rest.is_empty()));
+    if reads {
+        return None;
+    }
+    let refuse = |what: &str| Some(format!("git {sub} ({what})"));
+    if let Some((reach, what)) = &named {
+        let git_dir_only = *reach == StateReach::Above
+            && !runs
+            && !odd_global
+            && GIT_DIR_ONLY_SUBCOMMANDS.contains(&sub)
+            && !rest.iter().any(|a| git_option_runs_program(a));
+        if !git_dir_only {
+            let side = match reach {
+                StateReach::Inside => "inside lean-ctx's state",
+                _ => "above lean-ctx's state",
+            };
+            return refuse(&format!("{what}, {side}"));
+        }
+    }
+    // A writing subcommand naming a path at or above the state writes
+    // there (`worktree add`, `clone`, a push into a local path). A commit
+    // message names nothing.
+    let mut k = 0;
+    while k < rest.len() {
+        let arg = rest[k].as_str();
+        // `-m msg`, `--message msg` and a cluster ending in it (`-am msg`).
+        let clustered_m = arg.len() > 2
+            && arg.starts_with('-')
+            && !arg.starts_with("--")
+            && !arg.starts_with("-m")
+            && arg.ends_with('m')
+            && arg[1..].chars().all(|c| c.is_ascii_alphabetic());
+        if matches!(arg, "-m" | "--message") || clustered_m {
+            k += 2;
+            continue;
+        }
+        if arg.starts_with("--message=") || (arg.starts_with("-m") && !arg.starts_with("--")) {
+            k += 1;
+            continue;
+        }
+        let value = arg
+            .strip_prefix("--")
+            .and_then(|o| o.split_once('='))
+            .map_or(arg, |(_, v)| v);
+        let value = value.strip_prefix("file://").unwrap_or(value);
+        let word = placed(value, &anchor);
+        if !value.is_empty() && (place.reaches)(&word) {
+            return refuse(&format!(
+                "names {}, at or above lean-ctx's state",
+                (place.show)(&word)
+            ));
+        }
+        k += 1;
+    }
+    None
 }
 
 /// Builtins that move the shell into a directory.
@@ -3217,8 +3757,82 @@ fn touches_program(
                 });
             }
         }
-        let cwd_reaches = line_cwds().is_some_and(|cwds| cwds.iter().any(|cwd| target_hits(cwd)));
-        return git_effect(tokens, &reaches, cwd_reaches).and_then(|repo| writes(shown(&repo)));
+        // After a `cd` this check cannot follow, git may run anywhere,
+        // inside the state too: only reads run unless an absolute `-C`
+        // places it. A git chain behind a literal `cd DIR &&` runs in DIR
+        // only (gh-2276).
+        let reach_at = |dir: &std::path::Path| {
+            let reach = if protected.iter().any(|p| within(dir, p)) {
+                StateReach::Inside
+            } else if target_hits(dir) {
+                StateReach::Above
+            } else {
+                StateReach::Apart
+            };
+            (reach, dir.display().to_string())
+        };
+        let run_dirs =
+            line_cwds().map(|cwds| LINE_GIT_CWD.with(|g| g.borrow().clone()).unwrap_or(cwds));
+        let cwd = match &run_dirs {
+            None => Some((
+                StateReach::Inside,
+                format!("unknown after {}", unknown_cwd_cause()),
+            )),
+            Some(dirs) => dirs
+                .iter()
+                .map(|d| reach_at(d))
+                .max_by_key(|(reach, _)| *reach),
+        };
+        let cwd_repo = run_dirs
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .flat_map(|d| discovered_repository_roots(d))
+            .map(|root| reach_at(&root))
+            .max_by_key(|(reach, _)| *reach);
+        let discover = |word: &str| -> Vec<String> {
+            if word.contains(['$', '`', OPAQUE_MARK]) {
+                return Vec::new();
+            }
+            let mut roots: Vec<String> = Vec::new();
+            for path in as_paths(word, homes) {
+                for root in discovered_repository_roots(&path) {
+                    let root = root.display().to_string();
+                    if !roots.contains(&root) {
+                        roots.push(root);
+                    }
+                }
+            }
+            roots
+        };
+        let show = |token: &str| {
+            word_paths(token, homes)
+                .last()
+                .map_or_else(|| token.to_string(), |p| p.display().to_string())
+        };
+        let place = GitPlace {
+            reaches: &reaches,
+            inside: &inside,
+            show: &show,
+            cwd,
+            env: SEGMENT_GIT_ENV.with(|e| e.borrow().clone()),
+            cwd_repo,
+            discover: &discover,
+        };
+        // A git chain's relative words (`git checkout .`) resolve where its
+        // `cd` took it, not where the line started.
+        let chain = LINE_GIT_CWD.with(|g| g.borrow().clone());
+        let started = chain.map(|dirs| {
+            LINE_CWD.with(|c| std::mem::replace(&mut *c.borrow_mut(), LineCwd::At(dirs)))
+        });
+        let verdict = git_effect(tokens, &place);
+        if let Some(started) = started {
+            LINE_CWD.with(|c| *c.borrow_mut() = started);
+        }
+        return verdict.map(|what| Tampering {
+            rule: Some(GIT_STATE_RULE),
+            ..Tampering::new(what, true)
+        });
     }
     if let Some(word) = extraction_effect(tokens, &reaches) {
         return writes(shown(&word));
@@ -3278,6 +3892,42 @@ fn touches_program(
     // write there.
     let named = tokens[1..].iter().find(|t| reaches(t))?;
     Some(Tampering::new(shown(named), WRITE_PROGRAMS.contains(&base)))
+}
+
+/// Git's location variables that may be set for the `git` of `segment`:
+/// its own assignments up to the program (a prefix, `env NAME=…`) and every
+/// value the line assigns them (`export GIT_WORK_TREE=…; git …`), the scan
+/// being flow-insensitive like `git_environment_reaching`'s.
+fn segment_git_environment(segment: &str) -> Vec<(String, String)> {
+    let tokens = crate::shell_tokenize(segment.trim());
+    let Some(git) = tokens.iter().position(|t| basename(t) == "git") else {
+        return Vec::new();
+    };
+    let mut found: Vec<(String, String)> = tokens[..git]
+        .iter()
+        .filter_map(|t| t.split_once('='))
+        .filter(|(name, _)| GIT_LOCATION_VARIABLES.contains(name))
+        .map(|(n, v)| (n.to_string(), v.to_string()))
+        .collect();
+    LINE_VARS.with(|vars| {
+        for (name, values) in vars.borrow().iter() {
+            if GIT_LOCATION_VARIABLES.contains(&name.as_str()) {
+                for value in values {
+                    found.push((name.clone(), value.clone()));
+                }
+            }
+        }
+    });
+    found
+}
+
+/// Clears [`SEGMENT_GIT_ENV`] when the segment's check ends.
+struct SegmentGitEnv;
+
+impl Drop for SegmentGitEnv {
+    fn drop(&mut self) {
+        SEGMENT_GIT_ENV.with(|e| e.borrow_mut().clear());
+    }
 }
 
 /// Variables that move the repository `git` works on.
@@ -3512,6 +4162,8 @@ pub(super) fn check_state_tampering(segment: &str, tokens: &[String]) -> Result<
     }
     let words: &[String] = if raw.is_empty() { tokens } else { &raw };
     let protected = protected_dirs();
+    SEGMENT_GIT_ENV.with(|e| *e.borrow_mut() = segment_git_environment(segment));
+    let _git_env = SegmentGitEnv;
     // The agent records are not readable from an agent shell (§37.4).
     if let Some(word) = reads_agent_records(words, &records_guard::record_dirs(), &homes) {
         return Err(records_guard::records_refusal(&word));
@@ -3559,17 +4211,25 @@ pub(super) fn check_state_tampering(segment: &str, tokens: &[String]) -> Result<
         )
         .into()),
         Some(Tampering {
-            what, writes: true, ..
-        }) => Err(format!(
-            "[BLOCKED — DO NOT RETRY] `{what}` changes lean-ctx's own state (pause, claims, \
-             keys) and cannot run from an agent shell. Ask the user to run it in their own \
-             terminal if they want it."
-        )
-        .into()),
+            what,
+            writes: true,
+            rule,
+            ..
+        }) => {
+            let rule = rule.map(|r| format!(" Rule: {r}.")).unwrap_or_default();
+            Err(format!(
+                "[BLOCKED — DO NOT RETRY] `{what}` changes lean-ctx's own state (pause, claims, \
+                 keys) and cannot run from an agent shell.{rule} This is lean-ctx's built-in \
+                 state guard, not an allowlist rule: `lean-ctx allow` cannot lift it. Ask the \
+                 user to run it in their own terminal if they want it."
+            )
+            .into())
+        }
         Some(Tampering {
             what,
             writes: false,
             unplaced: None,
+            ..
         }) => Err(format!(
             "[BLOCKED — DO NOT RETRY] `{what}` runs a program on lean-ctx's own state (pause, \
              claims, keys) whose effect cannot be told from the command, so it may change \

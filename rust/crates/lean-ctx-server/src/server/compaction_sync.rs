@@ -3,7 +3,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use lean_ctx::core::cache::SessionCache;
-use lean_ctx::core::context_radar::RadarEvent;
+use lean_ctx_ext::core::context_radar::RadarEvent;
 
 pub static LAST_COMPACTION_TS: AtomicU64 = AtomicU64::new(0);
 

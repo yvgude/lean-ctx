@@ -5,7 +5,7 @@
 //! its TTL has passed, and re-arming within the minimum interval neither
 //! stacks summaries nor discards the active one, while re-arming after it
 //! replaces the summary. Time moves with the directive clock seam
-//! `lean_ctx::core::compact_directive::TestClock` (same shape as
+//! `lean_ctx_ext::core::compact_directive::TestClock` (same shape as
 //! `core::archive::presented::TestClock`):
 //!
 //! - `TestClock::past_min_interval()` moves the directive clock one second
@@ -19,7 +19,7 @@
 //! seam, so this file does not compile there (counted as failing).
 
 use axum::http::StatusCode;
-use lean_ctx::core::compact_directive::TestClock;
+use lean_ctx_ext::core::compact_directive::TestClock;
 
 use super::compact_session_tests::{
     arm, carried, carries, conversation, fresh_session, isolated_env, spawn_upstream, turn,

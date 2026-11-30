@@ -28,6 +28,7 @@ pub(crate) mod common;
 pub mod completions;
 mod compliance_evidence_cmd;
 mod compress_cmd;
+pub(crate) mod computer_cmd;
 mod config_cmd;
 mod context_cmd;
 mod context_execution;
@@ -62,6 +63,13 @@ pub(crate) mod knowledge_shared;
 mod learn_cmd;
 mod ledger_cmd;
 pub(crate) mod local_read;
+
+/// Let the Cloud task evidence (§36) digest the task receipt this crate
+/// builds: the same bytes `lean-ctx task receipt <n> --json` prints.
+pub fn install_task_evidence_source() {
+    lean_ctx_cloud::task_evidence::set_receipt_source(local_read::task_receipt::receipt_text);
+}
+
 #[allow(dead_code)]
 pub(crate) mod migrate_cmd;
 pub(crate) mod migrate_legacy;

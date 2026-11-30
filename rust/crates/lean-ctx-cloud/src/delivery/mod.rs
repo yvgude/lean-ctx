@@ -297,15 +297,16 @@ fn folded(store: &crate::CloudStore, vault_id: &str) -> Option<(Graph, knowledge
 /// the person unlinked (rc4-6, bd 39936) and while the opt-out store is
 /// damaged.
 fn bound_vault(
-    data_dir: &std::path::Path,
+    store: &crate::CloudStore,
     root: &std::path::Path,
 ) -> Option<crate::vault::VaultRecord> {
-    if crate::unlinked::contains(data_dir, root) {
+    if crate::unlinked::contains(store.data_dir(), root) {
         return None;
     }
     let stable =
         lean_ctx_protocol::cloud::vault::stable_identity(&crate::vault::project_identity(root)?);
-    crate::vault::VaultMap::load(data_dir)
+    // Only a record of the connected Cloud and account (rc3-81).
+    crate::vault::connected_map(store)
         .vaults
         .get(&stable)
         .cloned()
@@ -319,7 +320,7 @@ pub fn for_project(project_root: &str, query: &str) -> Option<String> {
     let store = crate::CloudStore::open().ok()?;
     // Nothing while not connected, nothing of another account (3.12.8).
     store.instance().ok()??;
-    let record = bound_vault(store.data_dir(), std::path::Path::new(project_root))?;
+    let record = bound_vault(&store, std::path::Path::new(project_root))?;
     let (graph, states) = folded(&store, &record.vault_id)?;
     let list = items_in(&graph, &states, &|_| None, query);
     let out = render(

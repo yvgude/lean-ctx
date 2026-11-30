@@ -169,7 +169,9 @@ fn summary_and_body(ops: &[PatchOpV1]) -> (String, String) {
 /// keeps the draft path.
 pub fn syncs_through_replica(store: &CloudStore, stable: &str, root: &Path) -> bool {
     crate::bus::relay_v2::speaks_v2(store)
-        && (VaultMap::load(store.data_dir()).vaults.contains_key(stable)
+        && (crate::vault::connected_map(store)
+            .vaults
+            .contains_key(stable)
             || crate::link::has_link_file(root))
 }
 

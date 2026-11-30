@@ -89,7 +89,7 @@ impl McpTool for CtxTasksTool {
     fn tool_def(&self) -> Tool {
         tool_def(
             "ctx_tasks",
-            "Tasks of this project: LeanCTX Cloud's when linked to a vault, else local.\n\
+            "Tasks of this project: the Cloud's when linked to a vault, else local.\n\
             list|show, claim, update (needs summary), submit (summary + evidence; outcome=failed if failed),\n\
             release, propose; verify another agent's result: accept, or reject with findings (it reopens).\n\
             amend: the submitter corrects a result, no claim (submitted: evidence, summary; done: merge_commit\n\
@@ -105,7 +105,7 @@ impl McpTool for CtxTasksTool {
                     "state": {"type": "string", "enum": ["proposed", "open", "claimed", "submitted", "done", "failed", "rejected", "cancelled"], "description": "list filter"},
                     "role": {"type": "string", "description": "list filter / propose: agent role slug"},
                     "mine": {"type": "boolean", "description": "list: only tasks of this instance"},
-                    "minutes": {"type": "integer", "minimum": 5, "maximum": 240, "description": "claim length: LeanCTX Cloud 5-15 (default 10, renewed while the session runs); local 5-240 (default 60, renewed by update)"},
+                    "minutes": {"type": "integer", "minimum": 5, "maximum": 240, "description": "claim length: Cloud 5-15 (default 10, renewed while the session runs); local 5-240 (default 60, renewed by update)"},
                     "summary": {"type": "string", "description": "REQUIRED for update and submit (optional for amend): one plain line on what changed or was done, e.g. \"tests pass, docs next\"; no prompts"},
                     "outcome": {"type": "string", "enum": ["completed", "failed"], "description": "submit: failed ends the task as failed (default completed)"},
                     "evidence": {
@@ -153,7 +153,7 @@ impl McpTool for CtxTasksTool {
         // still asking for swarm subtasks is refused, never served org tasks.
         if get_str(args, "scope").is_some_and(|scope| scope != "org") {
             return Err(ErrorData::invalid_params(
-                "LeanCTX Cloud swarms were removed; ctx_tasks serves this vault's tasks only (omit scope)",
+                "Cloud swarms were removed; ctx_tasks serves this vault's tasks only (omit scope)",
                 None,
             ));
         }
@@ -220,7 +220,7 @@ impl McpTool for CtxTasksTool {
         }
         if LOCAL_ACTIONS.contains(&action.as_str()) {
             return Ok(ToolOutput::simple(format!(
-                "LeanCTX Cloud tasks: {action} is for local tasks; in a linked vault people decide on proposals in LeanCTX Cloud"
+                "Cloud tasks: {action} is for local tasks; in a linked vault people decide on proposals in the Cloud"
             )));
         }
         // Claims belong to the agent that took them: every claim action
@@ -275,7 +275,7 @@ impl McpTool for CtxTasksTool {
                         tasks::claim(&owned_root, number, &agent, &session_id, minutes).map(
                             |granted| {
                                 format!(
-                                    "Claimed LeanCTX Cloud task #{} until {} ({} min, renewed while this session runs). Report with action=update, finish with action=submit.",
+                                    "Claimed Cloud task #{} until {} ({} min, renewed while this session runs). Report with action=update, finish with action=submit.",
                                     granted.number, granted.until, granted.minutes
                                 )
                             },
@@ -396,7 +396,7 @@ impl McpTool for CtxTasksTool {
                         },
                     )
                     .unwrap_or_else(|_| {
-                        "Task queued; the next LeanCTX Cloud sync creates it, open at once for any agent to claim (owners and maintainers may close it)."
+                        "Task queued; the next Cloud sync creates it, open at once for any agent to claim (owners and maintainers may close it)."
                             .to_owned()
                     }))
                 })
@@ -428,7 +428,7 @@ impl McpTool for CtxTasksTool {
             }
             "prioritize" => {
                 let (number, change) = (number()?, fields_of(args)?);
-                let line = fields_line("LeanCTX Cloud task", number, &change);
+                let line = fields_line("Cloud task", number, &change);
                 cache::queue(
                     root,
                     CloudRight::TasksPropose,
@@ -447,9 +447,9 @@ impl McpTool for CtxTasksTool {
                 ));
             }
         };
-        Ok(ToolOutput::simple(earlier.present(answer.unwrap_or_else(
-            |error| format!("LeanCTX Cloud tasks: {error}"),
-        ))))
+        Ok(ToolOutput::simple(earlier.present(
+            answer.unwrap_or_else(|error| format!("Cloud tasks: {error}")),
+        )))
     }
 }
 
@@ -739,8 +739,8 @@ mod tests {
         );
         let cleared = fields_of(&call(&json!({"labels": []}))).expect("clears");
         assert_eq!(
-            fields_line("LeanCTX Cloud task", 4, &cleared),
-            "LeanCTX Cloud task #4: no labels."
+            fields_line("Cloud task", 4, &cleared),
+            "Cloud task #4: no labels."
         );
         for wrong in [
             json!({"priority": "urgent"}),

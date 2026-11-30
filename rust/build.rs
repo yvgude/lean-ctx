@@ -156,14 +156,17 @@ fn visit_rs_files(dir: &std::path::Path, out: &mut Vec<String>) {
 /// - `official`: only the upstream release workflow on `main` or a release
 ///   tag ([`build_origin::release_commit`]).
 /// - `dogfood` / `dev`: a git checkout; `dogfood` when `LEANCTX_BUILD_KIND`
-///   says so or `HEAD` is the promoted `dogfood/instance` state.
+///   says so (the `lean-ctx` binary also promotes `dev` to `dogfood` when
+///   `HEAD` is the promoted `dogfood/instance` state).
 /// - `source`: a packaged crate (crates.io) or no git checkout; the commit
 ///   comes from Cargo's `.cargo_vcs_info.json` when present.
 ///
-/// `dirty` here covers the Engine's re-run triggers (its `src`, `HEAD`); the
-/// `lean-ctx` binary stamps commit and dirty again over every crate's
-/// sources (`crates/lean-ctx/build.rs`) and hands them to the Engine at
-/// start, so the binary's label covers the whole `rust/` tree.
+/// Outside a release build the Engine stamps no commit and no dirty flag and
+/// never watches `HEAD` or refs: a commit, checkout or rebase must not
+/// recompile the Engine and every dependent, and Engine artifacts stay
+/// shareable across worktrees and agents. The `lean-ctx` binary (a leaf
+/// crate) stamps commit and dirty over every crate's sources
+/// (`crates/lean-ctx/build.rs`) and hands them to the Engine at start.
 fn stamp_build_info() {
     for name in [
         "GITHUB_ACTIONS",
@@ -209,38 +212,23 @@ fn build_info() -> (&'static str, Option<String>, bool) {
     if let Ok(vcs) = std::fs::read_to_string(".cargo_vcs_info.json") {
         return (requested.unwrap_or("source"), vcs_info_sha1(&vcs), false);
     }
-    // CI check jobs (warm build farm) opt out of the git stamp: a commit in
-    // the Engine's env rebuilds it and every dependent on each new commit and
-    // defeats the warm and the persistent target. A release build wins above.
+    // CI check jobs (warm build farm) opt out of any git query: the kind is
+    // `source` there. A release build wins above.
     if git_stamp_off() {
         return (requested.unwrap_or("source"), None, false);
     }
-    if let Some(head) = git(&["rev-parse", "HEAD"]).filter(|s| is_commit(s)) {
-        watch_git_head();
-        let dirty = git(&[
-            "--no-optional-locks",
-            "status",
-            "--porcelain",
-            "--untracked-files=no",
-            "--",
-            ".",
-        ])
-        .is_some_and(|s| !s.is_empty());
-        let promoted = git(&[
-            "rev-parse",
-            "-q",
-            "--verify",
-            "refs/remotes/origin/dogfood/instance",
-        ])
-        .is_some_and(|s| s == head)
-            || git(&["symbolic-ref", "-q", "--short", "HEAD"]).as_deref() == Some("dogfood");
-        let kind = requested.unwrap_or(if promoted { "dogfood" } else { "dev" });
-        return (kind, Some(head), dirty);
-    }
-    (requested.unwrap_or("source"), None, false)
+    // A dev build never stamps `HEAD` or the dirty flag into the Engine and
+    // watches no git file: whether this is a checkout does not change with a
+    // commit, so the Engine stays fresh across commits, checkouts and rebases.
+    let checkout = git(&["rev-parse", "--is-inside-work-tree"]).as_deref() == Some("true");
+    (
+        requested.unwrap_or(if checkout { "dev" } else { "source" }),
+        None,
+        false,
+    )
 }
 
-/// `LEANCTX_BUILD_GIT_STAMP=off`: no commit, no dirty flag, no `HEAD` watch.
+/// `LEANCTX_BUILD_GIT_STAMP=off`: no git query at all (kind `source`).
 fn git_stamp_off() -> bool {
     std::env::var("LEANCTX_BUILD_GIT_STAMP").is_ok_and(|v| v == "off")
 }
@@ -254,24 +242,6 @@ fn git(args: &[&str]) -> Option<String> {
     out.status
         .success()
         .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
-}
-
-/// Re-run when `HEAD` moves: the `HEAD` file and the branch ref it names
-/// (loose or packed). Only existing paths are watched, so an unchanged tree
-/// stays fresh. The index is not watched (every `git add` would rebuild the
-/// Engine); the dirty flag is refreshed whenever the build script re-runs.
-fn watch_git_head() {
-    let mut paths = vec!["HEAD".to_owned(), "packed-refs".to_owned()];
-    if let Some(branch) = git(&["symbolic-ref", "-q", "HEAD"]) {
-        paths.push(branch);
-    }
-    for path in paths {
-        if let Some(abs) = git(&["rev-parse", "--path-format=absolute", "--git-path", &path])
-            && std::path::Path::new(&abs).exists()
-        {
-            println!("cargo::rerun-if-changed={abs}");
-        }
-    }
 }
 
 /// `git.sha1` of Cargo's `.cargo_vcs_info.json` (a packaged source crate).

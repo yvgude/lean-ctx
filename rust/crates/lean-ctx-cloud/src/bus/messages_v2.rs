@@ -20,7 +20,6 @@ use super::v2::{BUS_SCHEMA, MessageType, Publish, Ref, RefKind, ulid_for};
 use super::{exchange, person_rules};
 use crate::CloudStore;
 use crate::knowledge::screening::Screen;
-use crate::vault::VaultMap;
 
 /// What a typed message carries beyond its text.
 #[derive(Debug, Clone, Copy, Default)]
@@ -165,7 +164,7 @@ fn host_and_role(store: &CloudStore, agent_id: &str) -> Result<(String, String, 
     let instance = store
         .instance()
         .map_err(|e| e.to_string())?
-        .ok_or("this machine is not connected to LeanCTX Cloud")?;
+        .ok_or("this machine is not connected to the Cloud")?;
     let registry = AgentRegistry::load_or_create();
     let agent = registry
         .agents
@@ -210,7 +209,7 @@ pub(crate) fn send_in(
     let kind = MessageType::parse(&raw.trim().to_ascii_lowercase()).ok_or_else(|| {
         format!("unknown type {raw:?}; use question|offer|handoff|answer|finding")
     })?;
-    let map = VaultMap::load(store.data_dir());
+    let map = crate::vault::connected_map(store);
     let record = crate::resolution::vault_in(&map, std::path::Path::new(project_root))
         .map_err(|e| e.to_string())?
         .ok_or("this repository is not linked to a vault (`lean-ctx cloud link <team>/<vault>`)")?;
@@ -278,7 +277,7 @@ fn checked_publish(
     let instance = store
         .instance()
         .map_err(|e| Refusal::new("account", e.to_string()))?
-        .ok_or_else(|| Refusal::new("account", "this machine is not connected to LeanCTX Cloud"))?;
+        .ok_or_else(|| Refusal::new("account", "this machine is not connected to the Cloud"))?;
     if let Some(refusal) = exchange::account_refusal(instance.org_kind.as_deref()) {
         return Err(refusal);
     }

@@ -43,14 +43,13 @@ fn knowledge_lock(project_hash: &str) -> Arc<Mutex<()>> {
 }
 
 /// Acquires an exclusive, cross-process advisory lock for a project's
-/// knowledge store. The returned file handle holds the lock until it is
-/// dropped; the OS releases it automatically if the process exits (even on
+/// knowledge store. The returned guard holds the lock until it is dropped
+/// and then releases it explicitly; the OS releases it automatically if the process exits (even on
 /// crash), so there are no stale locks. This serializes the read-modify-write
 /// cycle across *separate processes* (parallel CLI invocations, CLI + daemon +
 /// MCP server), complementing the in-process mutex (issue #326).
 #[cfg(feature = "embeddings")]
-fn acquire_file_lock(dir: &Path) -> Option<std::fs::File> {
-    use fs2::FileExt;
+fn acquire_file_lock(dir: &Path) -> Option<crate::core::file_lock::FlockGuard> {
     let lock_path = dir.join(".knowledge.lock");
     let file = std::fs::OpenOptions::new()
         .create(true)
@@ -65,8 +64,7 @@ fn acquire_file_lock(dir: &Path) -> Option<std::fs::File> {
     }
     // Blocks until every other process holding the lock releases it. A failure
     // here (unsupported FS, etc.) degrades to the in-process lock only.
-    file.lock_exclusive().ok()?;
-    Some(file)
+    crate::core::file_lock::FlockGuard::exclusive(file).ok()
 }
 
 /// Atomically writes `json` to `path` by writing to a unique temp file in the
@@ -548,9 +546,9 @@ impl ProjectKnowledge {
         std::fs::create_dir_all(&dir).map_err(|_| "knowledge directory unavailable")?;
         let file = crate::core::policy::diagnostics::open_append(&dir.join(".knowledge.lock"))
             .map_err(|_| "knowledge file lock unavailable")?;
-        loop {
+        let _file = loop {
             match file.try_lock_exclusive() {
-                Ok(()) => break,
+                Ok(()) => break crate::core::file_lock::FlockGuard::from_locked(file),
                 Err(e)
                     if crate::core::file_lock::is_contended(&e)
                         && std::time::Instant::now() < deadline =>
@@ -559,10 +557,8 @@ impl ProjectKnowledge {
                 }
                 Err(_) => return Err("knowledge file lock unavailable".into()),
             }
-        }
-        let output = f();
-        let _ = FileExt::unlock(&file);
-        Ok(output)
+        };
+        Ok(f())
     }
 
     pub fn mutate_locked<T>(
@@ -1183,22 +1179,12 @@ mod tests {
         );
 
         drop(held);
-        // `close()` releases the flock synchronously, so the lock IS free here.
-        // Under heavy parallel test load, however, a single non-blocking
-        // `try_lock_exclusive()` can momentarily observe `EWOULDBLOCK` from
-        // scheduling jitter. A short bounded retry removes that flake without
-        // weakening the guarantee: the lock must become acquirable again.
-        let mut reacquired = false;
-        for _ in 0..50 {
-            if second.try_lock_exclusive().is_ok() {
-                reacquired = true;
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+        // The guard unlocks explicitly before closing, so the lock is free at
+        // once even while a child another test thread spawned still holds a
+        // copy of the descriptor.
         assert!(
-            reacquired,
-            "lock must be acquirable within 500ms of release"
+            second.try_lock_exclusive().is_ok(),
+            "the lock must be acquirable as soon as its guard dropped"
         );
     }
 

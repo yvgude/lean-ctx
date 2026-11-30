@@ -162,6 +162,15 @@ pub fn run(args: &[String]) -> Result<String> {
         } else {
             observed
         };
+        // A production configuration on a build without the production
+        // channel: not offered here, rather than an argument error.
+        if !configured.is_unset()
+            && !configured.staging
+            && !staging
+            && !super::bootstrap::offers_production()
+        {
+            return Err(InstallError::NotOffered);
+        }
         if !configured.is_unset()
             && (configured.staging != staging || !super::bootstrap::permits_config(&configured))
         {

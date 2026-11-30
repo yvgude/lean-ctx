@@ -5,9 +5,13 @@ use super::types::Profile;
 /// The legacy `Profile` remains the loader and compatibility adapter while
 /// Product policy fields stay outside this Engine-facing seam.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct EngineConfig<'a> {
+// pub only for lean-ctx-engine-ext; not public API
+#[doc(hidden)]
+pub struct EngineConfig<'a> {
     pub(crate) read: EngineReadConfig<'a>,
-    pub(crate) compression: EngineCompressionConfig<'a>,
+    // pub only for lean-ctx-engine-ext; not public API
+    #[doc(hidden)]
+    pub compression: EngineCompressionConfig<'a>,
 }
 
 /// Read mechanism values only; reuse policy such as `prefer_cache` is excluded.
@@ -17,12 +21,18 @@ pub(crate) struct EngineReadConfig<'a> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct EngineCompressionConfig<'a> {
-    pub(crate) crp_mode: &'a str,
+// pub only for lean-ctx-engine-ext; not public API
+#[doc(hidden)]
+pub struct EngineCompressionConfig<'a> {
+    // pub only for lean-ctx-engine-ext; not public API
+    #[doc(hidden)]
+    pub crp_mode: &'a str,
 }
 
 impl Profile {
-    pub(crate) fn engine_config(&self) -> EngineConfig<'_> {
+    // pub only for lean-ctx-engine-ext; not public API
+    #[doc(hidden)]
+    pub fn engine_config(&self) -> EngineConfig<'_> {
         EngineConfig {
             read: EngineReadConfig {
                 default_mode: self.read.default_mode_effective(),

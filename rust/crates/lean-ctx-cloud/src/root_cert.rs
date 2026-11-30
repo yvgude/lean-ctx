@@ -131,7 +131,7 @@ fn stored_root(
         .map(Some)
         .map_err(|reason| {
             CloudError::Config(format!(
-                "the LeanCTX Cloud root certificate does not hold: {reason}; LeanCTX Cloud is paused until a valid one is installed"
+                "the Cloud root certificate does not hold: {reason}; the Cloud is paused until a valid one is installed"
             ))
         })
 }
@@ -158,7 +158,7 @@ pub fn check_lease_org(
 ) -> Result<(), CloudError> {
     match stored_root(store, origin, UtcDateTime::now())? {
         Some((_, cert)) if !cert.covers_org(&lease.org_id) => Err(CloudError::Config(format!(
-            "the LeanCTX Cloud root certificate does not cover workspace {}",
+            "the Cloud root certificate does not cover workspace {}",
             lease.org_id
         ))),
         _ => Ok(()),
@@ -194,9 +194,7 @@ pub fn for_connect(
     if let Some(raw) = fetch(client)? {
         let (root, _) = verify_with(&raw, &compiled_vendor_roots(), origin, UtcDateTime::now())
             .map_err(|reason| {
-                CloudError::Config(format!(
-                    "the LeanCTX Cloud root certificate of {origin}: {reason}"
-                ))
+                CloudError::Config(format!("the Cloud root certificate of {origin}: {reason}"))
             })?;
         return Ok(ConnectTrust {
             root,

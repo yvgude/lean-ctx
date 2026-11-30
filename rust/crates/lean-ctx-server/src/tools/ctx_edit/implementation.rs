@@ -150,7 +150,7 @@ pub fn record_outcome(params: &EditParams, last_mode: &str, text: &str, effect: 
             && !text.contains("already"));
     if success {
         if let Some(project_root) = crate::server::derive_project_root_from_cwd() {
-            lean_ctx::core::solution_auto_capture::capture_edit_decisions(
+            lean_ctx_ext::core::solution_auto_capture::capture_edit_decisions(
                 &project_root,
                 &params.path,
                 &params.old_string,

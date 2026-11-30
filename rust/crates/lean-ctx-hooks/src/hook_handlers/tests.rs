@@ -45,6 +45,9 @@ mod tests_hook_dialect;
 #[path = "tests_parsing_platform.rs"]
 mod tests_parsing_platform;
 #[cfg(test)]
+#[path = "tests_pipe_rewrites.rs"]
+mod tests_pipe_rewrites;
+#[cfg(test)]
 #[path = "tests_redirects.rs"]
 mod tests_redirects;
 #[cfg(test)]

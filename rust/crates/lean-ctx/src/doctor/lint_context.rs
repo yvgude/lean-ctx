@@ -5,7 +5,7 @@
 //! block + advertised tool descriptions). Exits non-zero when an Error-level
 //! finding is present, so it doubles as a CI gate alongside the `cargo test` guard.
 
-use lean_ctx::core::context_lint::{Severity, error_count, lint_injected_context};
+use lean_ctx_ext::core::context_lint::{Severity, error_count, lint_injected_context};
 
 const BOLD: &str = "\x1b[1m";
 const DIM: &str = "\x1b[2m";

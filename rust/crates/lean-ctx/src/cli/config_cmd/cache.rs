@@ -10,7 +10,7 @@ pub fn cmd_cache(args: &[String]) {
 }
 
 fn try_cmd_cache(args: &[String]) -> std::io::Result<()> {
-    use lean_ctx::core::cli_cache;
+    use lean_ctx_ext::core::cli_cache;
     match args.first().map(std::string::String::as_str) {
         Some("clear") => {
             let count = cli_cache::clear()?;

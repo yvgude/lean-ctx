@@ -7,7 +7,7 @@ use super::{
     CrpMode, SymbolMap, append_compressed_hint, compressor, count_tokens, deps,
     detect_project_root, entropy, protocol, resolve_auto_mode, signatures, symbol_map,
 };
-use lean_ctx::core::aggressiveness::AggressivenessProfile;
+use lean_ctx_ext::core::aggressiveness::AggressivenessProfile;
 
 #[cfg(test)]
 pub(crate) use super::fallback_banner::NO_COMPRESSION_BANNER_MIN_TOKENS;
@@ -60,7 +60,7 @@ impl<'a> ReadTuning<'a> {
     /// the explicit `protect` token list.
     pub(crate) fn resolve(explicit_aggressiveness: Option<f64>, protect: &'a [String]) -> Self {
         Self {
-            aggressiveness: lean_ctx::core::aggressiveness::effective(explicit_aggressiveness),
+            aggressiveness: lean_ctx_ext::core::aggressiveness::effective(explicit_aggressiveness),
             protect,
         }
     }
@@ -185,7 +185,7 @@ pub(crate) fn format_anchored_output_window(
     } else {
         format!("{short} {line_count}L{range_suffix} [anchored: N:hh|line → edit via ctx_patch]")
     };
-    let annotated = lean_ctx::core::anchor::annotate(body, start_line);
+    let annotated = lean_ctx_ext::core::anchor::annotate(body, start_line);
     let output = format!("{header}\n{annotated}");
     let sent = count_tokens(&output);
     (output, sent)
@@ -386,7 +386,7 @@ pub(crate) fn process_mode_tuned(
             // #940: use density-specific guard that only checks AST/identifiers,
             // not line count — density mode *intentionally* reduces lines.
             let (guarded_output, _q) =
-                lean_ctx::core::quality::guard_density(content, &result.output, ext, target);
+                lean_ctx_ext::core::quality::guard_density(content, &result.output, ext, target);
             let guarded_tokens = count_tokens(&guarded_output);
             let actual = if result.original_tokens > 0 {
                 guarded_tokens as f64 / result.original_tokens as f64

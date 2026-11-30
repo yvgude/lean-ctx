@@ -6,7 +6,7 @@
 use std::path::Path;
 
 use lean_ctx::core::editor_registry::EditorTarget;
-use lean_ctx::core::setup_report::{SetupItem, SetupReport, SetupStepReport};
+use lean_ctx_ext::core::setup_report::{SetupItem, SetupReport, SetupStepReport};
 
 use super::agent_selection::AgentScope;
 use super::helpers::shorten_path;

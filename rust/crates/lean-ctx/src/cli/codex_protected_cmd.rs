@@ -31,8 +31,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::time::Duration;
 
-use lean_ctx::gitlab_bootstrap;
-use lean_ctx::gitlab_bootstrap::{
+use lean_ctx_ext::gitlab_bootstrap;
+use lean_ctx_ext::gitlab_bootstrap::{
     CLIENT_ENV_PASSTHROUGH, MCP_ENV_PASSTHROUGH, ensure_executable_file, utf8_path,
 };
 mod onboarding;

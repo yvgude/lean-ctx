@@ -8,7 +8,7 @@
 
 use lean_ctx::core::context_ledger::ContextLedger;
 use lean_ctx::core::context_overlay::OverlayStore;
-use lean_ctx::core::context_policies::PolicySet;
+use lean_ctx_ext::core::context_policies::PolicySet;
 
 pub(crate) fn cmd_control(args: &[String]) {
     if args.is_empty() {

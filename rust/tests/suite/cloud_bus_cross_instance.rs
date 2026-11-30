@@ -284,7 +284,7 @@ fn leases_and_handoffs_cross_machines_through_cloud() {
         "never printed: {granted}"
     );
     let shown = answered(&a, &root_a, &alpha);
-    assert!(shown.contains("granted by LeanCTX Cloud"), "{shown}");
+    assert!(shown.contains("granted by the Cloud"), "{shown}");
     assert!(shown.contains("scope=cloud"), "{shown}");
     assert!(!shown.contains("fencing_token"), "never printed: {shown}");
     let token = |machine: &Machine| {
@@ -328,7 +328,7 @@ fn leases_and_handoffs_cross_machines_through_cloud() {
     );
     assert!(taken.contains("scope=pending"), "{taken}");
     let shown = answered(&b, &root_b, &beta);
-    assert!(shown.contains("granted by LeanCTX Cloud"), "{shown}");
+    assert!(shown.contains("granted by the Cloud"), "{shown}");
     assert_eq!(token(&b), Some(2), "fencing order");
     let renew = agent(
         &a,
@@ -342,7 +342,7 @@ fn leases_and_handoffs_cross_machines_through_cloud() {
     assert!(renew.contains("scope=pending"), "{renew}");
     let renewed = answered(&a, &root_a, &alpha);
     assert!(
-        renewed.contains("LeanCTX Cloud no longer holds it"),
+        renewed.contains("the Cloud no longer holds it"),
         "{renewed}"
     );
     let released = agent(
@@ -427,7 +427,7 @@ fn leases_and_handoffs_cross_machines_through_cloud() {
     assert!(pending.contains("scope=pending"), "{pending}");
     assert!(released.contains("Lease released"), "{released}");
     let shown = answered(&a, &root_a, &alpha2);
-    assert!(shown.contains("granted by LeanCTX Cloud"), "{shown}");
+    assert!(shown.contains("granted by the Cloud"), "{shown}");
     assert!(
         lean_ctx_cloud::bus::leases::Bindings::load(&a.data())
             .leases
@@ -459,7 +459,7 @@ fn leases_and_handoffs_cross_machines_through_cloud() {
     assert!(local.contains("scope=pending"), "{local}");
     let offline = answered(&a, &root_a, &alpha2);
     assert!(
-        offline.contains("scope=local (LeanCTX Cloud unreachable"),
+        offline.contains("scope=local (the Cloud is not reachable"),
         "{offline}"
     );
     assert!(
@@ -512,7 +512,7 @@ fn task_calls_never_wait_for_cloud() {
     quick("a queued change", started);
     fake.release_answers();
     assert!(
-        queued.starts_with("Queued for LeanCTX Cloud: claim of task #1"),
+        queued.starts_with("Queued for the Cloud: claim of task #1"),
         "{queued}"
     );
 
@@ -524,7 +524,7 @@ fn task_calls_never_wait_for_cloud() {
     );
     quick("a cached list", started);
     assert!(
-        listed.contains("LeanCTX Cloud tasks (claim of task #1): test refusal"),
+        listed.contains("Cloud tasks (claim of task #1): test refusal"),
         "{listed}"
     );
     assert!(listed.contains("Explain the retry budget"), "{listed}");
@@ -591,7 +591,7 @@ fn a_proposed_task_reaches_another_instance_without_a_sync() {
         std::thread::sleep(std::time::Duration::from_millis(200));
     }
     assert!(
-        proposed.contains("Queued for LeanCTX Cloud: task proposal"),
+        proposed.contains("Queued for the Cloud: task proposal"),
         "{proposed}"
     );
     assert!(

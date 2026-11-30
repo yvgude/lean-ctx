@@ -216,7 +216,7 @@ impl ClientSessions {
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
         let lock = options.open(&lock_path).map_err(|e| e.to_string())?;
-        lean_ctx_fs::file_lock::acquire_exclusive_timeout(&lock, LOCK_TIMEOUT)?;
+        let _lock = lean_ctx_fs::file_lock::FlockGuard::exclusive_timeout(lock, LOCK_TIMEOUT)?;
 
         let mut ledger = self.load();
         let sessions = ledger.clients.entry(client.to_string()).or_default();

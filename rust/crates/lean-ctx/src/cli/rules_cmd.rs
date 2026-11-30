@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-use lean_ctx::core::contextops::{self, ContextOps};
+use lean_ctx_ext::core::contextops::{self, ContextOps};
 
 pub fn cmd_rules(args: &[String]) {
     let action = args.first().map_or("help", String::as_str);

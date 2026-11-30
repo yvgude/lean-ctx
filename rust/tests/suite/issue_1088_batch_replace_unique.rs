@@ -94,7 +94,7 @@ async fn mixed_anchored_and_replace_unique_apply_in_order() {
     let p = path.to_string_lossy().to_string();
     let ctx = ctx_for(dir.path());
 
-    let h1 = lean_ctx::core::anchor::line_hash("l1");
+    let h1 = lean_ctx_ext::core::anchor::line_hash("l1");
     // Anchored run flushes before the delegated op: replace_unique's old_text
     // is the text the anchored edit just wrote.
     let args = json!({

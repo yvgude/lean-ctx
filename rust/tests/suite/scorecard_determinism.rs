@@ -4,7 +4,7 @@
 //! across runs. Latency is wall-clock and intentionally excluded from the
 //! determinism digest.
 
-use lean_ctx::core::scorecard::run_scorecard;
+use lean_ctx_ext::core::scorecard::run_scorecard;
 
 #[test]
 fn scorecard_quality_metrics_are_reproducible() {

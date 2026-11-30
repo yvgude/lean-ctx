@@ -233,6 +233,41 @@ pub(in crate::core) fn run_psql(
         .map_err(|_| "PostgreSQL returned invalid UTF-8".to_owned())
 }
 
+/// Run the SQL file at `sql_path` against `url` with `psql`: no `.psqlrc`,
+/// no password prompt, stopping at the first error, unaligned tuples only.
+/// Each of `variables` (`name=value`) is passed as one `-v` argument and is
+/// referenced in the SQL as `:'name'`, quoted by `psql`. The connection
+/// travels only in `PG*` variables of the child; output is bounded and
+/// database diagnostics are withheld (`run_psql`).
+pub fn run_sql_file(
+    url: &str,
+    sql_path: &std::path::Path,
+    variables: &[String],
+    timeout: std::time::Duration,
+) -> Result<String, String> {
+    let mut command = sql_file_command(url, sql_path, timeout)?;
+    for variable in variables {
+        command.arg("-v").arg(variable);
+    }
+    run_psql(&mut command, timeout)
+}
+
+/// The fixed `psql` invocation of [`run_sql_file`], without its variables.
+fn sql_file_command(
+    url: &str,
+    sql_path: &std::path::Path,
+    timeout: std::time::Duration,
+) -> Result<std::process::Command, String> {
+    let mut command = psql_command_for(url)?;
+    command
+        .args(["-X", "-w", "-q", "-v", "ON_ERROR_STOP=1", "-t", "-A", "-f"])
+        .arg(sql_path)
+        .env("PGCONNECT_TIMEOUT", timeout.as_secs().to_string())
+        .env("PGCLIENTENCODING", "UTF8")
+        .stdin(std::process::Stdio::null());
+    Ok(command)
+}
+
 fn parse_tables(
     stdout: &str,
     schema: &str,
@@ -302,6 +337,46 @@ fn parse_tables(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sql_file_command_is_noninteractive_and_keeps_the_connection_out_of_argv() {
+        let url = concat!(
+            "postgres://lctx:",
+            "private-connection-marker",
+            "@db.example/lctx"
+        );
+        let command = sql_file_command(
+            url,
+            std::path::Path::new("query.sql"),
+            std::time::Duration::from_secs(7),
+        )
+        .unwrap();
+        assert_eq!(command.get_program(), "psql");
+        // The address, and with it the password, never reaches argv.
+        let args: Vec<_> = command.get_args().collect();
+        assert_eq!(
+            args,
+            [
+                "-X",
+                "-w",
+                "-q",
+                "-v",
+                "ON_ERROR_STOP=1",
+                "-t",
+                "-A",
+                "-f",
+                "query.sql"
+            ]
+        );
+        let env: std::collections::BTreeMap<_, _> = command.get_envs().collect();
+        let var = |name: &str| env[std::ffi::OsStr::new(name)];
+        assert_eq!(var("PGCONNECT_TIMEOUT"), Some(std::ffi::OsStr::new("7")));
+        assert_eq!(var("PGCLIENTENCODING"), Some(std::ffi::OsStr::new("UTF8")));
+        assert_eq!(
+            var("PGPASSWORD"),
+            Some(std::ffi::OsStr::new("private-connection-marker"))
+        );
+    }
 
     #[test]
     fn postgres_provider_unavailable_without_env() {

@@ -361,14 +361,17 @@ fn touch(path: &Path) {
 /// The build identity: a cached derivation is only valid for the parser that
 /// produced it. The running binary's size and mtime change on every build or
 /// install, so a development build never serves another build's results.
+/// Commit and dirty come from the runtime build stamp (the binary's, handed
+/// over at start): the Engine itself carries none outside a release build.
 #[cfg_attr(test, allow(dead_code))]
 fn build_identity() -> [u8; 32] {
+    let build = crate::core::integrity::build();
     let mut h = blake3::Hasher::new_derive_key("lean-ctx parse derivation build identity v1");
     h.update(env!("CARGO_PKG_VERSION").as_bytes());
     h.update(b"\0");
-    h.update(option_env!("LEANCTX_BUILD_COMMIT").unwrap_or("").as_bytes());
+    h.update(build.commit.as_bytes());
     h.update(b"\0");
-    h.update(option_env!("LEANCTX_BUILD_DIRTY").unwrap_or("").as_bytes());
+    h.update(if build.dirty { b"1" } else { b"0" });
     h.update(&[u8::from(cfg!(feature = "tree-sitter"))]);
     if let Ok(meta) = std::env::current_exe().and_then(fs::metadata) {
         h.update(&meta.len().to_le_bytes());

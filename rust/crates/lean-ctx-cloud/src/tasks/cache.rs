@@ -34,7 +34,7 @@ const CACHE_FILE: &str = "task-cache.json";
 /// An entry younger than this is shown without a refresh.
 pub const FRESH: Duration = Duration::from_secs(60);
 /// The answer while nothing is cached yet.
-const NOT_LOADED: &str = "LeanCTX Cloud tasks are not loaded on this machine yet; they are being fetched in the background. Ask again in a moment.";
+const NOT_LOADED: &str = "Cloud tasks are not loaded on this machine yet; they are being fetched in the background. Ask again in a moment.";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Entry<T> {
@@ -110,7 +110,7 @@ pub(crate) fn outdate(data_dir: &Path, vault_id: &str) {
 /// The line under data that is not fresh.
 fn stale_note(at: UtcDateTime) -> String {
     format!(
-        "\n(LeanCTX Cloud data from {}; a refresh is running, ask again for newer data)",
+        "\n(Cloud data from {}; a refresh is running, ask again for newer data)",
         at.format("%Y-%m-%dT%H:%M:%SZ")
     )
 }
@@ -139,7 +139,7 @@ fn refresh_list(c: Connected, query: String, filter: ListFilter, caller: Option<
                 None
             }
             Err(error) if report => Some(format!(
-                "LeanCTX Cloud tasks: the task list could not be refreshed: {error}"
+                "Cloud tasks: the task list could not be refreshed: {error}"
             )),
             Err(error) => {
                 tracing::debug!("cloud task briefing refresh: {error}");
@@ -195,7 +195,7 @@ pub fn show(project_root: &Path, number: u64, caller: &str) -> Result<String, Cl
             None
         }
         Err(error) => Some(format!(
-            "LeanCTX Cloud tasks: task #{number} could not be fetched: {error}"
+            "Cloud tasks: task #{number} could not be fetched: {error}"
         )),
     });
     Ok(answer)
@@ -224,7 +224,7 @@ pub(super) fn open_tasks(c: Connected) -> Option<String> {
             stale_note(entry.at)
         )),
         None => Some(
-            "Open LeanCTX Cloud tasks are being fetched in the background (ctx_tasks action=list)."
+            "Open Cloud tasks are being fetched in the background (ctx_tasks action=list)."
                 .to_string(),
         ),
     };
@@ -280,11 +280,11 @@ pub fn queue(
         outdate(&data_dir, &vault_id);
         Some(match answer {
             Ok(text) => text,
-            Err(error) => format!("LeanCTX Cloud tasks ({named}): {error}"),
+            Err(error) => format!("Cloud tasks ({named}): {error}"),
         })
     });
     Ok(format!(
-        "Queued for LeanCTX Cloud: {what}. LeanCTX Cloud's answer comes with your next ctx_tasks call; nothing is confirmed before then."
+        "Queued for the Cloud: {what}. The Cloud's answer comes with your next ctx_tasks call; nothing is confirmed before then."
     ))
 }
 

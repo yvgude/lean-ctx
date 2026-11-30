@@ -40,7 +40,7 @@ struct FileLeaf {
 fn tree() -> (&'static str, &'static str, String) {
     let root = detect_project_root_for_dashboard();
     let project = super::project_basename(&root);
-    let provider = match lean_ctx::core::graph_coordinator::get_or_start_build(&root) {
+    let provider = match lean_ctx_ext::core::graph_coordinator::get_or_start_build(&root) {
         Ok(open) => open.provider,
         Err(progress) => return super::building_response(&progress),
     };

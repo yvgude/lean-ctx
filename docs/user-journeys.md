@@ -481,12 +481,12 @@ a procurement-grade ROI number — **without** taking away anything his develope
 get for free locally.
 
 **The wall:** most tools monetize by gating features. Marco needs the opposite:
-local stays best-in-class and ungated; only **LeanCTX Cloud** is paid.
+local stays best-in-class and ungated; only **Cloud** is paid.
 
 **The journey:**
 
 1. **Local stays free.** The engine and the LeanCTX Code app are free and need
-   no account. The paid plans are LeanCTX Cloud plans, hosted in Switzerland:
+   no account. The paid plans are Cloud plans, hosted in Switzerland:
    **Personal** (USD 20/month), **Team** (USD 50 per seat/month, includes SSO,
    SCIM and audit retention) and **Enterprise** (contract: company
    administration and governance). Prices are tax-exclusive. Billing is

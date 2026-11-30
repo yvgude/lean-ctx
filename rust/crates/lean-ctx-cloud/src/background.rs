@@ -146,7 +146,7 @@ impl Earlier {
         if answers.is_empty() {
             return text;
         }
-        let mut out = String::from("LeanCTX Cloud answered your earlier requests:\n");
+        let mut out = String::from("The Cloud answered your earlier requests:\n");
         for answer in answers {
             out.push_str("- ");
             out.push_str(&answer);
@@ -216,7 +216,7 @@ mod tests {
         let shown = with_answers(caller, "now".into());
         assert_eq!(
             shown,
-            "LeanCTX Cloud answered your earlier requests:\n- answer 0\n- answer 1\n- answer 2\n\nnow"
+            "The Cloud answered your earlier requests:\n- answer 0\n- answer 1\n- answer 2\n\nnow"
         );
         assert_eq!(with_answers(caller, "again".into()), "again", "shown once");
     }

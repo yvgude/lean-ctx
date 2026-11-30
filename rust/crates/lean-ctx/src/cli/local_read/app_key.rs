@@ -42,11 +42,11 @@ pub(crate) const APP_ONLY: &[&str] = &[
     super::decisions_part::REVOKE,
     super::tasks_part::PERSON_PROPOSE,
     super::tasks_part::PERSON_PREPARE,
-    super::chat_sign::PREPARE,
+    super::unlink_part::KIND,
     super::pickup_part::STATUS,
     super::pickup_part::SET,
     super::pickup_part::KEY,
-    super::unlink_part::KIND,
+    super::chat_sign::PREPARE,
 ];
 
 /// Whether `kind` is answered only for a request with the app key.

@@ -375,7 +375,7 @@ pub fn bring_tasks(
                 ..
             }) => Ok(number),
             Some(sent) if now - sent.sent_at >= RESEND_WINDOW_SECS => Err(format!(
-                "an earlier link sent local task #{n} and was interrupted before LeanCTX Cloud answered; it is not sent again (it may be in the vault already: look for \"Local task #{n}\")"
+                "an earlier link sent local task #{n} and was interrupted before the Cloud answered; it is not sent again (it may be in the vault already: look for \"Local task #{n}\")"
             )),
             earlier => {
                 let proposal = proposal_of(local);
@@ -407,7 +407,7 @@ pub fn bring_tasks(
                         ))
                     }
                     Err(e) => Err(format!(
-                        "local task #{n} did not get LeanCTX Cloud's answer ({e}); the next link resumes it"
+                        "local task #{n} did not get the Cloud's answer ({e}); the next link resumes it"
                     )),
                 }
             }
@@ -490,7 +490,7 @@ pub fn unsettled_message(list: &[Unsettled]) -> String {
         .map(|u| format!("#{} ({})", u.local_number, u.state))
         .collect();
     format!(
-        "local tasks {} are not settled: once the project is linked its tasks are LeanCTX Cloud's, so decide on a proposal (accept or decline) and finish (submit and verify, or release) a claimed or submitted task first, then link again",
+        "local tasks {} are not settled: once the project is linked its tasks are the Cloud's, so decide on a proposal (accept or decline) and finish (submit and verify, or release) a claimed or submitted task first, then link again",
         named.join(", ")
     )
 }
@@ -565,7 +565,7 @@ pub fn local_action_in_linked(
         "list" | "show" => return Ok(()),
         "propose" => {
             return Err(
-                "new tasks of a linked project go to LeanCTX Cloud (drop --local: `lean-ctx tasks propose`)"
+                "new tasks of a linked project go to the Cloud (drop --local: `lean-ctx tasks propose`)"
                     .into(),
             );
         }
@@ -597,9 +597,7 @@ pub fn import_tasks(root: &Path, vault: &str, vault_id: &str) -> Result<Vec<Task
         return Ok(items);
     }
     let identity = crate::vault::project_identity(root).ok_or_else(|| {
-        CloudError::Config(
-            "this repository has no identity LeanCTX Cloud can link to a vault".into(),
-        )
+        CloudError::Config("this repository has no identity the Cloud can link to a vault".into())
     })?;
     let stable = lean_ctx_protocol::cloud::vault::stable_identity(&identity);
     let store = crate::CloudStore::open()?;
@@ -948,7 +946,7 @@ mod tests {
         assert_eq!(
             resent.borrow().as_slice(),
             std::slice::from_ref(&key),
-            "the same key: LeanCTX Cloud replays"
+            "the same key: the Cloud replays"
         );
         assert_eq!(items[0].vault_number, Some(41));
 

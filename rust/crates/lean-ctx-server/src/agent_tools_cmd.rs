@@ -116,7 +116,7 @@ struct Session {
     cache: Arc<RwLock<SessionCache>>,
     state: Arc<RwLock<SessionState>>,
     bm25_cache: lean_ctx::core::bm25_cache::SharedBm25Cache,
-    autonomy: lean_ctx::core::autonomy::AutonomyState,
+    autonomy: lean_ctx_ext::core::autonomy::AutonomyState,
     accepted_calls: std::sync::atomic::AtomicU32,
     source_authority: Option<String>,
     /// The `call` whose response frame is not written yet: its admission
@@ -250,7 +250,8 @@ impl Session {
     }
 
     fn consolidate_memory(&self) {
-        use lean_ctx::core::{autonomy, consolidation_engine};
+        use lean_ctx::core::consolidation_engine;
+        use lean_ctx_ext::core::autonomy;
         let calls = self
             .accepted_calls
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
@@ -749,7 +750,7 @@ fn run<R: BufRead, W: Write>(args: &[String], reader: R, writer: W) -> Result<()
         cache: Arc::new(RwLock::new(SessionCache::new())),
         state: Arc::new(RwLock::new(state)),
         bm25_cache: Arc::new(Mutex::new(None)),
-        autonomy: lean_ctx::core::autonomy::AutonomyState::new(),
+        autonomy: lean_ctx_ext::core::autonomy::AutonomyState::new(),
         accepted_calls: std::sync::atomic::AtomicU32::new(0),
         source_authority,
         frame_call: Mutex::new(None),

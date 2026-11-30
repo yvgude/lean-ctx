@@ -46,7 +46,7 @@ impl GitLabSource {
         require_policy(root).map_err(|_| "source_policy_required")?;
         let authority = lean_ctx::core::policy::runtime::protected_policy_digest(root)
             .map_err(|_| "source_policy_required")?;
-        lean_ctx::gitlab_bootstrap::initialize_agent_gitlab(
+        lean_ctx_ext::gitlab_bootstrap::initialize_agent_gitlab(
             self.selection(),
             &self.glab,
             self.config_dir.as_deref(),

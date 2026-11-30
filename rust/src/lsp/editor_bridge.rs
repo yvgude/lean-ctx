@@ -237,9 +237,26 @@ pub fn forget(project_root: &str) {
 mod tests {
     use super::*;
 
+    /// Sets `path` to `mode`: fixtures must not depend on the caller's umask,
+    /// since `private_to_user` refuses group-writable entries (#2273).
+    #[cfg(unix)]
+    fn set_mode(path: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    /// A temporary directory that is private to this user under any umask.
+    fn private_tempdir() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        set_mode(dir.path(), 0o700);
+        dir
+    }
+
     fn write_bridge(dir: &Path, name: &str, root: &str, editor: &str) {
+        let path = dir.join(name);
         std::fs::write(
-            dir.join(name),
+            &path,
             serde_json::json!({
                 "port": 1, "token": "t", "pid": 1,
                 "project_root": root, "editor": editor, "editor_version": "1.0",
@@ -247,13 +264,15 @@ mod tests {
             .to_string(),
         )
         .unwrap();
+        #[cfg(unix)]
+        set_mode(&path, 0o600);
     }
 
     /// A bridge is found by its canonical project root — another spelling of
     /// the same directory matches, another project or a stray file does not.
     #[test]
     fn bridges_match_by_canonical_project_root() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = private_tempdir();
         let project = tempfile::tempdir().unwrap();
         let other = tempfile::tempdir().unwrap();
         let root = project.path().to_string_lossy().to_string();
@@ -282,15 +301,11 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn announcements_others_could_write_are_ignored() {
-        use std::os::unix::fs::PermissionsExt;
         let project = tempfile::tempdir().unwrap();
         let root = project.path().to_string_lossy().to_string();
-        let set_mode = |p: &Path, mode| {
-            std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)).unwrap();
-        };
 
-        let dir = tempfile::tempdir().unwrap();
-        let elsewhere = tempfile::tempdir().unwrap();
+        let dir = private_tempdir();
+        let elsewhere = private_tempdir();
         write_bridge(elsewhere.path(), "real.json", &root, "vscode");
         std::os::unix::fs::symlink(
             elsewhere.path().join("real.json"),

@@ -124,8 +124,8 @@ fn intent_json(root: &str) -> Result<String, String> {
 /// Today's metered totals: the device's, or for a named project its share.
 fn today_metering_summary(
     scope: Option<&lean_ctx::core::savings_ledger::ProjectScope>,
-) -> lean_ctx::core::metering::DayTotals {
-    use lean_ctx::core::metering::{DayTotals, MeterStore};
+) -> lean_ctx_ext::core::metering::DayTotals {
+    use lean_ctx_ext::core::metering::{DayTotals, MeterStore};
     use std::sync::Mutex;
     static CACHE: Mutex<Option<(u64, lean_ctx_time::Date, DayTotals)>> = Mutex::new(None);
 

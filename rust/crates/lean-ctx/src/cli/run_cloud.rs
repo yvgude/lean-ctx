@@ -211,7 +211,7 @@ pub(super) fn start_paid(
             Err(Failure::new(
                 Code::ConfirmationRequired,
                 format!(
-                    "LeanCTX Cloud asked to confirm the confirmed run on computer '{name}' again; nothing was started. {}",
+                    "The Cloud asked to confirm the confirmed run on computer '{name}' again; nothing was started. {}",
                     price_line(&terms)
                 ),
             )
@@ -344,7 +344,7 @@ pub(super) fn ensure_registered(
     let address = row.get("ssh").and_then(Value::as_object).ok_or_else(|| {
         Failure::new(
             Code::Unavailable,
-            "LeanCTX Cloud lists no SSH address for the computer yet",
+            "The Cloud lists no SSH address for the computer yet",
         )
     })?;
     let hostname = text(address, "hostname");
@@ -353,15 +353,13 @@ pub(super) fn ensure_registered(
     let user = address.get("user").and_then(Value::as_str).ok_or_else(|| {
         Failure::new(
             Code::Unavailable,
-            format!("LeanCTX Cloud names no SSH user for '{name}'; nothing was registered"),
+            format!("The Cloud names no SSH user for '{name}'; nothing was registered"),
         )
     })?;
     if !computer_cloud::cloud_user(user) {
         return Err(Failure::new(
             Code::Unavailable,
-            format!(
-                "LeanCTX Cloud sent an unexpected SSH user for '{name}'; nothing was registered"
-            ),
+            format!("The Cloud sent an unexpected SSH user for '{name}'; nothing was registered"),
         ));
     }
     let port = address
@@ -385,7 +383,7 @@ pub(super) fn ensure_registered(
     if wanted.is_empty() {
         return Err(Failure::new(
             Code::Unavailable,
-            "LeanCTX Cloud lists no host key for the computer",
+            "The Cloud lists no host key for the computer",
         ));
     }
     for fingerprint in &wanted {

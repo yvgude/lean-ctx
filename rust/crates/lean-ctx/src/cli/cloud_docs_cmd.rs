@@ -43,10 +43,10 @@ use lean_ctx_protocol::cloud::tasks as wire;
 
 pub(super) const USAGE: &str = "\
   lean-ctx cloud docs import --markdown <file|dir>... [--dry-run]
-    makes this checkout's markdown files pages of its LeanCTX Cloud vault
+    makes this checkout's markdown files pages of its cloud vault
     (one page per tracked .md file, sections per heading, anchored to the file)
   lean-ctx cloud docs import --from-emspace <export dir> [--vault @NS/NAME] [--dir NAME=PREFIX]... [--apply [--drop-descriptions]]
-    moves an emspace space (`emspace export <dir>`) into this checkout's LeanCTX Cloud vault:
+    moves an emspace space (`emspace export <dir>`) into this checkout's cloud vault:
     pages, sections, open notes, anchors, and open tasks as task proposals.
     A dry run unless --apply; --apply needs --vault, the vault this checkout is linked to,
     and an export of the space this checkout's .emspace names. Page descriptions do not
@@ -560,7 +560,7 @@ fn proposal(space: &str, t: &TaskPlan) -> Proposal {
     let body = t.body.trim();
     let body = if body.chars().count() > room {
         problems.push(format!(
-            "goal shortened: the body has {} characters, LeanCTX Cloud takes {}",
+            "goal shortened: the body has {} characters, the Cloud takes {}",
             body.chars().count(),
             wire::MAX_GOAL_CHARS
         ));
@@ -587,7 +587,7 @@ fn proposal(space: &str, t: &TaskPlan) -> Proposal {
         task_signature: None,
     };
     if let Err(e) = request.validate() {
-        problems.push(format!("LeanCTX Cloud would refuse it: {e}"));
+        problems.push(format!("The Cloud would refuse it: {e}"));
     }
     Proposal {
         source_id: t.source_id.clone(),
@@ -815,7 +815,7 @@ pub(super) fn run(args: &[String], root: &str) -> Result<Vec<String>, CloudError
 fn sendable(p: &Proposal) -> bool {
     !p.problems
         .iter()
-        .any(|x| x.starts_with("LeanCTX Cloud would refuse"))
+        .any(|x| x.starts_with("The Cloud would refuse"))
 }
 
 /// What an emspace import creates, line by line: every page and task, and
@@ -1542,7 +1542,7 @@ mod tests {
         let short = proposal("s", &task("Fix", String::new()));
         assert!(
             !sendable(&short),
-            "LeanCTX Cloud refuses titles under 5 characters"
+            "The Cloud refuses titles under 5 characters"
         );
     }
 

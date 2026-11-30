@@ -237,7 +237,7 @@ lint:
   extends: .flake-retry
   stage: verify
   image:
-    name: lean-ctx-ci-rust:65e3bbf776c5
+    name: lean-ctx-ci-rust:9486500f0622
     pull_policy: if-not-present
   tags: [light]
   timeout: 10 minutes
@@ -304,7 +304,7 @@ rust-fmt:
   extends: .flake-retry
   stage: verify
   image:
-    name: lean-ctx-ci-rust:65e3bbf776c5
+    name: lean-ctx-ci-rust:9486500f0622
     pull_policy: if-not-present
   tags: [light]
   timeout: 10 minutes
@@ -332,7 +332,7 @@ ip-boundary-skill-installed:
   # the host: python:3.12-slim was used by this job alone, a second image the
   # runner had to start (prepare_executor) on a loaded host.
   image:
-    name: lean-ctx-ci-rust:65e3bbf776c5
+    name: lean-ctx-ci-rust:9486500f0622
     pull_policy: if-not-present
   # Python only: run on the small runner (2 CPU / 4 GB slots), so the job does
   # not queue behind Rust builds for a 12-CPU slot.
@@ -390,7 +390,7 @@ v4-runtime:
   # carries sccache; no job uses it (W1-08). The registry is disabled, so the
   # image is only ever local.
   image:
-    name: lean-ctx-ci-rust:65e3bbf776c5
+    name: lean-ctx-ci-rust:9486500f0622
     pull_policy: if-not-present
   # The project's lane runner (CI_LANE_TAG above); mr-quick and mr-lint
   # inherit it.
@@ -398,8 +398,11 @@ v4-runtime:
   timeout: 3 hours
   # Post-merge only: never interrupted (mr-quick sets its own value).
   interruptible: false
-  # Start only after the cheap gates and the provenance gate passed: a red
-  # gate makes the pipeline fail anyway.
+  # Start only after the cheap gates passed: a red gate makes the pipeline
+  # fail anyway. Not after v4-provenance (24.11., lean-ctx-e8): it runs
+  # 150-210 s plus up to 10 minutes in the light queue and was the whole
+  # head of the main critical path; it runs beside the suite now and still
+  # fails the pipeline when red.
   needs:
     - job: rust-fmt
       artifacts: false
@@ -409,8 +412,6 @@ v4-runtime:
     - job: scope-register
       artifacts: false
       optional: true
-    - job: v4-provenance
-      artifacts: false
   # One run per branch at a time. Pushes that land while a run is going wait
   # here; once admitted, a run whose commit is no longer the branch tip stops
   # as "superseded" (see before_script), so only the newest commit is tested.
@@ -567,7 +568,7 @@ v4-runtime:
     # The image carries every tool; nothing is installed at job time. The
     # resolved compiler version is recorded with the evidence.
     - |
-      for ci_tool in git python3 cmake clang mold node npm useradd runuser flock cargo-clippy cargo-nextest rustfmt; do
+      for ci_tool in git python3 cmake clang mold node npm useradd runuser flock cargo-clippy cargo-nextest rustfmt x86_64-w64-mingw32-gcc; do
         command -v "$ci_tool" >/dev/null || { echo "CI image lacks $ci_tool" >&2; exit 1; }
       done
     - |
@@ -1145,6 +1146,24 @@ v4-runtime:
           # Default features, library and binaries only: the cheapest proof that
           # what users install compiles, on the warm incremental target.
           cargo +stable check --locked --workspace 2>&1 | tee "$CI_PROJECT_DIR/runtime-evidence/check-default.log"
+          # Windows cross-check (owner 19.11.): cfg(windows) code and code that
+          # is dead only on Windows fail here, not first in the GitHub Actions
+          # Windows job after the sync. Scheduled pipelines only (every 6 hours
+          # on main) and their Weave bisect replays (API pipelines on the
+          # protected weave-bisect/* branches, which the workflow admits only
+          # for a bisect), so a red scheduled run can be attributed: the sync runs on export and release, not per land,
+          # so a land and a merge request pay nothing (lean pipelines, no
+          # manual jobs). Same command as the Windows step of
+          # scripts/preflight.sh. Its exit code is kept, not fatal here: the
+          # rustdoc and generated-reference checks and the warm-farm publish
+          # still run, and the last script step of the job fails on it.
+          ci_win_check=false
+          case "$CI_PIPELINE_SOURCE:${CI_COMMIT_BRANCH:-}" in schedule:*|api:weave-bisect/*) ci_win_check=true;; esac
+          if test "$ci_win_check" = true; then
+            win_rc=0
+            RUSTFLAGS=-Dwarnings cargo +stable check --locked --target x86_64-pc-windows-gnu --lib --tests --no-default-features --features tree-sitter,embeddings,http-server,secure-update 2>&1 | tee "$CI_PROJECT_DIR/runtime-evidence/windows-check.log" || win_rc=$?
+            echo "$win_rc" > "$CI_PROJECT_DIR/runtime-evidence/windows-check.rc"
+          fi
           # Fast MR mode: mr-lint runs this exact check, and check fingerprints
           # are not clippy ones, so without it a warm-farm hit still re-checked
           # every workspace crate (20-24 crates even with no Rust change, traces
@@ -1242,6 +1261,22 @@ v4-runtime:
             echo "warm-farm: cannot unmount the overlay; the next job wipes its upper layer" >&2
           fi
         fi
+      fi
+    - |
+      # Windows verdict of the scheduled cross-check above, after rustdoc, the
+      # generated-reference checks and the warm-farm publish: a Windows-only
+      # error neither hides their results nor stops the farm. Fail-closed: the
+      # same gate as the check, so a run that should have checked Windows but
+      # left no regular rc file fails instead of passing.
+      win_rc_file="$CI_PROJECT_DIR/runtime-evidence/windows-check.rc"
+      ci_win_check=false
+      case "$CI_PIPELINE_SOURCE:${CI_COMMIT_BRANCH:-}" in schedule:*|api:weave-bisect/*) ci_win_check=true;; esac
+      if test "${V4_TESTS_ONLY:-0}" = 1; then ci_win_check=false; fi
+      if test -f "$win_rc_file" && ! test -L "$win_rc_file"; then
+        win_rc="$(head -c 8 -- "$win_rc_file" | tr -cd 0-9)"
+        if test "${win_rc:-1}" != 0; then echo "windows cross-check failed (exit ${win_rc:-unknown}; see runtime-evidence/windows-check.log)" >&2; exit 1; fi
+      elif test "$ci_win_check" = true; then
+        echo "windows cross-check left no rc file (see runtime-evidence/windows-check.log)" >&2; exit 1
       fi
   artifacts:
     when: always
@@ -1623,7 +1658,7 @@ test-coverage-map:
         export HOME=/home/ci-runner
         case "$HOME/" in "$CI_PROJECT_DIR"/*) echo "HOME inside the checkout" >&2; exit 1;; esac
         export CARGO_HOME="$CI_PROJECT_DIR/rust/target/ci-cargo-home"
-        case "$CI_TARGET_DIR/" in "$CI_PROJECT_DIR"/*) echo "CI_TARGET_DIR inside the checkout" >&2; exit 1;; /builds/.ci-cache/*/target/) ;; *) echo "unexpected CI_TARGET_DIR" >&2; exit 1;; esac
+        case "$CI_TARGET_DIR/" in "$CI_PROJECT_DIR"/*) echo "CI_TARGET_DIR inside the checkout" >&2; exit 1;; /builds/.ci-cache/*/target/|/ci-build/target/) ;; *) echo "unexpected CI_TARGET_DIR" >&2; exit 1;; esac
         if test -L "$CI_TARGET_DIR" || ! test -d "$CI_TARGET_DIR" || ! test -O "$CI_TARGET_DIR"; then echo "CI_TARGET_DIR is not the job user directory" >&2; exit 1; fi
         test "$(id -un)" = ci-runner
         # The last component stays `target` (tests recognise build output by it).
@@ -1657,13 +1692,13 @@ test-coverage-map:
       '
   after_script:
     - |
-      case "${CI_TARGET_DIR:-}" in /builds/.ci-cache/*/target) rm -rf --one-file-system -- "$CI_TARGET_DIR/coverage" ;; esac
+      case "${CI_TARGET_DIR:-}" in /builds/.ci-cache/*/target|/ci-build/target) rm -rf --one-file-system -- "$CI_TARGET_DIR/coverage" ;; esac
 
 v4-provenance:
   extends: .flake-retry
   stage: verify
   image:
-    name: lean-ctx-ci-rust:65e3bbf776c5
+    name: lean-ctx-ci-rust:9486500f0622
     pull_policy: if-not-present
   # Python checks plus `cargo fetch`, no compilation: small runner (see
   # ip-boundary-skill-installed).
@@ -1775,7 +1810,7 @@ public-api:
   extends: .flake-retry
   stage: verify
   image:
-    name: lean-ctx-ci-rust:65e3bbf776c5
+    name: lean-ctx-ci-rust:9486500f0622
     pull_policy: if-not-present
   tags: [light]
   timeout: 10 minutes
@@ -1807,7 +1842,7 @@ change-class:
   extends: .flake-retry
   stage: verify
   image:
-    name: lean-ctx-ci-rust:65e3bbf776c5
+    name: lean-ctx-ci-rust:9486500f0622
     pull_policy: if-not-present
   tags: [light]
   timeout: 10 minutes

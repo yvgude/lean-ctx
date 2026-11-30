@@ -331,7 +331,12 @@ pub fn sync_vault(
     use crate::throttle::{self, Scope};
     // Never into a vault the checkout left (a pulled link file, an
     // identity change): nothing is pulled from or pushed to it.
-    crate::resolution::refuse_stale_record(session.store.data_dir(), record, root)?;
+    crate::resolution::refuse_stale_record(
+        session.store.data_dir(),
+        &session.instance.vault_scope(),
+        record,
+        root,
+    )?;
     let now = lean_ctx_time::UtcDateTime::now();
     if let Err(held) = throttle::check(&session.store, Scope::Sync, now) {
         // A used-up transfer still delivers deletions (protected capacity):
@@ -384,9 +389,7 @@ fn sync_vault_once(
     // Fresh Cloud keys when we can; the last verified set otherwise.
     if keyset_v3::refresh(session).is_err() && keyset_v3::load(store, session.root_key()).is_none()
     {
-        return Err(CloudError::Protocol(
-            "no verified LeanCTX Cloud key set v3".into(),
-        ));
+        return Err(CloudError::Protocol("no verified Cloud key set v3".into()));
     }
     let now = lean_ctx_time::UtcDateTime::now()
         .timestamp_millis()

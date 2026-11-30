@@ -19,12 +19,15 @@ pub(crate) use edges::*;
 #[allow(unreachable_pub)]
 #[allow(dead_code)]
 pub(crate) mod file_id;
+pub mod rust_modules;
 #[cfg(test)]
 mod tests;
 
 /// 7: file summaries are admitted (E3); indexes from 6 may hold raw source
 /// lines and are rebuilt rather than reused.
-const INDEX_VERSION: u32 = 7;
+/// 8: Rust import/module edges are resolved structurally (gh-2269); indexes
+/// from 7 carry the old string-guessed Rust edges and are rebuilt.
+const INDEX_VERSION: u32 = 8;
 
 // Path-key utilities moved to `core::index_paths` (#682); re-exported so existing
 // `graph_index::…` call sites keep compiling during the migration.

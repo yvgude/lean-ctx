@@ -322,7 +322,7 @@ mod tests {
     #[test]
     fn abbreviations_do_not_split_sentences() {
         assert_eq!(
-            sentence_count("Use a lease, e.g. LeanCTX Cloud gives one. Then renew."),
+            sentence_count("Use a lease, e.g. LeanCTX gives one. Then renew."),
             2
         );
         assert_eq!(sentence_count("Compare A vs. B before merging."), 1);

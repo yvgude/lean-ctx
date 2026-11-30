@@ -2,7 +2,7 @@
 
 //! What an admission rule can match across a line end — the one derivation
 //! shared by everything that admits a text in pieces cut at line ends: the
-//! gateway's chunked scan ([`super::detectors`]) and the unit reader of a
+//! gateway's chunked scan (`super::detectors`) and the unit reader of a
 //! transcript above the read cap (`tools::ctx_read`, `core::import::bounded`).
 //!
 //! BUILT-IN rules. Every one is line-local (its match, or at least the
@@ -17,7 +17,7 @@
 //! A piece boundary is safe for a bounded rule when the text within its reach
 //! on both sides is judged together (a seam). For a rule without a bound
 //! only a boundary outside any possible match is safe
-//! ([`ends_inside_classification_field`]; the private-key block is applied to
+//! (`ends_inside_classification_field`; the private-key block is applied to
 //! whole texts by the gateway and is checked where units are admitted).
 //!
 //! CONFIGURED rules (policy-pack patterns, `secret_detection.custom_patterns`)
@@ -38,7 +38,9 @@ use regex::Regex;
 ///   on the side that crosses the line end.
 ///
 /// 256 covers it with room to spare.
-pub(crate) const BOUNDED_REACH_BYTES: usize = 256;
+// pub only for lean-ctx-engine-ext; not public API
+#[doc(hidden)]
+pub const BOUNDED_REACH_BYTES: usize = 256;
 
 /// Whether `text` ends INSIDE a possible classification field: after the key
 /// (`classification`, `sensitivity`, `data class`) at the start of a line, or
@@ -71,7 +73,9 @@ pub(crate) fn ends_inside_classification_field(text: &str) -> bool {
 /// and the escapes above, anchors, groups, repetition — cannot match `\n`:
 /// a range reaches it only from a start below it, and those are control
 /// characters.
-pub(crate) fn pattern_is_single_line(pattern: &str) -> bool {
+// pub only for lean-ctx-engine-ext; not public API
+#[doc(hidden)]
+pub fn pattern_is_single_line(pattern: &str) -> bool {
     if pattern.contains("[:") && pattern.contains(":]") {
         return false;
     }

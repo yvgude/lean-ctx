@@ -50,21 +50,21 @@ command, unattended in its own worktree: codex runs with --full-auto (it runs co
 there without asking), claude with --permission-mode acceptEdits (it edits files there
 without asking). It starts with the model access you choose: own (the agent CLI's own
 login where it runs) or balance (your own LeanCTX balance through the gateway, from your
-own LeanCTX Cloud login where it runs; never a team's or another person's login).
+own cloud login where it runs; never a team's or another person's login).
 
 --cloud runs the agent on a LeanCTX computer. LeanCTX computers are not available yet:
-until LeanCTX Cloud offers them, --cloud sends nothing paid and ends with
+until the cloud offers them, --cloud sends nothing paid and ends with
 computer_not_available (\"LeanCTX computers are not available yet.\"). Once they are
-offered, a run is billed from its first minute at the price LeanCTX Cloud lists.
+offered, a run is billed from its first minute at the price the cloud lists.
 Starting a paid computer needs you at a terminal (or LeanCTX Code):
 from a script or an agent without a terminal nothing is sent, not even with --yes.
 At a terminal, without --yes the command shows the price and asks (with --json it sends
 nothing and exits 1 with confirmation_required and the price in error.details).
-With --model-access balance the computer must be connected to LeanCTX Cloud as you
+With --model-access balance the computer must be connected to the cloud as you
 (lean-ctx cloud connect, on the computer, with your own login). Your code reaches the
-computer only over SSH, as a git push; it never passes through LeanCTX Cloud. Stopping a
+computer only over SSH, as a git push; it never passes through the cloud. Stopping a
 run (SIGTERM to the agent, SIGKILL after 10 s) does not stop the computer
-(lean-ctx cloud computer stop <name>). When LeanCTX Cloud stops the computer because the
+(lean-ctx cloud computer stop <name>). When the cloud stops the computer because the
 balance is used up, the run ends as stopped with stop_reason balance_empty.
 
 lean-ctx run fetch <id> creates the branch leanctx/run/<id> or fast-forwards it; a branch
@@ -973,7 +973,7 @@ fn gateway_key() -> Result<lean_ctx_cloud::gateway::GatewayKey, String> {
 }
 
 /// `--model-access balance` where this user has no LeanCTX Cloud session.
-pub(super) const NOT_CONNECTED_AS_YOU: &str = "--model-access balance needs this machine connected to LeanCTX Cloud as you (run `lean-ctx cloud connect` there with your own login), or use --model-access own";
+pub(super) const NOT_CONNECTED_AS_YOU: &str = "--model-access balance needs this machine connected to the Cloud as you (run `lean-ctx cloud connect` there with your own login), or use --model-access own";
 
 /// The gateway's answer as a key or the person's next step. Without a
 /// top-up on offer (`next_step` is not `top_up`, as in a trial) no top-up
@@ -985,7 +985,7 @@ pub(super) fn gateway_refusal(
     match answer {
         GatewayAnswer::Ready(key) => Ok(key),
         GatewayAnswer::Stopped { top_up: true, .. } => Err(
-            "your LeanCTX balance is used up: top it up in LeanCTX Cloud, or use --model-access own"
+            "your LeanCTX balance is used up: top it up in the Cloud, or use --model-access own"
                 .into(),
         ),
         GatewayAnswer::Stopped { top_up: false, .. } => Err(
@@ -997,7 +997,7 @@ pub(super) fn gateway_refusal(
             "this login may not use the balance; --model-access balance uses only your own; use --model-access own"
                 .into(),
         ),
-        GatewayAnswer::NotConfigured => Err("LeanCTX Cloud does not offer the gateway".into()),
+        GatewayAnswer::NotConfigured => Err("The Cloud does not offer the gateway".into()),
     }
 }
 

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 use lean_ctx::core::archive;
 use lean_ctx::core::context_admission::recovery;
-use lean_ctx::core::context_handles::HandleRegistry;
 use lean_ctx::core::context_ledger::ContextLedger;
+use lean_ctx_ext::core::context_handles::HandleRegistry;
 
 /// The text of either outcome of [`handle_outcome`], for callers that only
 /// print it. The registered tool takes the typed outcome.

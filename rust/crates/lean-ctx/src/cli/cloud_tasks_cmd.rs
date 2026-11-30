@@ -9,7 +9,7 @@ use lean_ctx_protocol::cloud::lease::CloudRight;
 use lean_ctx_protocol::cloud::tasks::{TaskOutcome, TaskState, UsageV1};
 
 pub(crate) const HELP: &str = "\
-lean-ctx cloud tasks — the current project's LeanCTX Cloud tasks
+lean-ctx cloud tasks — the current project's cloud tasks
 
 USAGE:
   lean-ctx cloud tasks [list] [--state <state>] [--role <role>] [--mine] [--plain]
@@ -31,7 +31,7 @@ action=prioritize).
 Every command above takes --json (Local Read v1). list and show mark task
 texts as data for agents; --plain shows them without the marks.
 
-LeanCTX Cloud admits a claim under your opt-in for this repo. A claim made here stays
+The cloud admits a claim under your opt-in for this repo. A claim made here stays
 alive while its agent is on the bus (the relay keeps it) and has itself claimed,
 posted or updated the task within 2 h; `update` (or claiming again) renews it.
 A result waits for another agent's check (ctx_tasks action=verify), or ends
@@ -40,7 +40,7 @@ the task as failed with --failed; the agent that did the work never checks it.
 while it is submitted, --evidence (the whole new list) and --summary replace
 the old ones; a done task takes only --merge <sha> (the merge record), once,
 from its submitter, a person or a coordinator session, never its reviewer
-(not_merger). The task history keeps old and new. LeanCTX Cloud does
+(not_merger). The task history keeps old and new. The cloud does
 not serve amend yet: it is refused and nothing is sent.
 Evidence kinds: commit, receipt, ci_run, url, fact, and file_anchor:<path>[::<symbol>]
 (digested as the file is now). A proposed task is sent with
@@ -357,7 +357,7 @@ mod tests {
         };
         let text = super::marked("#7 open", Some(&stale));
         assert!(
-            text.starts_with("(stale: LeanCTX Cloud's answer from 40s ago"),
+            text.starts_with("(stale: the Cloud's answer from 40s ago"),
             "{text}"
         );
         assert!(text.contains("reads again in 320s"), "{text}");

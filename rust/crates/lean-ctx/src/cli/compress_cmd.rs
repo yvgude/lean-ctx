@@ -2,7 +2,7 @@
 use std::io::Read;
 
 use lean_ctx::core::cache::SessionCache;
-use lean_ctx::core::compress_preview;
+use lean_ctx_ext::core::compress_preview;
 use lean_ctx_server::tools::{CrpMode, ctx_compress};
 
 pub(crate) fn cmd_compress(args: &[String]) {

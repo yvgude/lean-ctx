@@ -874,10 +874,10 @@ fn compact_rewrite_script_uses_registry_pattern() {
 fn rewrite_scripts_contain_all_registry_commands() {
     let script = generate_rewrite_script("lean-ctx");
     let compact = generate_compact_rewrite_script("lean-ctx");
-    for entry in lean_ctx::rewrite_registry::REWRITE_COMMANDS {
+    for entry in lean_ctx_ext::rewrite_registry::REWRITE_COMMANDS {
         if matches!(
             entry.category,
-            lean_ctx::rewrite_registry::Category::FileRead
+            lean_ctx_ext::rewrite_registry::Category::FileRead
         ) {
             continue;
         }

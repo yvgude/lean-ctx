@@ -200,7 +200,9 @@ impl StoredBinding {
     /// Whether this is a binding of exactly `text`. For a store that keeps
     /// bindings apart from its items (`archive::bindings`): a binding of
     /// another text is not this item's binding.
-    pub(crate) fn binds(&self, text: &str) -> bool {
+    // pub only for lean-ctx-engine-ext; not public API
+    #[doc(hidden)]
+    pub fn binds(&self, text: &str) -> bool {
         self.version == BINDING_VERSION && self.content_digest == content_digest(text)
     }
 
@@ -429,6 +431,54 @@ pub(crate) fn serve_stored(
     }
     // Additional check, never the proof: the copy under today's content rules.
     admit_stored_text(text, &policy)
+}
+
+/// Bind `text`, derived from `sources` (files of `project`), for a store
+/// kept outside this crate. Admission runs as in `admit_and_bind`; a text
+/// that admission would change is refused (`policy.content_redacted`): the
+/// store must hold exactly the text that is bound. No sources give the
+/// caller-supplied lineage every derivation without a source gets
+/// (`Lineage::of`).
+pub fn bind_derived_text(
+    text: &str,
+    origin: &str,
+    project: &str,
+    sources: Vec<SourceRef>,
+) -> Result<StoredBinding, Withheld> {
+    let lineage = Lineage::of(sources)?;
+    let (admitted, binding) = admit_and_bind(text, origin, Some(project), lineage)?;
+    if admitted == text {
+        Ok(binding)
+    } else {
+        Err(Withheld::new(&["policy.content_redacted"]))
+    }
+}
+
+/// The checks of `serve_stored` for a stored copy of `text` that the
+/// caller already holds: `Ok` when it may be served now to a reader working
+/// in `project`. Nothing is handed out.
+pub fn check_stored_copy(
+    text: &str,
+    binding: Option<&StoredBinding>,
+    project: Option<&str>,
+) -> Result<(), Withheld> {
+    serve_stored(text, binding, project).map(|_| ())
+}
+
+impl StoredBinding {
+    /// Whether every file this binding names still delivers, through the
+    /// admitted reader, what it was bound to; `true` for a binding without
+    /// files. A check, not a delivery: the re-reads stay out of the call's
+    /// source capture.
+    pub fn file_sources_hold(&self) -> bool {
+        self.file_sources().is_none_or(|(project, files)| {
+            crate::core::archive::authority::without_capture(|| {
+                files.into_iter().all(|(path, tool, digest)| {
+                    SourceRef::read_as_admitted(path, project, tool, digest).is_some()
+                })
+            })
+        })
+    }
 }
 
 fn admit_stored_text(text: &str, policy: &AdmissionPolicy) -> Result<String, Withheld> {

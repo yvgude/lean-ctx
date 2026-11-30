@@ -310,6 +310,11 @@ mod tests {
     use super::*;
     use crate::link::link;
 
+    /// A store on `data` that is not connected: its map as it is on disk.
+    fn at(data: &Path) -> crate::CloudStore {
+        crate::CloudStore::at(data.join("config"), data.to_path_buf())
+    }
+
     fn record(map: &mut VaultMap, key: &str, vault: (&str, &str), roots: &[&Path]) {
         map.vaults.insert(
             key.into(),
@@ -395,12 +400,12 @@ mod tests {
         // M1: the record of the same repository still exists, but the
         // unlinked folder resolves no vault through it.
         assert!(
-            crate::resolution::vault_for_root(data.path(), one.path())
+            crate::resolution::vault_for_root(&at(data.path()), one.path())
                 .unwrap()
                 .is_none()
         );
         assert!(
-            crate::resolution::vault_for_root(data.path(), two.path())
+            crate::resolution::vault_for_root(&at(data.path()), two.path())
                 .unwrap()
                 .is_some()
         );
@@ -421,7 +426,7 @@ mod tests {
         // S1: the kept link file does not share the folder again.
         assert!(crate::unlinked::contains(data.path(), repo.path()));
         assert!(
-            crate::resolution::vault_for_root(data.path(), repo.path())
+            crate::resolution::vault_for_root(&at(data.path()), repo.path())
                 .unwrap()
                 .is_none()
         );
@@ -536,12 +541,12 @@ mod tests {
                 .is_some()
         );
         assert!(
-            crate::resolution::vault_for_root(data.path(), &wt)
+            crate::resolution::vault_for_root(&at(data.path()), &wt)
                 .unwrap()
                 .is_none()
         );
         assert!(
-            crate::resolution::vault_for_root(data.path(), &main)
+            crate::resolution::vault_for_root(&at(data.path()), &main)
                 .unwrap()
                 .is_some()
         );
@@ -574,7 +579,7 @@ mod tests {
         assert!(!repo.path().join(LINK_FILE).exists());
         assert!(crate::unlinked::contains(data.path(), repo.path()));
         assert!(
-            crate::resolution::vault_for_root(data.path(), repo.path())
+            crate::resolution::vault_for_root(&at(data.path()), repo.path())
                 .unwrap()
                 .is_none()
         );

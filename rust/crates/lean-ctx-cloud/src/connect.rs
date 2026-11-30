@@ -310,7 +310,7 @@ mod tests {
         };
         assert!(
             shared_items(&paused).is_empty(),
-            "a paused LeanCTX Cloud connection sends nothing"
+            "a paused Cloud connection sends nothing"
         );
     }
 

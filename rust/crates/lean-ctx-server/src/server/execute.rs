@@ -55,7 +55,7 @@ fn is_build_or_test_command(command: &str) -> bool {
 fn acquire_build_lease(
     command: &str,
     cancel: Option<&AtomicBool>,
-) -> Result<Option<std::fs::File>, String> {
+) -> Result<Option<lean_ctx::core::file_lock::FlockGuard>, String> {
     let config = lean_ctx::core::config::Config::load();
     if !config.agents.serialize_build_commands || !is_build_or_test_command(command) {
         return Ok(None);
@@ -72,7 +72,11 @@ fn acquire_build_lease(
         .map_err(|error| format!("open build lease {}: {error}", path.display()))?;
     loop {
         match file.try_lock_exclusive() {
-            Ok(()) => return Ok(Some(file)),
+            Ok(()) => {
+                return Ok(Some(lean_ctx::core::file_lock::FlockGuard::from_locked(
+                    file,
+                )));
+            }
             Err(error) if lock_is_contended(&error) => {
                 if cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire)) {
                     return Err(
@@ -233,7 +237,7 @@ impl ShellExecution {
 /// with it. The CLI calls this at start-up; the first registration wins.
 #[cfg(unix)]
 pub fn register_protected_shell_runner() {
-    lean_ctx::core::protected_execution::register_shell_runner(
+    lean_ctx_ext::core::protected_execution::register_shell_runner(
         execute_command_with_env_cancellable,
     );
 }
@@ -263,6 +267,9 @@ pub(crate) fn execute_command_with_env_cancellable(
     )
 }
 
+/// Test seam: every production caller now goes through the cancellable,
+/// detachable path (`background_shell::run_foreground_or_detach_captured`).
+#[cfg(test)]
 pub(crate) fn execute_command_with_env_captured(
     command: &str,
     cwd: &str,
@@ -296,7 +303,7 @@ pub(crate) fn execute_command_with_env_cancellable_captured(
     // persistence never passes through it.
     #[cfg(unix)]
     let protected_prefix: Option<Vec<String>> = {
-        use lean_ctx::core::protected_execution::{Mode, launch_mode, sandbox_prefix};
+        use lean_ctx_ext::core::protected_execution::{Mode, launch_mode, sandbox_prefix};
         match launch_mode() {
             Err(error) => return ShellExecution::complete(format!("ERROR: {error}"), 1),
             Ok(Mode::Brokered(client)) => {
@@ -362,12 +369,12 @@ pub(crate) fn execute_command_with_env_cancellable_captured(
     //      conflict, and explicit `extra_env` (below) wins over both.
     let mut forwarded: std::collections::HashSet<String> = std::collections::HashSet::new();
     for (key, val) in std::env::vars() {
-        if lean_ctx::core::agent_runtime_env::is_forwardable(&key) {
+        if lean_ctx_ext::core::agent_runtime_env::is_forwardable(&key) {
             cmd.env(&key, &val);
             forwarded.insert(key);
         }
     }
-    for (key, val) in lean_ctx::core::agent_runtime_env::load() {
+    for (key, val) in lean_ctx_ext::core::agent_runtime_env::load() {
         if !forwarded.contains(&key) {
             cmd.env(&key, &val);
         }
@@ -957,7 +964,7 @@ mod tests {
 
         let _session = lean_ctx::core::protected_store::pin_synthetic_session(isolation.path())
             .expect("pinned rules");
-        lean_ctx::core::protected_execution::with_test_supervisor(|| {
+        lean_ctx_ext::core::protected_execution::with_test_supervisor(|| {
             let (text, code) = execute_command_in(&read_fact, cwd);
             assert_ne!(code, 0, "{text}");
             assert!(!text.contains("synthetic-provider-fact"), "{text}");
@@ -1267,7 +1274,7 @@ mod tests {
         // Simulate a hook capturing the var from the native agent environment.
         lean_ctx::test_env::remove_var("CODEX_THREAD_ID");
         lean_ctx::test_env::set_var("CODEX_THREAD_ID", "thread-from-hook");
-        lean_ctx::core::agent_runtime_env::capture();
+        lean_ctx_ext::core::agent_runtime_env::capture();
         // The MCP server process itself does not carry the var.
         lean_ctx::test_env::remove_var("CODEX_THREAD_ID");
 

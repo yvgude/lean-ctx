@@ -37,6 +37,8 @@ pub(crate) const KINDS: &[&str] = &[
     "cloud.exchange.audit",
     "cloud.gateway.key",
     "cloud.presence",
+    "cloud.runner.ack",
+    "cloud.runners",
     "cloud.status",
     "cloud.usage",
     "knowledge.edited",
@@ -81,6 +83,7 @@ pub(crate) const COMMANDS: &[(&str, &[&str])] = &[
         "cloud.computer",
         &["list", "show", "add", "create", "start", "stop"],
     ),
+    ("cloud.computer.runner", &["list", "add", "remove"]),
     // rc4-32/rc4-67/rc4-16: what LeanCTX Code may pass to `cloud connect`
     // (`optin_key`: a member of `--app-keys -`); listed whether or not a key
     // is bound (that is state, not a verb).

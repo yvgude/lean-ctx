@@ -70,7 +70,7 @@ fn list(project_root: &Path, format: Option<&str>) -> String {
 
 fn status(project_root: &Path, format: Option<&str>) -> String {
     let resolved = lean_ctx::core::artifacts::load_resolved(project_root);
-    let index_file = lean_ctx::core::artifact_index::index_file_path(project_root);
+    let index_file = lean_ctx_ext::core::artifact_index::index_file_path(project_root);
     let index_exists = index_file.exists();
 
     let missing = resolved.artifacts.iter().filter(|a| !a.exists).count();
@@ -111,8 +111,8 @@ fn status(project_root: &Path, format: Option<&str>) -> String {
 }
 
 fn reindex(project_root: &Path, format: Option<&str>) -> String {
-    let (idx, warnings) = lean_ctx::core::artifact_index::rebuild_from_scratch(project_root);
-    let index_file = lean_ctx::core::artifact_index::index_file_path(project_root);
+    let (idx, warnings) = lean_ctx_ext::core::artifact_index::rebuild_from_scratch(project_root);
+    let index_file = lean_ctx_ext::core::artifact_index::index_file_path(project_root);
     let res = serde_json::json!({
         "project_root": project_root.to_string_lossy().to_string(),
         "index_file": index_file.to_string_lossy().to_string(),
@@ -158,7 +158,7 @@ fn search(
         return "query is required for action=search".to_string();
     };
     let k = top_k.unwrap_or(10).clamp(1, 50);
-    let (idx, mut warnings) = lean_ctx::core::artifact_index::load_or_build(project_root);
+    let (idx, mut warnings) = lean_ctx_ext::core::artifact_index::load_or_build(project_root);
     let results = idx.search(q, k);
     if idx.doc_count == 0 {
         warnings.push("artifact index is empty (no indexed chunks)".to_string());

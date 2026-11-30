@@ -1,7 +1,7 @@
 use std::io::Write;
 use std::time::{Duration, Instant};
 
-use lean_ctx::core::context_radar::{ContextRadar, RadarEvent, default_window_for_client};
+use lean_ctx_ext::core::context_radar::{ContextRadar, RadarEvent, default_window_for_client};
 
 fn make_event(event_type: &str, tokens: usize, tool_name: Option<&str>) -> RadarEvent {
     RadarEvent {

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 use crate::{doctor, status, token_report, uninstall};
-use lean_ctx::{core, heatmap, report, shell};
+use lean_ctx::shell;
+use lean_ctx_ext::{core, heatmap, report};
 use lean_ctx_hooks::hook_handlers;
 
 pub mod analytics;
@@ -92,9 +93,9 @@ pub fn run() {
     let enters_mcp = args.len() == 1 || args.get(1).is_some_and(|a| a == "mcp");
     if !enters_mcp {
         if is_server_mode(&args) {
-            lean_ctx::core::logging::init_logging();
+            lean_ctx_ext::core::logging::init_logging();
         } else {
-            lean_ctx::core::logging::init_cli_logging();
+            lean_ctx_ext::core::logging::init_cli_logging();
         }
     }
     // `<command> --help` only prints usage (#1906): no notice and no counter,
@@ -156,6 +157,10 @@ pub fn run() {
         }
         // The team's Stripe links for LeanCTX Code (`cloud billing <verb> --json`).
         if super::local_read::billing_part::try_run(&args[1], &rest) {
+            return;
+        }
+        // The hotspot report and refactor plan (`hotspots --json`, §39).
+        if super::local_read::hotspots_part::try_run(&args[1], &rest) {
             return;
         }
         // The Cloud model catalog for LeanCTX Code (`cloud models catalog --json`,
@@ -413,6 +418,10 @@ pub fn run() {
                 crate::cli::gateway_cmd::cmd_gateway(&rest);
                 return;
             }
+            "computer" => {
+                crate::cli::computer_cmd::cmd_computer(&rest);
+                return;
+            }
             "snapshot" => {
                 crate::cli::cmd_snapshot(&rest);
                 return;
@@ -612,6 +621,10 @@ pub fn run() {
             }
             "filter" => {
                 super::cmd_filter(&rest);
+                return;
+            }
+            "hotspots" => {
+                super::local_read::hotspots_part::run(&rest);
                 return;
             }
             "heatmap" => {

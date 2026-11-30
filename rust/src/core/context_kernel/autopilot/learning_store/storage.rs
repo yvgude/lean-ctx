@@ -61,7 +61,9 @@ pub(super) fn open_private(data_dir: &Path) -> Result<Connection> {
 }
 
 #[cfg(windows)]
-fn lock_opening(directory: &crate::core::windows_private::Directory) -> Result<std::fs::File> {
+fn lock_opening(
+    directory: &crate::core::windows_private::Directory,
+) -> Result<crate::core::file_lock::FlockGuard> {
     use fs2::FileExt;
     use std::time::{Duration, Instant};
 
@@ -69,7 +71,7 @@ fn lock_opening(directory: &crate::core::windows_private::Directory) -> Result<s
     let started = Instant::now();
     loop {
         match lock.try_lock_exclusive() {
-            Ok(()) => return Ok(lock),
+            Ok(()) => return Ok(crate::core::file_lock::FlockGuard::from_locked(lock)),
             Err(error)
                 if crate::core::file_lock::is_contended(&error)
                     && started.elapsed() < Duration::from_secs(2) =>
@@ -149,7 +151,7 @@ pub(super) fn open_private(data_dir: &Path) -> Result<Connection> {
 }
 
 #[cfg(unix)]
-fn lock_opening(directory: &Path, uid: u32) -> Result<std::fs::File> {
+fn lock_opening(directory: &Path, uid: u32) -> Result<crate::core::file_lock::FlockGuard> {
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     let path = directory.join(".open.lock");
     validate_file_if_present(&path, uid)?;
@@ -174,7 +176,7 @@ fn lock_opening(directory: &Path, uid: u32) -> Result<std::fs::File> {
     let started = std::time::Instant::now();
     loop {
         match fs2::FileExt::try_lock_exclusive(&lock) {
-            Ok(()) => return Ok(lock),
+            Ok(()) => return Ok(crate::core::file_lock::FlockGuard::from_locked(lock)),
             Err(error)
                 if error.kind() == std::io::ErrorKind::WouldBlock
                     && started.elapsed() < std::time::Duration::from_secs(2) =>

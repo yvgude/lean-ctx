@@ -298,7 +298,7 @@ fn write_once(dir: &Path, path: &Path, bytes: &[u8]) -> Result<(), &'static str>
 /// Serializes index read-modify-writes across processes: two calls of one task
 /// finishing together must both end up in its index. Waits a bounded time
 /// on the tool-call path; `None` when the lock cannot be had.
-pub(crate) fn lock_task_files(dir: &Path) -> Option<std::fs::File> {
+pub(crate) fn lock_task_files(dir: &Path) -> Option<crate::core::file_lock::FlockGuard> {
     std::fs::create_dir_all(dir).ok()?;
     let file = std::fs::OpenOptions::new()
         .create(true)
@@ -308,9 +308,7 @@ pub(crate) fn lock_task_files(dir: &Path) -> Option<std::fs::File> {
         .ok()?;
     // Contention (including Windows' ERROR_LOCK_VIOLATION) is waited out for
     // `LOCK_WAIT`; any other error means no advisory locking here.
-    crate::core::file_lock::acquire_exclusive_timeout(&file, LOCK_WAIT)
-        .ok()
-        .map(|()| file)
+    crate::core::file_lock::FlockGuard::exclusive_timeout(file, LOCK_WAIT).ok()
 }
 
 const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(2);

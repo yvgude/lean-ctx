@@ -10,7 +10,9 @@ pub use chunking::*;
 mod coordinator;
 pub mod coverage;
 mod evict;
-pub(crate) mod external_origin;
+// pub only for lean-ctx-engine-ext; not public API
+#[doc(hidden)]
+pub mod external_origin;
 pub use coordinator::{SearchIndexBuildProgress, get_or_start_build};
 mod provider_origin;
 pub use provider_origin::ChunkOrigins;

@@ -100,8 +100,8 @@ fn radar() -> (&'static str, &'static str, String) {
         .unwrap_or_else(|_| std::path::PathBuf::from("."));
     let client_id = lean_ctx::core::client_capabilities::load_persisted(86400)
         .map_or_else(|| "cursor".to_string(), |c| c.client_id);
-    let window = lean_ctx::core::context_radar::default_window_for_client(&client_id);
-    let radar = lean_ctx::core::context_radar::ContextRadar::load(&data_dir, window);
+    let window = lean_ctx_ext::core::context_radar::default_window_for_client(&client_id);
+    let radar = lean_ctx_ext::core::context_radar::ContextRadar::load(&data_dir, window);
     let breakdown = radar.budget_breakdown();
     let recent_events: Vec<serde_json::Value> = radar
         .events
@@ -250,8 +250,8 @@ fn events() -> (&'static str, &'static str, String) {
         .unwrap_or_else(|_| std::path::PathBuf::from("."));
     let client_id = lean_ctx::core::client_capabilities::load_persisted(86400)
         .map_or_else(|| "cursor".to_string(), |c| c.client_id);
-    let window = lean_ctx::core::context_radar::default_window_for_client(&client_id);
-    let radar = lean_ctx::core::context_radar::ContextRadar::load(&data_dir, window);
+    let window = lean_ctx_ext::core::context_radar::default_window_for_client(&client_id);
+    let radar = lean_ctx_ext::core::context_radar::ContextRadar::load(&data_dir, window);
     let events: Vec<serde_json::Value> = radar
         .events
         .iter()
@@ -378,17 +378,18 @@ fn build_triage_response() -> (&'static str, &'static str, String) {
 
     // Git working-set signal (#497): files with uncommitted changes are the
     // active task — keep them in context longer.
-    let git_signals = lean_ctx::core::git_signals::collect(&project_root);
+    let git_signals = lean_ctx_ext::core::git_signals::collect(&project_root);
     // Editor focus signal (#500): the file open in the editor right now.
-    let editor_signal =
-        lean_ctx::core::editor_signal::load_fresh(lean_ctx::core::editor_signal::FRESHNESS_SECS);
+    let editor_signal = lean_ctx_ext::core::editor_signal::load_fresh(
+        lean_ctx_ext::core::editor_signal::FRESHNESS_SECS,
+    );
 
     let data_dir = lean_ctx::core::data_dir::lean_ctx_data_dir()
         .unwrap_or_else(|_| std::path::PathBuf::from("."));
     let client_id = lean_ctx::core::client_capabilities::load_persisted(86400)
         .map_or_else(|| "cursor".to_string(), |c| c.client_id);
-    let radar_window = lean_ctx::core::context_radar::default_window_for_client(&client_id);
-    let radar = lean_ctx::core::context_radar::ContextRadar::load(&data_dir, radar_window);
+    let radar_window = lean_ctx_ext::core::context_radar::default_window_for_client(&client_id);
+    let radar = lean_ctx_ext::core::context_radar::ContextRadar::load(&data_dir, radar_window);
 
     let mut items: Vec<serde_json::Value> = ledger
         .entries
@@ -410,9 +411,9 @@ fn build_triage_response() -> (&'static str, &'static str, String) {
             let has_active_error = diag_details
                 .iter()
                 .any(|(_, sev, _)| *sev == lean_ctx::core::diagnostics_store::Severity::Error);
-            let editor_active = editor_signal
-                .as_ref()
-                .is_some_and(|s| lean_ctx::core::editor_signal::boost_for(s, &entry.path) >= 0.30);
+            let editor_active = editor_signal.as_ref().is_some_and(|s| {
+                lean_ctx_ext::core::editor_signal::boost_for(s, &entry.path) >= 0.30
+            });
             let eviction_score = {
                 let base = compute_eviction_score(
                     entry.sent_tokens,
@@ -531,7 +532,7 @@ fn build_triage_response() -> (&'static str, &'static str, String) {
 
 fn build_source_trail(
     entry: &lean_ctx::core::context_ledger::LedgerEntry,
-    radar: &lean_ctx::core::context_radar::ContextRadar,
+    radar: &lean_ctx_ext::core::context_radar::ContextRadar,
     is_pinned: bool,
 ) -> Vec<serde_json::Value> {
     let mut trail: Vec<serde_json::Value> = Vec::new();
@@ -553,7 +554,7 @@ fn build_source_trail(
         }));
     }
 
-    let matching_events: Vec<&lean_ctx::core::context_radar::RadarEvent> = radar
+    let matching_events: Vec<&lean_ctx_ext::core::context_radar::RadarEvent> = radar
         .events
         .iter()
         .filter(|e| {

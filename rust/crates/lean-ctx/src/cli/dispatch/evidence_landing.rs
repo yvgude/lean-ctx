@@ -64,7 +64,7 @@ const LOCK_WAIT: Duration = Duration::from_secs(5);
 /// of this process (a queued turn) and across processes (an advisory file
 /// lock, bounded by [`LOCK_WAIT`]). Fields drop in order: file lock first.
 struct StoreLock {
-    _file: std::fs::File,
+    _file: lean_ctx::core::file_lock::FlockGuard,
     _turn: lean_ctx::core::file_lock::Turn,
 }
 
@@ -88,7 +88,7 @@ impl StoreLock {
         let file = options
             .open(path)
             .with_context(|| format!("open {}", path.display()))?;
-        lean_ctx::core::file_lock::acquire_exclusive_timeout(&file, LOCK_WAIT)
+        let file = lean_ctx::core::file_lock::FlockGuard::exclusive_timeout(file, LOCK_WAIT)
             .map_err(|e| anyhow::anyhow!("landing receipt store is busy: {e}"))?;
         Ok(Self {
             _file: file,

@@ -99,7 +99,7 @@ pub enum Polled {
 }
 
 pub fn parse_state(answer: &Value) -> Result<Polled, ConsentError> {
-    let bad = || ConsentError::Local("unexpected consent state from LeanCTX Cloud".into());
+    let bad = || ConsentError::Local("unexpected consent state from the Cloud".into());
     match answer["state"].as_str() {
         Some("pending") => Ok(Polled::Pending),
         Some("expired") => Ok(Polled::Expired),
@@ -169,7 +169,7 @@ impl WebRun<'_> {
         let body = create_body(&record, &code, started);
         let created = send(client, "POST", "/consents", Some(&body))?;
         let url = created["url"].as_str().ok_or_else(|| {
-            ConsentError::Local("LeanCTX Cloud answered without a consent URL".into())
+            ConsentError::Local("The Cloud answered without a consent URL".into())
         })?;
         print(&output_line(url, &code, &record));
         (self.open)(&link(url, &code));
@@ -313,7 +313,7 @@ impl WebRun<'_> {
         let created = judge(status, created)?;
         if created["url"].as_str().is_none_or(str::is_empty) {
             return Err(ConsentError::Local(
-                "LeanCTX Cloud answered without a consent URL".into(),
+                "The Cloud answered without a consent URL".into(),
             ));
         }
         opened(&created);
@@ -381,10 +381,10 @@ fn judge(status: u16, answer: Value) -> Result<Value, ConsentError> {
     match status {
         200..=299 => Ok(answer),
         404 => Err(ConsentError::Local(
-            "this LeanCTX Cloud server has no browser consent yet; approve in a terminal".into(),
+            "this Cloud server has no browser consent yet; approve in a terminal".into(),
         )),
         409 if answer["error"]["reason"] == "subject_changed" => Err(ConsentError::Local(
-            "LeanCTX Cloud holds this request with another subject; nothing was approved".into(),
+            "The Cloud holds this request with another subject; nothing was approved".into(),
         )),
         409 if answer["error"]["code"] == "consent_terminal_only" => {
             Err(ConsentError::TerminalOnly)

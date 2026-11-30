@@ -520,32 +520,33 @@ pub(crate) mod tests {
         let _community = crate::core::policy::runtime::TestPolicyOverride::set(None);
         let state = tempfile::tempdir().expect("state dir");
         let other = tempfile::tempdir().expect("other categories");
-        for var in [
-            "LEAN_CTX_DATA_DIR",
-            "LEAN_CTX_CONFIG_DIR",
-            "LEAN_CTX_CACHE_DIR",
-        ] {
-            crate::test_env::set_var(var, other.path());
-        }
-        crate::test_env::set_var("LEAN_CTX_STATE_DIR", state.path());
-        let tee = state.path().join("tee");
+        let other_path = other.path().to_str().expect("utf-8 temp path");
+        // Each guard holds the (reentrant) test env lock and restores the
+        // previous value on drop, also when an assertion below panics.
+        let (resolved, proxy, json, shell, tee) = {
+            let _env: Vec<_> = [
+                "LEAN_CTX_DATA_DIR",
+                "LEAN_CTX_CONFIG_DIR",
+                "LEAN_CTX_CACHE_DIR",
+            ]
+            .into_iter()
+            .map(|var| crate::test_env::EnvVarGuard::set(var, other_path))
+            .chain(std::iter::once(crate::test_env::EnvVarGuard::set(
+                "LEAN_CTX_STATE_DIR",
+                state.path().to_str().expect("utf-8 temp path"),
+            )))
+            .collect();
+            let tee = state.path().join("tee");
 
-        let proxy = persist(&big("proxy line under an explicit state dir"));
-        let json = persist_json(&big("{\"k\": \"json line under an explicit state dir\"}"));
-        let resolved = proxy.as_deref().map(resolve_tee_checked);
-        let shell = crate::shell::save_tee(
-            "cargo test --lib",
-            &big("shell line under an explicit state dir"),
-        );
-
-        for var in [
-            "LEAN_CTX_STATE_DIR",
-            "LEAN_CTX_DATA_DIR",
-            "LEAN_CTX_CONFIG_DIR",
-            "LEAN_CTX_CACHE_DIR",
-        ] {
-            crate::test_env::remove_var(var);
-        }
+            let proxy = persist(&big("proxy line under an explicit state dir"));
+            let json = persist_json(&big("{\"k\": \"json line under an explicit state dir\"}"));
+            let resolved = proxy.as_deref().map(resolve_tee_checked);
+            let shell = crate::shell::save_tee(
+                "cargo test --lib",
+                &big("shell line under an explicit state dir"),
+            );
+            (resolved, proxy, json, shell, tee)
+        };
 
         for (writer, handle) in [
             ("persist", &proxy),

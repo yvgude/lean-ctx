@@ -37,6 +37,7 @@ SCAN_ROOTS = (
     "rust/src",
     "rust/crates/lean-ctx",
     "rust/crates/lean-ctx-apps",
+    "rust/crates/lean-ctx-engine-ext",
     "rust/crates/lean-ctx-compress",
     "rust/crates/lean-ctx-fs",
     "rust/crates/lean-ctx-time",

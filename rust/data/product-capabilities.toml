@@ -5,7 +5,7 @@
 # may be granted by Team).
 # Schema 3: everything local is `free` (no account); paid rights are LeanCTX
 # Cloud plans (`cloud_plan` = personal | team | enterprise; field name is
-# internal) granted by LeanCTX Cloud; `retired` ids stay known for lookup and
+# internal) granted by the Cloud; `retired` ids stay known for lookup and
 # grant nothing.
 schema_version = 3
 projection = "public"

@@ -495,7 +495,7 @@ mod contracts_integrity {
     /// logging single-source-of-truth instead.
     #[test]
     fn mcp_logging_targets_stderr_never_stdout() {
-        let logging = include_str!("../../src/core/logging.rs");
+        let logging = include_str!("../../crates/lean-ctx-engine-ext/src/core/logging.rs");
         // One installer pins the writer (`init_with_default`); both entry
         // points go through it and nothing else installs a subscriber.
         assert_eq!(

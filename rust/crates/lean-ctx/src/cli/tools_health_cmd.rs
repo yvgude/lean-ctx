@@ -2,13 +2,13 @@
 //! `lean-ctx tools health` — token-budget & rot report for MCP tools, injected
 //! rules, and stored knowledge (#848).
 //!
-//! Renders [`lean_ctx::core::tool_health`]. Text by default (only rot candidates,
+//! Renders [`lean_ctx_ext::core::tool_health`]. Text by default (only rot candidates,
 //! `--all` for every tool); `--json` emits the full deterministic report for the
 //! dashboard / scripting.
 
 use std::path::PathBuf;
 
-use lean_ctx::core::tool_health::{ToolHealthReport, ToolStatus};
+use lean_ctx_ext::core::tool_health::{ToolHealthReport, ToolStatus};
 
 const BOLD: &str = "\x1b[1m";
 const DIM: &str = "\x1b[2m";
@@ -23,7 +23,7 @@ pub(crate) fn cmd_tools_health(args: &[String]) {
 
     let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("~"));
     let project = std::env::current_dir().unwrap_or_else(|_| home.clone());
-    let report = lean_ctx::core::tool_health::compute(&home, &project);
+    let report = lean_ctx_ext::core::tool_health::compute(&home, &project);
 
     if json {
         match serde_json::to_string_pretty(&report) {

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The native Write/Edit/MultiEdit leg of the one pre-edit hook
-//! ([`lean_ctx::core::pre_edit`]).
+//! ([`lean_ctx_ext::core::pre_edit`]).
 //!
 //! `lean-ctx hook write-guard` runs before every native write. Once its own
 //! guard passes, this module rebuilds the post-edit text (a Write's content,
@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use lean_ctx::core::pre_edit::{self, PreEditInput, Severity};
+use lean_ctx_ext::core::pre_edit::{self, PreEditInput, Severity};
 
 use super::edit_health::{Replacement, collect_edits};
 
@@ -42,7 +42,7 @@ pub(super) fn outcome(payload: &Value) -> Option<Outcome> {
         super::payload::resolve_path_field(Some(&args), super::payload::READ_PATH_FIELDS)?;
     let path = absolute(&file, payload)?;
     // Cheap exit for every project without decisions: no file is read.
-    lean_ctx::core::decisions::find_root(&path)?;
+    lean_ctx_ext::core::decisions::find_root(&path)?;
     let before = read_small(&path)?;
     let after = match content_of(&args) {
         Some(content) => content,

@@ -67,7 +67,7 @@ impl Refusal {
             ControlAction::Resume => "resumed",
         };
         format!(
-            "LeanCTX Cloud control: {who} is {what} (by {}: {}). LeanCTX Cloud traffic waits; local tools keep working.",
+            "Cloud control: {who} is {what} (by {}: {}). Cloud traffic waits; local tools keep working.",
             self.issued_by, self.reason
         )
     }
@@ -134,7 +134,7 @@ fn lease_lapsed(store: &CloudStore, local_now: lean_ctx_time::UtcDateTime) -> bo
 
 /// What the refusals of a pending rebuild say (M12).
 const REBUILD_REASON: &str =
-    "the local control state was damaged; waiting for LeanCTX Cloud to resend the controls";
+    "the local control state was damaged; waiting for the Cloud to resend the controls";
 /// Who a pending rebuild's hold is from.
 const REBUILD_ISSUER: &str = "lean-ctx";
 
@@ -588,7 +588,7 @@ mod tests {
         ] {
             assert_eq!(tool_refusal(Some("a"), tool), None, "{tool}");
         }
-        let refused = tool_refusal(Some("a"), "ctx_tasks").expect("LeanCTX Cloud traffic waits");
+        let refused = tool_refusal(Some("a"), "ctx_tasks").expect("Cloud traffic waits");
         assert!(refused.contains("local tools keep working"), "{refused}");
     }
 
@@ -617,7 +617,7 @@ mod tests {
             }
             assert!(
                 veto_refusal(&["bl_7"]).is_some(),
-                "the LeanCTX Cloud side of a lease"
+                "the Cloud side of a lease"
             );
             let (shown, inactive) = status_at(&store, lean_ctx_time::UtcDateTime::now());
             assert_eq!((shown.len(), inactive), (1, None), "status names it");

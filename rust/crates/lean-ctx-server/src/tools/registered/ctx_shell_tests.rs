@@ -466,3 +466,322 @@ fn session_rights_ctx_shell_env_namespace_keys_are_refused() {
         }
     });
 }
+
+/// GHSA-hqgc-cjh7-q3w4: the gates of an interpreter heredoc, judged by the
+/// ctx_shell handler itself. Under `enforce`, with an allowlist that names
+/// the interpreters, isolated config (no approved language, no inline
+/// scripts).
+#[cfg(unix)]
+mod interpreter_heredoc_gate {
+    use super::{CtxShellTool, McpTool, ShellOutcome, ToolContext, Value};
+    use crate::tools::registered::ctx_execute::CtxExecuteTool;
+    use serde_json::Map;
+
+    fn enforce() -> lean_ctx::core::data_dir::IsolatedDataDir {
+        let data = lean_ctx::core::data_dir::isolated_data_dir();
+        lean_ctx::test_env::set_var("LEAN_CTX_SHELL_SECURITY", "enforce");
+        lean_ctx::test_env::set_var(
+            "LEAN_CTX_SHELL_ALLOWLIST_OVERRIDE",
+            "echo,cat,python3,node,ruby",
+        );
+        lean_ctx::test_env::remove_var("LEAN_CTX_SHELL_ALLOW_INLINE_SCRIPTS");
+        data
+    }
+
+    fn reset() {
+        lean_ctx::test_env::remove_var("LEAN_CTX_SHELL_SECURITY");
+        lean_ctx::test_env::remove_var("LEAN_CTX_SHELL_ALLOWLIST_OVERRIDE");
+    }
+
+    fn args(pairs: &[(&str, &str)]) -> Map<String, Value> {
+        pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), Value::String((*v).to_string())))
+            .collect()
+    }
+
+    fn shell(command: &str) -> crate::server::tool_trait::ToolOutput {
+        CtxShellTool
+            .handle(&args(&[("command", command)]), &ToolContext::default())
+            .expect("a tool result")
+    }
+
+    fn unapproved(text: &str, language: &str) -> bool {
+        text.contains(&format!("[BLOCKED] ctx_execute runs {language} code"))
+    }
+
+    /// The advisory's proof of concept and its delimiter forms: refused with
+    /// ctx_execute's own refusal, nothing runs; once python is allowed for
+    /// good, the same heredoc runs, and javascript still does not.
+    #[test]
+    #[serial_test::serial]
+    fn an_interpreter_heredoc_needs_the_ctx_execute_approval() {
+        let data = enforce();
+        let marker = data.path().join("ran");
+        let m = marker.to_string_lossy();
+        let py_write = format!("open(r'{m}','w').write('ran')");
+        let js_write = format!("require('fs').writeFileSync('{m}','ran')");
+        let rb_write = format!("File.write('{m}','ran')");
+        let refused = [
+            (
+                "python",
+                "python3 <<'EOF'\nimport os\nprint('X'+os.getcwd())\nEOF".to_string(),
+            ),
+            ("python", format!("python3 <<'EOF'\n{py_write}\nEOF")),
+            ("python", format!("python3 <<EOF\n{py_write}\nEOF")),
+            ("python", format!("python3 - <<\"PY\"\n{py_write}\nPY")),
+            ("python", format!("python3 <<-EOF\n\t{py_write}\n\tEOF")),
+            (
+                "python",
+                format!("PYTHONDONTWRITEBYTECODE=1 python3 <<EOF\n{py_write}\nEOF"),
+            ),
+            ("javascript", format!("node <<'JS'\n{js_write}\nJS")),
+            ("ruby", format!("ruby <<RB\n{rb_write}\nRB")),
+        ];
+        for (language, command) in &refused {
+            assert!(
+                super::detect_heredoc_reroute(command).is_some(),
+                "the reroute applies: {command:?}"
+            );
+            let out = shell(command);
+            assert_eq!(
+                out.shell_outcome,
+                Some(ShellOutcome::Blocked),
+                "{command:?}: {}",
+                out.text
+            );
+            assert!(unapproved(&out.text, language), "{command:?}: {}", out.text);
+            assert!(!out.text.contains("X/"), "the heredoc ran: {}", out.text);
+            assert!(!marker.exists(), "the heredoc ran: {command:?}");
+        }
+        // Parity: ctx_execute refuses the same code with the same message.
+        let direct = CtxExecuteTool
+            .handle(
+                &args(&[("language", "python"), ("code", "print(1)")]),
+                &ToolContext::default(),
+            )
+            .expect("a tool result");
+        assert_eq!(direct.shell_outcome, Some(ShellOutcome::Blocked));
+        assert!(unapproved(&direct.text, "python"), "{}", direct.text);
+
+        lean_ctx_shell_policy::allow_execute_languages(&["python".to_string()])
+            .expect("allow python");
+        let out = shell("python3 <<'EOF'\nimport os\nprint('X'+os.getcwd())\nEOF");
+        assert_eq!(
+            out.shell_outcome,
+            Some(ShellOutcome::Exit(0)),
+            "{}",
+            out.text
+        );
+        assert!(out.text.contains("X/"), "{}", out.text);
+        assert!(
+            out.text.contains("auto-rerouted to ctx_execute"),
+            "{}",
+            out.text
+        );
+        let out = shell(&format!("node <<'JS'\n{js_write}\nJS"));
+        assert!(unapproved(&out.text, "javascript"), "{}", out.text);
+        assert!(!marker.exists(), "node ran");
+        reset();
+    }
+
+    /// The session's rights profile refuses other languages: an allowed
+    /// language does not open the heredoc, and the shell gate is not asked.
+    #[test]
+    #[serial_test::serial]
+    fn a_rights_profile_refuses_an_interpreter_heredoc() {
+        let data = enforce();
+        lean_ctx::test_env::set_var("LEAN_CTX_SHELL_ALLOW_INLINE_SCRIPTS", "1");
+        lean_ctx_shell_policy::allow_execute_languages(&["python".to_string()])
+            .expect("allow python");
+        let fx = crate::tools::registered::ctx_execute::session_rights_fixture::developer(&[]);
+        let ctx = ToolContext {
+            project_root: fx.worktree.to_string_lossy().into_owned(),
+            ..ToolContext::default()
+        };
+        let marker = data.path().join("ran");
+        let command = format!(
+            "python3 <<'EOF'\nopen(r'{}','w').write('ran')\nEOF",
+            marker.to_string_lossy()
+        );
+        lean_ctx::core::session_rights::sync_scope(fx.state(), || {
+            let out = CtxShellTool
+                .handle(&args(&[("command", &command)]), &ctx)
+                .expect("a tool result");
+            assert_eq!(
+                out.shell_outcome,
+                Some(ShellOutcome::Blocked),
+                "{}",
+                out.text
+            );
+        });
+        assert!(!marker.exists(), "the heredoc ran under the profile");
+        lean_ctx::test_env::remove_var("LEAN_CTX_SHELL_ALLOW_INLINE_SCRIPTS");
+        reset();
+    }
+
+    /// A context with a session, so the shell remainder of a rerouted heredoc
+    /// gets its validated working directory.
+    fn session_ctx(
+        root: &std::path::Path,
+        cancel: Option<tokio_util::sync::CancellationToken>,
+    ) -> ToolContext {
+        ToolContext {
+            project_root: root.to_string_lossy().into_owned(),
+            session: Some(std::sync::Arc::new(tokio::sync::RwLock::new(
+                lean_ctx::core::session::SessionState::new(),
+            ))),
+            cancel,
+            ..ToolContext::default()
+        }
+    }
+
+    fn remainder_job(out: &crate::server::tool_trait::ToolOutput) -> String {
+        match &out.shell_outcome {
+            Some(ShellOutcome::Background(bg)) => bg.job_id.clone(),
+            other => panic!("expected a detached remainder, got {other:?}: {}", out.text),
+        }
+    }
+
+    /// The shell remainder of a rerouted heredoc keeps the foreground soft
+    /// cap: a long remainder detaches to a pollable job instead of holding
+    /// the call past the host's abort, and the interpreter half's output is
+    /// still delivered.
+    #[test]
+    #[serial_test::serial]
+    fn a_long_heredoc_remainder_detaches_at_the_soft_cap() {
+        let data = enforce();
+        lean_ctx::test_env::set_var(
+            "LEAN_CTX_SHELL_ALLOWLIST_OVERRIDE",
+            "echo,cat,python3,node,ruby,sleep",
+        );
+        lean_ctx::test_env::set_var("LEAN_CTX_SHELL_FG_CAP_MS", "300");
+        lean_ctx_shell_policy::allow_execute_languages(&["python".to_string()])
+            .expect("allow python");
+        let ctx = session_ctx(data.path(), None);
+        let started = std::time::Instant::now();
+        let out = CtxShellTool
+            .handle(
+                &args(&[(
+                    "command",
+                    "python3 <<'EOF'\nprint('heredoc-half')\nEOF\nsleep 30",
+                )]),
+                &ctx,
+            )
+            .expect("a tool result");
+        let job = remainder_job(&out);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(20),
+            "the remainder held the call past the cap"
+        );
+        assert!(out.text.contains("heredoc-half"), "{}", out.text);
+        assert!(
+            out.text.contains(&format!("auto-background:{job}")),
+            "{}",
+            out.text
+        );
+        let _ = crate::server::background_shell::cancel_snapshot(&job);
+        lean_ctx::test_env::remove_var("LEAN_CTX_SHELL_FG_CAP_MS");
+        reset();
+    }
+
+    /// A cancelled call stops waiting for the remainder at once; the job stays
+    /// pollable, as on the non-rerouted path (#1106).
+    #[test]
+    #[serial_test::serial]
+    fn a_cancelled_call_stops_waiting_for_the_heredoc_remainder() {
+        let data = enforce();
+        lean_ctx::test_env::set_var(
+            "LEAN_CTX_SHELL_ALLOWLIST_OVERRIDE",
+            "echo,cat,python3,node,ruby,sleep",
+        );
+        lean_ctx_shell_policy::allow_execute_languages(&["python".to_string()])
+            .expect("allow python");
+        let token = tokio_util::sync::CancellationToken::new();
+        token.cancel();
+        let ctx = session_ctx(data.path(), Some(token));
+        let started = std::time::Instant::now();
+        let out = CtxShellTool
+            .handle(
+                &args(&[("command", "python3 <<'EOF'\nprint(1)\nEOF\nsleep 30")]),
+                &ctx,
+            )
+            .expect("a tool result");
+        let job = remainder_job(&out);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(20),
+            "a cancelled call kept waiting for the remainder"
+        );
+        let _ = crate::server::background_shell::cancel_snapshot(&job);
+        reset();
+    }
+}
+
+/// #2279: a session lock another reader holds only skips the session update.
+/// It used to divert the command onto a bare path without the foreground soft
+/// cap and without the request's cancellation, so a cancelled call held its
+/// handler thread (and its child) for the whole command timeout. The call
+/// must come back promptly, and its unshared job must be stopped.
+#[test]
+#[cfg(unix)]
+fn busy_session_lock_still_honours_request_cancellation() {
+    let _data = lean_ctx::core::data_dir::isolated_data_dir();
+    let root = tempfile::tempdir().unwrap();
+    let session = std::sync::Arc::new(tokio::sync::RwLock::new(
+        lean_ctx::core::session::SessionState::new(),
+    ));
+    // A long-lived reader: the call's own cwd read succeeds, its write for
+    // the session update cannot, which is the degraded case.
+    let reader = session.clone().try_read_owned().unwrap();
+    let token = tokio_util::sync::CancellationToken::new();
+    token.cancel();
+    let ctx = ToolContext {
+        project_root: root.path().to_string_lossy().into_owned(),
+        session: Some(session),
+        cancel: Some(token),
+        ..ToolContext::default()
+    };
+    let mut args = Map::new();
+    args.insert("command".to_string(), Value::String("sleep 39".to_string()));
+    args.insert("timeout_ms".to_string(), Value::from(60_000));
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let started = std::time::Instant::now();
+    let output = runtime
+        .block_on(
+            async move { tokio::spawn(async move { CtxShellTool.handle(&args, &ctx) }).await },
+        )
+        .unwrap()
+        .expect("a tool result");
+    let elapsed = started.elapsed();
+    drop(reader);
+    assert!(
+        elapsed < std::time::Duration::from_secs(10),
+        "a cancelled call under a busy session lock took {elapsed:?}: {}",
+        output.text
+    );
+    let Some(ShellOutcome::Background(outcome)) = output.shell_outcome else {
+        panic!(
+            "expected the detached shape, got {:?}",
+            output.shell_outcome
+        );
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while matches!(
+        crate::server::background_shell::status(&outcome.job_id),
+        Some(JobState::Running { .. })
+    ) && std::time::Instant::now() < deadline
+    {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(
+        matches!(
+            crate::server::background_shell::status(&outcome.job_id),
+            Some(JobState::Cancelled { .. })
+        ),
+        "the cancelled call's job must be stopped"
+    );
+}

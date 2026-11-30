@@ -686,7 +686,13 @@ impl LeanCtxServer {
             .or_else(|| {
                 (!ctx.project_root.is_empty()).then(|| std::path::PathBuf::from(&ctx.project_root))
             });
+        // #2279: a handler the watchdog gave up on, or whose request was
+        // dropped, keeps its blocking thread until it returns. The ledger lists
+        // it as orphaned for that long, so `lean-ctx doctor` shows it.
+        let (handler_wait, handler_run) =
+            lean_ctx::core::request_ledger::watch_handler(&format!("tools/call:{name}"));
         let join = tokio::task::spawn_blocking(move || {
+            let _handler_run = handler_run;
             let handle = || {
                 lean_ctx::core::archive::authority::CAPTURE.sync_scope(archive_capture, || {
                     lean_ctx::core::task_spine::TaskSpine::sync_scope(task, || {
@@ -742,7 +748,9 @@ impl LeanCtxServer {
             lean_ctx::core::security_events::record_call(&tool_name, &agent_id, &tally);
             result
         });
-        Self::watchdog_join(name, join, watchdog).await
+        let result = Self::watchdog_join(name, join, watchdog).await;
+        drop(handler_wait);
+        result
     }
 
     /// [`Self::handler_watchdog`], except that `ctx_agent action=wait` may

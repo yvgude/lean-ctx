@@ -2,9 +2,10 @@
 use super::{GRAPH_SOURCE_EXTS, build, open_graph};
 use crate::tools::graph_meta::{graph_summary, project_meta};
 use crate::tools::output_format::{OutputFormat, parse_format};
-use lean_ctx::core::git_util::{git_dirty, git_out};
-use lean_ctx::core::property_graph::{CodeGraph, DependencyChain, ImpactResult};
+use lean_ctx::core::graph_index::rust_modules;
+use lean_ctx::core::property_graph::{CodeGraph, DependencyChain, EdgeKind, ImpactResult};
 use lean_ctx::core::tokens::count_tokens;
+use lean_ctx_ext::core::git_util::{git_dirty, git_out};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -46,7 +47,7 @@ fn handle_parity(root: &str, fmt: OutputFormat) -> String {
     // lossless result, so always rescan to keep this a real proof.
     let index = lean_ctx::core::graph_index::scan_with_content_cache(root).0;
 
-    let report = match lean_ctx::core::graph_parity::compare(&index) {
+    let report = match lean_ctx_ext::core::graph_parity::compare(&index) {
         Ok(r) => r,
         Err(e) => return format!("Parity comparison failed: {e}"),
     };
@@ -70,7 +71,7 @@ fn handle_parity(root: &str, fmt: OutputFormat) -> String {
             serde_json::to_string_pretty(&v).unwrap_or_else(|_| "{}".to_string())
         }
         OutputFormat::Text => {
-            let body = lean_ctx::core::graph_parity::format_report(&report);
+            let body = lean_ctx_ext::core::graph_parity::format_report(&report);
             let tokens = count_tokens(&body);
             format!("{body}\n[ctx_impact parity: {tokens} tok]")
         }
@@ -123,7 +124,8 @@ fn handle_analyze(path: Option<&str>, root: &str, max_depth: usize, fmt: OutputF
             Ok(r) => r,
             Err(e) => return format!("Impact analysis failed: {e}"),
         };
-        return format_impact(&impact, &rel_target, root, fmt, semantic.as_ref());
+        let unknown = rust_dependents_unknown(&graph, &rel_target);
+        return format_impact(&impact, &rel_target, root, fmt, semantic.as_ref(), unknown);
     }
 
     // 2) Symbol-name fallback (GH #398): callers — and LLMs — routinely ask for
@@ -255,6 +257,36 @@ fn verify_references(graph: &CodeGraph, root: &str, files: &[String]) -> Option<
     answered.then_some(check)
 }
 
+/// Why the dependents of the Rust file `file` cannot be known from the graph,
+/// or `None` when its resolution is complete (or it is not a Rust file). Same
+/// criteria as `ctx_graph impact` (gh-2269): Rust paths reach a file only
+/// through its crate's module tree, so a file no `mod` declaration places in
+/// it has unresolved users, and a crate root's users are recorded against the
+/// modules that define the used items. An empty dependent set is then not
+/// proof that nothing depends on the file.
+fn rust_dependents_unknown(graph: &CodeGraph, file: &str) -> Option<&'static str> {
+    if Path::new(file).extension().is_none_or(|e| e != "rs") {
+        return None;
+    }
+    let modules = graph.file_edges_of_kind(&EdgeKind::Module).ok()?;
+    let served = |from: &str, to: &str| graph.serves_file(from) && graph.serves_file(to);
+    let declared = modules
+        .iter()
+        .any(|(from, to, _)| to == file && served(from, to));
+    let declares_children = modules
+        .iter()
+        .any(|(from, to, _)| from == file && served(from, to));
+    rust_modules::unresolved_dependents_reason(declared, declares_children)
+}
+
+/// Text answer for an empty dependent set whose completeness is unknown.
+fn unknown_dependents_line(subject: &str, reason: &str) -> String {
+    format!(
+        "Dependents of {subject}: unknown — {reason}. {}\n",
+        rust_modules::UNKNOWN_DEPENDENTS_ADVICE
+    )
+}
+
 /// Reduce a user-supplied target to a bare symbol name for the #398 fallback:
 /// drop any directory prefix and a single trailing source extension, so
 /// `Models/ArcPoint.cs`, `ArcPoint.cs` and `ArcPoint` all query `ArcPoint`.
@@ -307,6 +339,16 @@ fn analyze_symbol(
 
     let mut sorted: Vec<String> = affected.into_iter().collect();
     let total = sorted.len();
+    // Only an empty answer can be falsely complete: name each Rust definer
+    // whose dependents the graph cannot resolve.
+    let unknown: Vec<(String, &'static str)> = if total == 0 {
+        def_files
+            .iter()
+            .filter_map(|f| rust_dependents_unknown(graph, f).map(|r| (f.clone(), r)))
+            .collect()
+    } else {
+        Vec::new()
+    };
     let limit = lean_ctx::core::budgets::IMPACT_AFFECTED_FILES_LIMIT.max(1);
     let truncated = total > limit;
     if truncated {
@@ -332,6 +374,13 @@ fn analyze_symbol(
                 "semantic_references": semantic.as_ref().map(ReferencesCheck::json),
                 "truncated": truncated
             });
+            let mut v = v;
+            if !unknown.is_empty() {
+                v["dependents_unknown"] = unknown
+                    .iter()
+                    .map(|(file, reason)| json!({ "file": file, "reason": reason }))
+                    .collect();
+            }
             serde_json::to_string_pretty(&v).unwrap_or_else(|_| "{}".to_string())
         }
         OutputFormat::Text => {
@@ -340,6 +389,19 @@ fn analyze_symbol(
                 .as_ref()
                 .map(ReferencesCheck::text_line)
                 .unwrap_or_default();
+            if total == 0 && !unknown.is_empty() {
+                let reasons: Vec<String> = unknown
+                    .iter()
+                    .map(|(file, reason)| format!("{file}: {reason}"))
+                    .collect();
+                let subject = format!("{symbol} (defined in {defined})");
+                let result = format!(
+                    "{}{semantic_line}",
+                    unknown_dependents_line(&subject, &reasons.join("; "))
+                );
+                let tokens = count_tokens(&result);
+                return format!("{}\n[ctx_impact: {tokens} tok]", result.trim_end());
+            }
             if total == 0 {
                 let result = format!(
                     "No files depend on {symbol} (defined in {defined}); it is a leaf in the dependency graph.\n{semantic_line}"
@@ -409,8 +471,11 @@ fn format_impact(
     root: &str,
     fmt: OutputFormat,
     semantic: Option<&ReferencesCheck>,
+    unknown: Option<&str>,
 ) -> String {
     let mut sorted = impact.affected_files.clone();
+    // Only an empty answer can be falsely complete.
+    let unknown = unknown.filter(|_| impact.affected_files.is_empty());
     sorted.sort();
 
     let total = sorted.len();
@@ -444,10 +509,19 @@ fn format_impact(
                 "semantic_references": semantic.map(ReferencesCheck::json),
                 "truncated": truncated
             });
+            let mut v = v;
+            if let Some(reason) = unknown {
+                v["dependents_unknown_reason"] = json!(reason);
+            }
             serde_json::to_string_pretty(&v).unwrap_or_else(|_| "{}".to_string())
         }
         OutputFormat::Text => {
             let semantic_line = semantic.map(ReferencesCheck::text_line).unwrap_or_default();
+            if let Some(reason) = unknown {
+                let result = format!("{}{semantic_line}", unknown_dependents_line(target, reason));
+                let tokens = count_tokens(&result);
+                return format!("{}\n[ctx_impact: {tokens} tok]", result.trim_end());
+            }
             if total == 0 {
                 let result = format!(
                     "No files depend on {target} (leaf node in the dependency graph).\n{semantic_line}"

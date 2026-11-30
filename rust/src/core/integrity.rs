@@ -84,37 +84,49 @@ impl BuildInfo {
     }
 }
 
-/// The Engine's own stamp (its build script re-runs on Engine sources and
-/// `HEAD` only).
+/// The Engine's own stamp. Outside a release build it carries no commit and
+/// no dirty flag (its build script never watches `HEAD`, so a commit leaves
+/// the Engine fresh); the binary's stamp supplies them at start.
 const ENGINE_BUILD: BuildInfo = BuildInfo {
     kind: env!("LEANCTX_BUILD_KIND"),
     commit: env!("LEANCTX_BUILD_COMMIT"),
     dirty: matches!(env!("LEANCTX_BUILD_DIRTY").as_bytes(), b"1"),
 };
 
-/// The binary's commit and dirty flag, stamped over every crate's sources.
-static BINARY_STAMP: std::sync::OnceLock<(&'static str, bool)> = std::sync::OnceLock::new();
+/// The binary's commit, dirty flag and dogfood promotion, stamped over every
+/// crate's sources.
+static BINARY_STAMP: std::sync::OnceLock<(&'static str, bool, bool)> = std::sync::OnceLock::new();
 
 /// Called once by the `lean-ctx` binary at start with its own compile-time
 /// stamp (`crates/lean-ctx/build.rs`): the binary links every crate, so its
-/// commit and dirty flag describe the whole build. An empty `commit` (a
-/// packaged crate, no git) keeps the Engine's stamp. An `official` build
-/// keeps its release commit.
-pub fn set_binary_stamp(commit: &'static str, dirty: bool) {
+/// commit and dirty flag describe the whole build, and `dogfood` promotes a
+/// `dev` Engine kind when `HEAD` was the promoted Instance state. An empty
+/// `commit` (a packaged crate, no git) keeps the Engine's stamp. An
+/// `official` build keeps its release commit.
+pub fn set_binary_stamp(commit: &'static str, dirty: bool, dogfood: bool) {
     if !commit.is_empty() {
-        let _ = BINARY_STAMP.set((commit, dirty));
+        let _ = BINARY_STAMP.set((commit, dirty, dogfood));
     }
 }
 
-/// The build stamped into this binary.
+/// The build stamped into this binary. A dev binary without a stamp (other
+/// binaries, tests) reports its kind with no commit.
 pub fn build() -> BuildInfo {
-    match BINARY_STAMP.get() {
-        Some(&(commit, dirty)) if !ENGINE_BUILD.is_official() => BuildInfo {
+    combine(ENGINE_BUILD, BINARY_STAMP.get().copied())
+}
+
+fn combine(engine: BuildInfo, stamp: Option<(&'static str, bool, bool)>) -> BuildInfo {
+    match stamp {
+        Some((commit, dirty, dogfood)) if !engine.is_official() => BuildInfo {
+            kind: if dogfood && engine.kind == "dev" {
+                "dogfood"
+            } else {
+                engine.kind
+            },
             commit,
             dirty,
-            ..ENGINE_BUILD
         },
-        _ => ENGINE_BUILD,
+        _ => engine,
     }
 }
 
@@ -235,5 +247,32 @@ mod tests {
             origin_line()
         );
         assert_eq!(version_json()["build"]["kind"], this.kind);
+    }
+
+    #[test]
+    fn binary_stamp_supplies_commit_and_dogfood_but_never_overrides_official() {
+        let sha = "f78aff8dc5a1b2c3d4e5f60718293a4b5c6d7e8f";
+        let rel = "0123456789abcdef0123456789abcdef01234567";
+        let engine = |kind, commit| BuildInfo {
+            kind,
+            commit,
+            dirty: false,
+        };
+        // A dev Engine carries no commit; the binary's stamp fills it in.
+        let dev = combine(engine("dev", ""), Some((sha, true, false)));
+        assert_eq!(dev.label(), "dev f78aff8dc5, dirty");
+        assert_eq!(
+            combine(engine("dev", ""), Some((sha, false, true))).label(),
+            "dogfood f78aff8dc5"
+        );
+        // Only a `dev` kind is promoted: `source` or a requested kind stays.
+        assert_eq!(
+            combine(engine("source", ""), Some((sha, false, true))).kind,
+            "source"
+        );
+        // No stamp (other binaries, tests): kind only, no commit.
+        assert_eq!(combine(engine("dev", ""), None).label(), "dev");
+        let official = combine(engine("official", rel), Some((sha, true, true)));
+        assert_eq!((official.kind, official.commit), ("official", rel));
     }
 }

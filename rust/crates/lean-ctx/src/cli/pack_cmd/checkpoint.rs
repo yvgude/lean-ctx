@@ -191,7 +191,7 @@ fn require_bounded_regular_file(path: &Path, max_bytes: u64, label: &str) {
 }
 
 pub(super) fn cmd_pack_snapshot_v1_inspect(args: &[String]) {
-    use lean_ctx::core::context_snapshot::types::{
+    use lean_ctx_ext::core::context_snapshot::types::{
         MAX_SNAPSHOT_LEDGER_ITEMS, MAX_SNAPSHOT_LINEAGE_ITEMS, MAX_SNAPSHOT_SESSION_LIST,
     };
 
@@ -208,7 +208,7 @@ pub(super) fn cmd_pack_snapshot_v1_inspect(args: &[String]) {
     }
     let raw =
         std::fs::read(path).unwrap_or_else(|error| fail(&format!("read SnapshotV1: {error}")));
-    let snapshot: lean_ctx::core::context_snapshot::ContextSnapshotV1 =
+    let snapshot: lean_ctx_ext::core::context_snapshot::ContextSnapshotV1 =
         serde_json::from_slice(&raw)
             .unwrap_or_else(|error| fail(&format!("parse SnapshotV1: {error}")));
     if snapshot.schema_version != lean_ctx::core::contracts::CONTEXT_SNAPSHOT_V1_SCHEMA_VERSION
@@ -221,7 +221,7 @@ pub(super) fn cmd_pack_snapshot_v1_inspect(args: &[String]) {
     {
         fail("SnapshotV1 schema or bounds are invalid");
     }
-    if !lean_ctx::core::context_snapshot::verify_snapshot(&snapshot)
+    if !lean_ctx_ext::core::context_snapshot::verify_snapshot(&snapshot)
         .unwrap_or_else(|error| fail(&format!("verify SnapshotV1: {error}")))
     {
         fail("SnapshotV1 signature or canonical identity is invalid");

@@ -187,7 +187,7 @@ pub fn schema_section() -> crate::core::config::schema::SectionSchema {
             key(
                 "bool",
                 serde_json::Value::Null,
-                "Pause all LeanCTX Cloud traffic with false; unset means on while this machine is connected.",
+                "Pause all LeanCTX traffic with false; unset means on while this computer is connected.",
                 None,
             ),
         ),
@@ -196,7 +196,7 @@ pub fn schema_section() -> crate::core::config::schema::SectionSchema {
             key(
                 "string",
                 serde_json::json!(CLOUD_DEFAULT_URL),
-                "LeanCTX Cloud origin (https; a self-hosted LeanCTX Cloud server may use any https URL).",
+                "LeanCTX origin (https; a self-hosted LeanCTX server may use any https URL).",
                 None,
             ),
         ),
@@ -205,7 +205,7 @@ pub fn schema_section() -> crate::core::config::schema::SectionSchema {
             key(
                 "string",
                 serde_json::Value::Null,
-                "Root public key (base64 Ed25519) of a self-hosted LeanCTX Cloud server.",
+                "Root public key (base64 Ed25519) of a self-hosted LeanCTX server.",
                 None,
             ),
         ),
@@ -223,7 +223,7 @@ pub fn schema_section() -> crate::core::config::schema::SectionSchema {
             key(
                 "integer",
                 serde_json::json!(defaults.pull_interval_minutes),
-                "Minutes between LeanCTX Cloud sync passes (1-60; values outside are clamped).",
+                "Minutes between LeanCTX sync passes (1-60; values outside are clamped).",
                 None,
             ),
         ),
@@ -232,7 +232,7 @@ pub fn schema_section() -> crate::core::config::schema::SectionSchema {
             key(
                 "bool",
                 serde_json::json!(defaults.metrics_upload),
-                "Send hourly instance metrics to LeanCTX Cloud (counts only, including full re-fetches and unregulated program names; never content).",
+                "Send hourly instance metrics to LeanCTX (counts only, including full re-fetches and unregulated program names; never content).",
                 None,
             ),
         ),
@@ -241,7 +241,7 @@ pub fn schema_section() -> crate::core::config::schema::SectionSchema {
             key(
                 "bool",
                 serde_json::json!(defaults.receipts_upload),
-                "Upload context receipts to LeanCTX Cloud.",
+                "Upload context receipts to LeanCTX.",
                 None,
             ),
         ),
@@ -250,7 +250,7 @@ pub fn schema_section() -> crate::core::config::schema::SectionSchema {
             key(
                 "string",
                 serde_json::json!("auto"),
-                "Relay the agent bus through LeanCTX Cloud (auto) or keep it local (off).",
+                "Relay the agent bus through LeanCTX (auto) or keep it local (off).",
                 Some(&["auto", "off"]),
             ),
         ),
@@ -298,7 +298,7 @@ pub fn schema_section() -> crate::core::config::schema::SectionSchema {
             key(
                 "string",
                 serde_json::Value::Null,
-                "Origin of the LeanCTX Cloud models gateway for the leanctx provider; unset means https://models.<cloud host>. Only the LeanCTX Cloud host or a direct subdomain of it is honoured.",
+                "Origin of the LeanCTX models gateway for the leanctx provider; unset means https://models.<cloud host>. Only the LeanCTX host or a direct subdomain of it is honoured.",
                 None,
             ),
         ),
@@ -340,8 +340,7 @@ pub fn schema_section() -> crate::core::config::schema::SectionSchema {
         ),
     ];
     SectionSchema {
-        description: "LeanCTX Cloud: workspace knowledge, policies and the shared agent bus."
-            .into(),
+        description: "LeanCTX: workspace knowledge, policies and the shared agent bus.".into(),
         keys: keys
             .into_iter()
             .map(|(name, key)| (name.to_string(), key))

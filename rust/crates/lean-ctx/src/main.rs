@@ -17,11 +17,13 @@
 pub static malloc_conf: &[u8] = lean_ctx::JEMALLOC_CONF;
 
 fn main() {
-    // Before anything prints a version: this binary's commit and dirty flag,
-    // stamped over every crate it links (build.rs), not only the Engine's.
+    // Before anything prints a version: this binary's commit, dirty flag and
+    // dogfood promotion, stamped over every crate it links (build.rs). The
+    // Engine carries no commit outside a release build.
     lean_ctx::core::integrity::set_binary_stamp(
         env!("LEANCTX_BINARY_COMMIT"),
         matches!(env!("LEANCTX_BINARY_DIRTY").as_bytes(), b"1"),
+        matches!(env!("LEANCTX_BINARY_DOGFOOD").as_bytes(), b"1"),
     );
 
     // First, before any parser exists: tree-sitter allocations made by one
@@ -30,17 +32,19 @@ fn main() {
 
     // Before any TLS client: the tree enables two rustls providers, so the
     // process default must be named (the Cloud bus relay panicked without it).
-    lean_ctx::core::crypto_provider::install_default();
+    lean_ctx_ext::core::crypto_provider::install_default();
 
     // Which binary this process runs, so a long-lived MCP server can tell an
     // agent when an install replaced it on disk.
-    lean_ctx::core::binary_identity::record_start();
+    lean_ctx_ext::core::binary_identity::record_start();
 
     // The Cloud `security.require_proxy` rule asks whether an agent's model
     // traffic is routed through the proxy; only this crate reads agent config.
     lean_ctx::core::policy::cloud_agents::set_proxy_routing_probe(
         lean_ctx_cli::proxy_setup::agent_routed_through_proxy,
     );
+    // Cloud task evidence (§36) digests the receipt only this crate builds.
+    lean_ctx_cli::cli::install_task_evidence_source();
 
     // Seal the inherited capability before the TCC guard can spawn a probe or
     // re-exec. An orphaned bootstrap may fail closed; its FD must not reach a
@@ -63,7 +67,7 @@ fn main() {
     // Crash log + stderr message for every panic in any thread (#378
     // diagnosability: stderr is lost for daemon/LaunchAgent processes,
     // ~/.lean-ctx/logs/crash.log is not).
-    lean_ctx::core::crash_log::install_panic_hook();
+    lean_ctx_ext::core::crash_log::install_panic_hook();
 
     // Prevent SIGABRT on uncaught panics (e.g. during MCP startup bursts).
     // The panic hook above still prints details; we just exit cleanly.

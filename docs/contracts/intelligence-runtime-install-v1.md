@@ -3,12 +3,12 @@
 The public host owns package verification, installation and context admission.
 The private runtime does not install itself or migrate user context. Its absence
 leaves the public reference engine available. Current runtimes admit paid
-capabilities only through a LeanCTX Cloud lease; this does not grant access to
+capabilities only through a Cloud lease; this does not grant access to
 context sources.
 
 Authenticated package metadata must explicitly declare `entitlement_required`
 as a boolean. Historical `false` packages retain their installation semantics.
-For `true`, the host hands the runtime the current LeanCTX Cloud lease with each
+For `true`, the host hands the runtime the current Cloud lease with each
 paid invocation, and the runtime verifies it against its compiled roots and
 rejects operations the lease's plan does not include. Older packages read
 `LEANCTX_INTELLIGENCE_LICENSE_CONFIG`, an absolute path to bounded regular
@@ -21,7 +21,7 @@ The production installation profile below is distinct from the explicit staging
 operator commands. Synthetic authority used in qualification is not a rollout or
 publication grant.
 
-## Normal LeanCTX Cloud runtime installation
+## Normal Cloud runtime installation
 
 A trusted host build may carry a production channel using the three build inputs
 `LEANCTX_PRODUCTION_RUNTIME_CHANNEL_URL`,

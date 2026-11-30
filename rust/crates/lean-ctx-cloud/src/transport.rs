@@ -49,11 +49,11 @@ fn incompatible(peer: &str) -> Option<CloudError> {
     match parse_protocol_header(peer) {
         Some((PROTOCOL_MAJOR, _)) => None,
         Some((major, minor)) => Some(CloudError::Protocol(format!(
-            "LeanCTX Cloud speaks protocol {major}.{minor}; this instance requires Cloud-Protocol \
-             {PROTOCOL_MAJOR}.x: upgrade the LeanCTX Cloud server"
+            "The Cloud speaks protocol {major}.{minor}; this instance requires Cloud-Protocol \
+             {PROTOCOL_MAJOR}.x: upgrade the Cloud server"
         ))),
         None => Some(CloudError::Protocol(format!(
-            "LeanCTX Cloud sent no valid protocol version; this instance requires Cloud-Protocol \
+            "The Cloud sent no valid protocol version; this instance requires Cloud-Protocol \
              {PROTOCOL_MAJOR}.x"
         ))),
     }
@@ -238,6 +238,27 @@ impl CloudClient {
             "PUT",
             path,
             Some((bytes, "application/octet-stream")),
+            &[],
+            max_body,
+        )?;
+        Ok((status, value))
+    }
+
+    /// A JSON body the caller already encoded (`application/json`), answering
+    /// its status and JSON body even when that is an error. The caller owns
+    /// the buffer and can wipe it; the HTTP stack may still copy it while
+    /// sending (runner `add`, local-read-v1 §45).
+    pub fn send_json_bytes_answer(
+        &self,
+        method: &str,
+        path: &str,
+        body: &[u8],
+        max_body: usize,
+    ) -> Result<(u16, Value), CloudError> {
+        let (status, _, _, value) = self.exchange_raw(
+            method,
+            path,
+            Some((body, "application/json")),
             &[],
             max_body,
         )?;
@@ -448,7 +469,7 @@ fn offline(error: &ureq::Error) -> CloudError {
         ureq::Error::Io(e) => format!("i/o: {}", e.kind()),
         ureq::Error::Tls(_) | ureq::Error::Rustls(_) => "tls".to_string(),
         ureq::Error::TooManyRedirects | ureq::Error::RedirectFailed => {
-            return CloudError::Protocol("LeanCTX Cloud answered with a redirect".into());
+            return CloudError::Protocol("The Cloud answered with a redirect".into());
         }
         other => other.to_string().chars().take(120).collect(),
     };

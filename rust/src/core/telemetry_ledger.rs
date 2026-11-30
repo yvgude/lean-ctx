@@ -41,8 +41,7 @@ pub(crate) fn append(record: &HeartbeatRecord) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("Cannot create state dir: {e}"))?;
     }
-    let lock = open_lock(&path)?;
-    lock_telemetry_file(&lock, "ledger")?;
+    let _lock = lock_telemetry_file(open_lock(&path)?, "ledger")?;
     if read_paths(&path)?.iter().any(|existing| {
         !record.payload_hash.is_empty() && existing.payload_hash == record.payload_hash
     }) {
@@ -94,8 +93,7 @@ pub(crate) fn latest_valid_version() -> Result<Option<String>, String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("Cannot create state dir: {e}"))?;
     }
-    let lock = open_lock(&path)?;
-    lock_telemetry_file(&lock, "ledger")?;
+    let _lock = lock_telemetry_file(open_lock(&path)?, "ledger")?;
     Ok(read_paths(&path)?
         .into_iter()
         .rev()
@@ -107,8 +105,7 @@ pub fn purge_local() -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("Cannot create state dir: {e}"))?;
     }
-    let lock = open_lock(&path)?;
-    lock_telemetry_file(&lock, "ledger")?;
+    let _lock = lock_telemetry_file(open_lock(&path)?, "ledger")?;
     for candidate in [&path, &rotated_path(&path)] {
         match std::fs::remove_file(candidate) {
             Ok(()) => {}

@@ -720,15 +720,13 @@ pub(crate) fn cloud_policy_outcome() -> Option<Outcome> {
     let state = policy::load_state(store.data_dir());
     let line = match (&state.last_refusal, state.filter_packs.len()) {
         (Some(refusal), _) => format!(
-            "{BOLD}LeanCTX Cloud policy{RST}     {YELLOW}bundle refused: {refusal}{RST}  {DIM}(the last verified bundle stays; see lean-ctx cloud status){RST}"
+            "{BOLD}Cloud policy{RST}     {YELLOW}bundle refused: {refusal}{RST}  {DIM}(the last verified bundle stays; see lean-ctx cloud status){RST}"
         ),
-        (None, 0) => format!(
-            "{BOLD}LeanCTX Cloud policy{RST}     {DIM}no filter packs from LeanCTX Cloud{RST}"
-        ),
+        (None, 0) => {
+            format!("{BOLD}Cloud policy{RST}     {DIM}no filter packs from the Cloud{RST}")
+        }
         (None, packs) => {
-            format!(
-                "{BOLD}LeanCTX Cloud policy{RST}     {GREEN}{packs} filter pack(s) verified{RST}"
-            )
+            format!("{BOLD}Cloud policy{RST}     {GREEN}{packs} filter pack(s) verified{RST}")
         }
     };
     Some(Outcome { ok: true, line })
@@ -1339,14 +1337,33 @@ fn detect_cursor_extension_version() -> Option<String> {
     highest_version(versions)
 }
 
-/// The highest of dotted versions, compared number by number ("0.10.0" above
-/// "0.9.3"); a part that is not a number counts as 0.
+/// The highest of dotted versions in SemVer order: the core number by number
+/// ("0.10.0" above "0.9.3", "0.5" as "0.5.0"; a part that is not a number counts
+/// as 0), a pre-release below its release ("0.5.0-rc.1" below "0.5.0") and
+/// pre-releases by their dot-separated identifiers ("rc.2" above "rc.1", a
+/// numeric one below a named one); build metadata after "+" is ignored.
 fn highest_version(versions: impl IntoIterator<Item = String>) -> Option<String> {
-    let key = |v: &str| -> Vec<u64> {
-        v.split(['.', '-', '+'])
-            .take(3)
-            .map(|p| p.parse().unwrap_or(0))
-            .collect()
+    #[derive(PartialEq, Eq, PartialOrd, Ord)]
+    enum Ident {
+        Num(u64),
+        Name(String),
+    }
+    let key = |v: &str| -> ([u64; 3], bool, Vec<Ident>) {
+        let v = v.split('+').next().unwrap_or(v);
+        let (core, pre) = v.split_once('-').map_or((v, None), |(c, p)| (c, Some(p)));
+        let mut numbers = [0; 3];
+        for (slot, part) in numbers.iter_mut().zip(core.split('.')) {
+            *slot = part.parse().unwrap_or(0);
+        }
+        let idents = pre
+            .into_iter()
+            .flat_map(|p| p.split('.'))
+            .map(|i| {
+                i.parse()
+                    .map_or_else(|_| Ident::Name(i.to_string()), Ident::Num)
+            })
+            .collect();
+        (numbers, pre.is_none(), idents)
     };
     versions.into_iter().max_by(|a, b| key(a).cmp(&key(b)))
 }
@@ -1360,6 +1377,39 @@ mod version_skew_tests {
         let found = ["0.3.9", "0.10.0", "0.4.0"].map(String::from);
         assert_eq!(highest_version(found).as_deref(), Some("0.10.0"));
         assert_eq!(highest_version(Vec::new()), None);
+    }
+
+    #[test]
+    fn a_release_outranks_its_pre_release() {
+        let found = ["0.5.0", "0.5.0-rc.1", "0.4.9"].map(String::from);
+        assert_eq!(highest_version(found).as_deref(), Some("0.5.0"));
+        let found = ["0.5.0-rc.1", "0.5.0", "0.4.9"].map(String::from);
+        assert_eq!(highest_version(found).as_deref(), Some("0.5.0"));
+        let found = ["0.5.0-rc.1", "0.4.9"].map(String::from);
+        assert_eq!(highest_version(found).as_deref(), Some("0.5.0-rc.1"));
+        let found = ["0.5.0+build.7", "0.5.0-rc.2"].map(String::from);
+        assert_eq!(highest_version(found).as_deref(), Some("0.5.0+build.7"));
+    }
+
+    #[test]
+    fn pre_releases_and_short_cores_follow_semver() {
+        // bd !696 NITs: rc.2 above rc.1 in either order, and "0.5" is "0.5.0"
+        for found in [["0.5.0-rc.2", "0.5.0-rc.1"], ["0.5.0-rc.1", "0.5.0-rc.2"]] {
+            assert_eq!(
+                highest_version(found.map(String::from)).as_deref(),
+                Some("0.5.0-rc.2")
+            );
+        }
+        let found = ["0.5.0-rc.10", "0.5.0-rc.9"].map(String::from);
+        assert_eq!(highest_version(found).as_deref(), Some("0.5.0-rc.10"));
+        let found = ["0.5.0-rc", "0.5.0-1"].map(String::from);
+        assert_eq!(highest_version(found).as_deref(), Some("0.5.0-rc"));
+        let found = ["0.5.0-rc.1.1", "0.5.0-rc.1"].map(String::from);
+        assert_eq!(highest_version(found).as_deref(), Some("0.5.0-rc.1.1"));
+        let found = ["0.5.1", "0.5"].map(String::from);
+        assert_eq!(highest_version(found).as_deref(), Some("0.5.1"));
+        let found = ["0.4.9", "0.5"].map(String::from);
+        assert_eq!(highest_version(found).as_deref(), Some("0.5"));
     }
 
     #[test]

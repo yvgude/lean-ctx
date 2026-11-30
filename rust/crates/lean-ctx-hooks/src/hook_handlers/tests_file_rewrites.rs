@@ -133,7 +133,7 @@ fn compound_segments_rewritten_in_place() {
             build_rewrite_compound("echo hi && sed -n '1,30p' src/main.rs", "lean-ctx"),
             build_rewrite_compound("bash -c 'id' && cat src/main.rs", "lean-ctx"),
             super::file_rewrite::rewrite_segments_in_place(
-                &lean_ctx::compound_lexer::split_compound("cat f.rs | grep foo"),
+                &lean_ctx_ext::compound_lexer::split_compound("cat f.rs | grep foo"),
                 "lean-ctx",
             ),
             build_rewrite_compound("echo a && echo b", "lean-ctx"),

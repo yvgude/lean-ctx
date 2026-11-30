@@ -2,7 +2,7 @@
 pub(crate) use lean_ctx::core::command_root::{
     detect_project_root, promote_to_git_root, require_project_root,
 };
-pub(crate) use lean_ctx::core::shell_history::load_shell_history;
+pub(crate) use lean_ctx_ext::core::shell_history::load_shell_history;
 
 pub(crate) fn print_savings(original: usize, sent: usize) {
     let footer = lean_ctx::core::protocol::format_savings(original, sent);

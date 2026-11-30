@@ -106,7 +106,7 @@ impl fmt::Display for SetRefusal {
 
 impl fmt::Display for KeyRefusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "LeanCTX Cloud key refused: {}", self.code())
+        write!(f, "Cloud key refused: {}", self.code())
     }
 }
 
@@ -237,7 +237,7 @@ pub fn refresh(session: &crate::auth::Session) -> Result<KeySetV3, crate::CloudE
     })?;
     if raw["schema"] != KEYSET_V3_SCHEMA {
         return Err(CloudError::Protocol(
-            "LeanCTX Cloud served no key set v3".into(),
+            "The Cloud served no key set v3".into(),
         ));
     }
     let (trusted, retired) = roots(session.root_key());

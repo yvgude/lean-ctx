@@ -520,7 +520,7 @@ fn confirmation(action: Action, name: &str, terms: Terms, personal: bool, asked:
         ),
         // `--yes` was given: repeating it is not the answer.
         Asked::Confirmed => format!(
-            "LeanCTX Cloud asked for a new confirmation, so nothing was done; check the terms with `lean-ctx cloud computer list` before you {} it again.",
+            "The Cloud asked for a new confirmation, so nothing was done; check the terms with `lean-ctx cloud computer list` before you {} it again.",
             action.as_str()
         ),
     };
@@ -551,15 +551,15 @@ fn terms_text(terms: &Terms) -> String {
                 .unwrap_or_default();
             let after = match price {
                 Some(price) => format!(", then {price} from the top-up"),
-                None => ", then billed at a price LeanCTX Cloud did not report".to_owned(),
+                None => ", then billed at a price the Cloud did not report".to_owned(),
             };
             format!("it runs on the team's free hours{hours}{after}")
         }
         Some(_) => match price {
             Some(price) => format!("it is billed to the top-up at {price}"),
-            None => "it is billed; LeanCTX Cloud did not report the price per hour".to_owned(),
+            None => "it is billed; the Cloud did not report the price per hour".to_owned(),
         },
-        None => "LeanCTX Cloud did not say who pays".to_owned(),
+        None => "The Cloud did not say who pays".to_owned(),
     }
 }
 
@@ -795,7 +795,7 @@ fn finish(ctx: &Ctx<'_>, write: Write<'_>) -> Result<(), Failure> {
     if let Some(code) = answer.failed {
         let message = doc["error"]["message"]
             .as_str()
-            .unwrap_or("LeanCTX Cloud refused the request.");
+            .unwrap_or("The Cloud refused the request.");
         return Err(Failure::new(code, message));
     }
     println!("{}", ack_text(&doc));
@@ -835,8 +835,8 @@ fn billing_text(bill: &Value) -> String {
                 .unwrap_or_default()
         ),
         (Some(_), Some(price)) => format!("billed to the top-up at ${price:.2} per hour"),
-        (Some(_), None) => "billed; LeanCTX Cloud did not report the price per hour".to_owned(),
-        (None, _) => "LeanCTX Cloud did not say who pays".to_owned(),
+        (Some(_), None) => "billed; the Cloud did not report the price per hour".to_owned(),
+        (None, _) => "The Cloud did not say who pays".to_owned(),
     }
 }
 
@@ -896,10 +896,7 @@ pub(crate) fn refused(refusal: &Refusal) -> Failure {
     if let Some(seconds) = refusal.retry_after_s {
         message.push_str(&format!(" Try again in {seconds} s."));
     }
-    message.push_str(&format!(
-        " (LeanCTX Cloud: {} {})",
-        refusal.status, refusal.code
-    ));
+    message.push_str(&format!(" (Cloud: {} {})", refusal.status, refusal.code));
     Failure::new(code, message)
 }
 
@@ -913,7 +910,7 @@ fn default_message(code: Code) -> &'static str {
         Code::Forbidden => "You may not do this for this team.",
         Code::PlanRequired => "The plan does not include LeanCTX computers.",
         Code::RateLimited => "Too many requests just now.",
-        _ => "LeanCTX Cloud refused the request.",
+        _ => "The Cloud refused the request.",
     }
 }
 
@@ -926,7 +923,7 @@ pub(super) fn ssh_user(name: &str) -> Result<String, String> {
     let list = match computers::list(&send).map_err(|e| format!("{e}; {hint}"))? {
         Answer::Done(list) => list,
         Answer::NotOffered | Answer::Refused(_) => {
-            return Err(format!("LeanCTX Cloud did not list its computers; {hint}"));
+            return Err(format!("The Cloud did not list its computers; {hint}"));
         }
     };
     let row =
@@ -935,10 +932,10 @@ pub(super) fn ssh_user(name: &str) -> Result<String, String> {
         .get("ssh")
         .and_then(|s| s.get("user"))
         .and_then(Value::as_str)
-        .ok_or_else(|| format!("LeanCTX Cloud names no SSH user for '{name}'; {hint}"))?;
+        .ok_or_else(|| format!("The Cloud names no SSH user for '{name}'; {hint}"))?;
     if !cloud_user(user) {
         return Err(format!(
-            "LeanCTX Cloud sent an unexpected SSH user for '{name}'; {hint}"
+            "The Cloud sent an unexpected SSH user for '{name}'; {hint}"
         ));
     }
     Ok(user.to_owned())

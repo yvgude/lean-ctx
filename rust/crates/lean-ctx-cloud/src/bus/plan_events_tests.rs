@@ -482,7 +482,7 @@ fn a_decision_change_asks_for_a_re_read() {
     assert!(
         issue
             .text
-            .starts_with("LeanCTX Cloud: team decision dec-0042 was superseded by dec-0051; work that relies on dec-0042 may no longer apply."),
+            .starts_with("Cloud: team decision dec-0042 was superseded by dec-0051; work that relies on dec-0042 may no longer apply."),
         "{}",
         issue.text
     );
@@ -500,7 +500,7 @@ fn an_active_decision_is_not_called_stale() {
     let issue = decision_directive(&changed, "vlt_1", &[]);
     assert!(
         issue.text.starts_with(
-            "LeanCTX Cloud: team decision dec-0042 is now active; follow dec-0042 from here on."
+            "Cloud: team decision dec-0042 is now active; follow dec-0042 from here on."
         ),
         "{}",
         issue.text

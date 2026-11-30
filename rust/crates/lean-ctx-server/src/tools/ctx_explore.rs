@@ -29,10 +29,10 @@ use std::path::Path;
 
 use crate::tools::CrpMode;
 use lean_ctx::core::bm25_index::{BM25Index, ChunkKind, SearchResult};
-use lean_ctx::core::context_packing::{CoverageItem, greedy_max_coverage};
 use lean_ctx::core::graph_provider;
 use lean_ctx::core::task_relevance::parse_task_hints;
 use lean_ctx::core::tokens::count_tokens;
+use lean_ctx_ext::core::context_packing::{CoverageItem, greedy_max_coverage};
 
 const DEFAULT_MAX_TURNS: usize = 3;
 const DEFAULT_PER_TURN_K: usize = 8;

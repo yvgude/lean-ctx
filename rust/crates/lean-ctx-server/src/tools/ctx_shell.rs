@@ -233,7 +233,7 @@ fn segments_in_cwd(command: &str, cwd: Option<&str>) -> Vec<(String, Option<Stri
     let base = cwd
         .filter(|c| !c.trim().is_empty())
         .map(std::path::Path::new);
-    lean_ctx::core::command_cwd::segments_with_cwd(command, base)
+    lean_ctx_ext::core::command_cwd::segments_with_cwd(command, base)
         .into_iter()
         .map(|s| {
             let here = s.cwd.map(|p| p.to_string_lossy().into_owned());
@@ -306,8 +306,8 @@ fn disallowed_download(
     let base = cwd
         .filter(|c| !c.trim().is_empty())
         .map(std::path::Path::new);
-    let segments = lean_ctx::core::command_cwd::segments_with_cwd(command, base);
-    let known_vars = lean_ctx::core::command_vars::literal_assignments_before_each_segment(
+    let segments = lean_ctx_ext::core::command_cwd::segments_with_cwd(command, base);
+    let known_vars = lean_ctx_ext::core::command_vars::literal_assignments_before_each_segment(
         command,
         segments.len(),
     );
@@ -316,7 +316,7 @@ fn disallowed_download(
         let here = seg_cwd.cwd;
         let vars = &known_vars[index];
         let resolve = |path: &str| -> String {
-            let expanded = lean_ctx::core::command_vars::expand_leading_variable(path, vars);
+            let expanded = lean_ctx_ext::core::command_vars::expand_leading_variable(path, vars);
             let path = expanded.as_deref().unwrap_or(path);
             let p = std::path::Path::new(path);
             // `starts_with('/')`: shell text, so a Unix-absolute target is
@@ -327,7 +327,7 @@ fn disallowed_download(
             // Without a known directory the target stays unresolved, which the
             // scratch check then rejects — the guard errs closed.
             match here.as_deref() {
-                Some(dir) => lean_ctx::core::command_cwd::join_in(dir, path)
+                Some(dir) => lean_ctx_ext::core::command_cwd::join_in(dir, path)
                     .to_string_lossy()
                     .into_owned(),
                 None => path.to_string(),

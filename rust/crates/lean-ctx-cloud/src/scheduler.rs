@@ -113,7 +113,7 @@ fn tick_once(store: &CloudStore, config: &CloudConfig) -> TickOutcome {
     // A vault a checkout left (pulled link file, identity change) leaves
     // projects.json first, whatever pauses below: metrics and receipts
     // read the map too and are never filed under it.
-    if let Err(error) = crate::resolution::load_current(store.data_dir()) {
+    if let Err(error) = crate::resolution::load_current(store.data_dir(), None) {
         store.record_error(&format!("vault map: {error}"));
     }
     // A local screening rule that does not compile pauses every content
@@ -314,39 +314,127 @@ fn policy_now(store: &CloudStore, config: &CloudConfig, requested: Option<u64>) 
     }
 }
 
-/// Start the scheduler thread when this machine is connected and Cloud is
-/// not disabled. Returns `None` when there is nothing to schedule.
-pub fn spawn(config: CloudConfig) -> Option<std::thread::JoinHandle<()>> {
+/// How often a daemon that started before `cloud connect` looks for the
+/// connection (#1314): one file read.
+pub(crate) const CONNECT_POLL: Duration = Duration::from_secs(15);
+
+/// The longest wait after a connection whose first pass stopped at once.
+const STOPPED_BACKOFF_MAX: Duration = Duration::from_secs(3600);
+
+/// Whether this machine is enrolled with a Cloud (an instance record).
+pub(crate) fn is_connected(store: &CloudStore) -> bool {
+    matches!(store.instance(), Ok(Some(_)))
+}
+
+/// Block until this machine is enrolled, looking every `poll` (#1314).
+pub(crate) fn wait_until_connected(store: &CloudStore, poll: Duration) {
+    wait_until(poll, || is_connected(store).then_some(()));
+}
+
+/// Block until `ready` gives a value, asking every `poll`.
+fn wait_until<T>(poll: Duration, mut ready: impl FnMut() -> Option<T>) -> T {
+    loop {
+        if let Some(value) = ready() {
+            return value;
+        }
+        std::thread::sleep(poll);
+    }
+}
+
+/// Start the scheduler thread unless Cloud is disabled. The thread runs the
+/// passes while this machine has a usable session and waits for one (a
+/// `cloud connect`) before and after (#1314). Returns `None` when Cloud is
+/// disabled at start.
+pub fn spawn(config: &CloudConfig) -> Option<std::thread::JoinHandle<()>> {
     let store = CloudStore::open().ok()?;
-    if config.enabled == Some(false) || !matches!(store.instance(), Ok(Some(_))) {
-        // Disabled or not connected: nothing records for Cloud (N1).
+    if config.enabled == Some(false) {
+        // Disabled: nothing records for Cloud (N1).
         super::receipts::stop_local_recording(store.data_dir());
         return None;
     }
-    // Vault sync in the background, beside the scheduler (gap 2 A).
-    super::sync::auto::spawn(store.clone(), config.clone());
+    if connected_session(&store, config).is_err() {
+        // Not connected (or not usable) yet: nothing records for Cloud (N1)
+        // until the first pass after `cloud connect` turns it on again.
+        super::receipts::stop_local_recording(store.data_dir());
+    }
     std::thread::Builder::new()
         .name("cloud-scheduler".into())
         .spawn(move || {
-            let mut config = config;
-            loop {
-                if let TickOutcome::Stop(_) = tick(&store, &config) {
-                    super::sync::auto::stop();
-                    return;
-                }
-                // Sleep until the next tick; a policy nudge (bus frame
-                // `policy.advanced`, a reconnect) pulls the policy at once.
-                let next = Instant::now() + tick_every(&config);
-                while let Some(nudge) = wait_nudge(next) {
-                    policy_now(&store, &config, nudge.version);
-                }
-                // K2 review 3 (NEW-2): `config set cloud.metrics_upload false`
-                // or `cloud.enabled false` applies on the next tick, not only
-                // after a restart of this long-lived process.
-                config = lean_ctx::core::config::Config::load().cloud.clone();
-            }
+            // #1314: a daemon running before `cloud connect` is not always
+            // restarted by it (the app supervises its own daemon), and a
+            // pass that stopped (a disconnect, a lapsed lease) may see a new
+            // connection later: wait for a session that loads, so a connect
+            // half written (instance before lease) is not a final Stop.
+            serve(
+                CONNECT_POLL,
+                STOPPED_BACKOFF_MAX,
+                || {
+                    let config = lean_ctx::core::config::Config::load().cloud.clone();
+                    connected_session(&store, &config).is_ok().then_some(config)
+                },
+                |config| run_passes(&store, config),
+                std::thread::sleep,
+                usize::MAX,
+            );
         })
         .ok()
+}
+
+/// The scheduler's life over connections: wait (every `poll`) until `ready`
+/// gives a config, `run` the passes until a Stop, and again, `rounds`
+/// times. A connection whose first pass stops at once (a pending
+/// disconnect the Cloud refuses, a state the session check does not see)
+/// waits longer each time, doubling from `poll` to `max`, so it never
+/// spins or floods the Cloud; one that ran waits `poll` again.
+fn serve<C>(
+    poll: Duration,
+    max: Duration,
+    mut ready: impl FnMut() -> Option<C>,
+    mut run: impl FnMut(C) -> bool,
+    mut sleep: impl FnMut(Duration),
+    rounds: usize,
+) {
+    let mut backoff = poll;
+    for _ in 0..rounds {
+        let config = loop {
+            if let Some(config) = ready() {
+                break config;
+            }
+            sleep(poll);
+        };
+        if run(config) {
+            backoff = poll;
+            sleep(poll);
+        } else {
+            sleep(backoff);
+            backoff = backoff.saturating_mul(2).min(max);
+        }
+    }
+}
+
+/// The passes of one connection, until a pass stops (disconnected,
+/// disabled, revoked, lapsed). Vault sync runs beside them (gap 2 A).
+/// Whether a pass ran before the Stop.
+fn run_passes(store: &CloudStore, mut config: CloudConfig) -> bool {
+    super::sync::auto::spawn(store.clone(), config.clone());
+    let mut ran = false;
+    loop {
+        if let TickOutcome::Stop(_) = tick(store, &config) {
+            super::sync::auto::stop();
+            return ran;
+        }
+        ran = true;
+        // Sleep until the next tick; a policy nudge (bus frame
+        // `policy.advanced`, a reconnect) pulls the policy at once.
+        let next = Instant::now() + tick_every(&config);
+        while let Some(nudge) = wait_nudge(next) {
+            policy_now(store, &config, nudge.version);
+        }
+        // K2 review 3 (NEW-2): `config set cloud.metrics_upload false`
+        // or `cloud.enabled false` applies on the next tick, not only
+        // after a restart of this long-lived process.
+        config = lean_ctx::core::config::Config::load().cloud.clone();
+    }
 }
 
 #[cfg(test)]
@@ -360,6 +448,69 @@ mod tests {
         assert!(nudge_needed(Some(4), Some(3)));
         assert!(!nudge_needed(Some(3), Some(3)));
         assert!(!nudge_needed(Some(2), Some(3)));
+    }
+
+    /// #1314 (bd 41427): a connection whose pass stops at once (revoked,
+    /// a refused pending disconnect) is asked again only after a wait that
+    /// doubles up to the maximum, never in a hot loop; one that ran waits
+    /// the poll again; an unready one is asked every poll.
+    #[test]
+    fn a_pass_that_stops_at_once_backs_off() {
+        let poll = Duration::from_secs(15);
+        let max = Duration::from_secs(60);
+        let mut asked = 0;
+        let mut runs = 0;
+        let mut slept = Vec::new();
+        serve(
+            poll,
+            max,
+            || {
+                asked += 1;
+                (asked != 2).then_some(())
+            },
+            |()| {
+                runs += 1;
+                runs == 4
+            },
+            |d| slept.push(d.as_secs()),
+            6,
+        );
+        assert_eq!(runs, 6);
+        // Stopped at once: 15; not ready: 15; stopped: 30, 60 (the
+        // maximum); ran: 15 (reset); stopped: 15, 30.
+        assert_eq!(slept, [15, 15, 30, 60, 15, 15, 30]);
+    }
+
+    /// #1314: the wait for `cloud connect` ends as soon as the instance
+    /// record is there.
+    #[test]
+    fn the_wait_ends_once_the_machine_is_connected() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = CloudStore::at(tmp.path().join("config"), tmp.path().join("data"));
+        assert!(!is_connected(&store));
+        let waiting = {
+            let store = store.clone();
+            std::thread::spawn(move || wait_until_connected(&store, Duration::from_millis(5)))
+        };
+        std::thread::sleep(Duration::from_millis(30));
+        assert!(!waiting.is_finished(), "no instance record: still waiting");
+        let record = crate::state::InstanceRecord {
+            instance_id: "inst_8e3c0d5f2b4e4f609b8c1d2e3f4a5b6c".into(),
+            org_id: "org_ada".into(),
+            org_name: "ada".into(),
+            label: "laptop".into(),
+            url: "https://cloud.example".into(),
+            org_salt_id: "s".into(),
+            enrolled_at: "2026-11-26T10:00:00Z".into(),
+            web_url: None,
+            org_kind: None,
+            company_name: None,
+        };
+        store
+            .write_config(crate::state::INSTANCE_FILE, &record)
+            .unwrap();
+        waiting.join().unwrap();
+        assert!(is_connected(&store));
     }
 
     /// One test owns the process-wide nudge state (nextest runs each test

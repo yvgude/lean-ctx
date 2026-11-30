@@ -544,7 +544,7 @@ pub fn normalize_tool_path(path: &str) -> String {
 }
 
 pub fn generate_rewrite_script(binary: &str) -> String {
-    let case_pattern = lean_ctx::rewrite_registry::bash_case_pattern();
+    let case_pattern = lean_ctx_ext::rewrite_registry::bash_case_pattern();
     // #719: assignment + rewritten command carry the binary quoted, so
     // portable `$HOME/…` overrides expand at exec time and paths with spaces
     // survive word splitting.
@@ -590,7 +590,7 @@ esac
 }
 
 pub fn generate_compact_rewrite_script(binary: &str) -> String {
-    let case_pattern = lean_ctx::rewrite_registry::bash_case_pattern();
+    let case_pattern = lean_ctx_ext::rewrite_registry::bash_case_pattern();
     let quoted_binary = shell_quoted_binary(binary);
     format!(
         r#"#!/usr/bin/env bash

@@ -1248,9 +1248,8 @@ pub(super) fn build(sections: &mut BTreeMap<String, SectionSchema>) {
     sections.insert(
         "cross_agent".into(),
         SectionSchema {
-            description:
-                "Cross-agent memory sharing and semantic retrieval (LeanCTX Cloud adaptation)"
-                    .into(),
+            description: "Cross-agent memory sharing and semantic retrieval (LeanCTX adaptation)"
+                .into(),
             keys: cross_agent,
         },
     );

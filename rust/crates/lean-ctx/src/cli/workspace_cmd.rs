@@ -10,8 +10,8 @@
 
 use std::path::PathBuf;
 
-use lean_ctx::core::workspace_args::{Parsed, parse};
 use lean_ctx::core::workspace_authority::{self as authority, Access};
+use lean_ctx_ext::core::workspace_args::{Parsed, parse};
 
 const USAGE: &str = "\
 Usage: lean-ctx workspace <command>

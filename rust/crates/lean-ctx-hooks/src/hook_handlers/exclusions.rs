@@ -5,8 +5,8 @@
 
 use super::file_rewrite::{is_powershell_file_read, is_sed_or_awk_line_read};
 use super::shell_tokenize;
-use lean_ctx::compound_lexer;
-use lean_ctx::rewrite_registry;
+use lean_ctx_ext::compound_lexer;
+use lean_ctx_ext::rewrite_registry;
 
 /// Why the user's config keeps `cmd` away from every rewrite, or `None`
 /// (#2194). Reads the same merged config the shell path reads

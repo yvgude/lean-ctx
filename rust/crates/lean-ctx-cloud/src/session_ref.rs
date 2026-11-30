@@ -55,7 +55,7 @@ struct Capabilities {
 /// The features of a `GET /v1/capabilities` answer, bounded; an answer of
 /// another shape announces nothing.
 fn features_of(answer: &serde_json::Value) -> Vec<String> {
-    if answer["schema"] != "leanctx.cloud.capabilities/v1" {
+    if answer["schema"] != lean_ctx_protocol::cloud::CAPABILITIES_SCHEMA {
         return Vec::new();
     }
     answer["features"]

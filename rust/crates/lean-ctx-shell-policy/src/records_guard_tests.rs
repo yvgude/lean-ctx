@@ -610,3 +610,41 @@ fn shell_policy_finds_state_records_in_every_state_directory() {
         }
     }
 }
+
+/// gh-2272: `time -p` read `-p` as the program, assignments after a reserved
+/// word (`do n=$(ls $d)`) were judged as programs, and metadata listers and
+/// option-only filters on a pipe counted as readers of the names they got.
+#[test]
+fn gh2272_time_reserved_assignments_and_metadata_are_not_readers() {
+    assert_allowed(&[
+        "time -p ls ~ > /tmp/out.txt",
+        "time ls ~",
+        "time -- ls ~",
+        "if true; then time -p ls ~; fi",
+        "for d in ~; do n=$(ls $d); done",
+        "for d in ~; do n=$(ls $d); echo $n; done",
+        "if true; then x=$(ls ~); else y=$(ls ~); fi",
+        "while false; do n=$(ls ~); done",
+        "stat ~/.local/share/lean-ctx",
+        "stat ~",
+        "lsof +D ~",
+        "ls ~ | wc -l",
+        "ls -la ~ | head -n 5",
+        "ls ~ | sort | uniq -c",
+        "find ~ -maxdepth 1 | wc -l",
+    ]);
+    assert_refused(&[
+        "time -p cat ~/.local/share/lean-ctx/agents/registry.json",
+        "time cat ~/.local/share/lean-ctx/agents/registry.json",
+        "if true; then time -p cat ~/.local/share/lean-ctx/agents/x; fi",
+        "for d in ~/.local/share/lean-ctx/agents; do n=$(cat $d/x); done",
+        "if true; then x=$(cat ~/.local/share/lean-ctx/agents/x); fi",
+        "find ~ -name directives.json | xargs cat",
+        "find ~ -name directives.json | wc --files0-from=-",
+        "find ~ -name directives.json | wc --files0=-",
+        "find ~ -name directives.json | sort --random-source=/tmp/x",
+        "find ~ -name directives.json | head $(cat /tmp/x)",
+        "wc -l ~/.local/share/lean-ctx/agents/registry.json",
+        "head ~/.local/share/lean-ctx/agents/registry.json",
+    ]);
+}

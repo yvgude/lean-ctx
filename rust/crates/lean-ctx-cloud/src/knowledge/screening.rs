@@ -34,7 +34,7 @@ impl std::fmt::Display for Blocked {
             Self::LocalPath => f.write_str("contains a local home path"),
             Self::BrokenRules(n) => write!(
                 f,
-                "cannot be screened: {n} egress forbidden pattern(s) of this machine do not compile, so nothing goes to LeanCTX Cloud until they are fixed (`lean-ctx policy` / `[egress] forbidden_patterns`)"
+                "cannot be screened: {n} egress forbidden pattern(s) of this machine do not compile, so nothing goes to the Cloud until they are fixed (`lean-ctx policy` / `[egress] forbidden_patterns`)"
             ),
         }
     }
@@ -99,7 +99,7 @@ impl Screen {
     pub fn problem(&self) -> Option<String> {
         (self.broken > 0).then(|| {
             format!(
-                "LeanCTX Cloud content traffic is paused: {}",
+                "Cloud content traffic is paused: {}",
                 Blocked::BrokenRules(self.broken)
             )
         })

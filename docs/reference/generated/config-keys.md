@@ -159,21 +159,21 @@ Cross-project boundary and access control policies
 
 ## `[cloud]`
 
-LeanCTX Cloud: workspace knowledge, policies and the shared agent bus.
+LeanCTX: workspace knowledge, policies and the shared agent bus.
 
 - `auto_capture` (bool, default `true`) — Run the capture gate on session learnings and share what passes (renamed from auto_draft).
-- `bus` (string: auto | off, default `auto`) — Relay the agent bus through LeanCTX Cloud (auto) or keep it local (off).
-- `enabled` (bool, default `null`) — Pause all LeanCTX Cloud traffic with false; unset means on while this machine is connected.
-- `metrics_upload` (bool, default `true`) — Send hourly instance metrics to LeanCTX Cloud (counts only, including full re-fetches and unregulated program names; never content).
+- `bus` (string: auto | off, default `auto`) — Relay the agent bus through LeanCTX (auto) or keep it local (off).
+- `enabled` (bool, default `null`) — Pause all LeanCTX traffic with false; unset means on while this computer is connected.
+- `metrics_upload` (bool, default `true`) — Send hourly instance metrics to LeanCTX (counts only, including full re-fetches and unregulated program names; never content).
 - `models_anthropic_agents` (bool, default `false`) — Let Anthropic-shaped agents reach the subscription models through shape-xlat routing aliases; false means OpenAI-shaped agents only. Owner question Q3 is open: true takes effect only once it is decided.
-- `models_url` (string, default `null`) — Origin of the LeanCTX Cloud models gateway for the leanctx provider; unset means https://models.<cloud host>. Only the LeanCTX Cloud host or a direct subdomain of it is honoured.
+- `models_url` (string, default `null`) — Origin of the LeanCTX models gateway for the leanctx provider; unset means https://models.<cloud host>. Only the LeanCTX host or a direct subdomain of it is honoured.
 - `presence_names` (bool, default `true`) — Show your team what your agents are working on: the status line each agent sets itself, with paths and secrets removed (only through a server that shows it to your team alone); false keeps presence to role, state and this machine's short name.
-- `pull_interval_minutes` (integer, default `5`) — Minutes between LeanCTX Cloud sync passes (1-60; values outside are clamped).
+- `pull_interval_minutes` (integer, default `5`) — Minutes between LeanCTX sync passes (1-60; values outside are clamped).
 - `queen_identity` (string: warn | enforce, default `warn` — env `LEAN_CTX_CLOUD_QUEEN_IDENTITY`) — A bus sender presenting as the app's coordinator session that is no registered coordinator session: warn (pass, log in bus/queen-warnings.json, mark for the receiver) or enforce (refuse); any other value counts as enforce. Enforce only once queen-sessions.json lists every coordinator session.
-- `receipts_upload` (bool, default `true`) — Upload context receipts to LeanCTX Cloud.
-- `root_key` (string, default `null`) — Root public key (base64 Ed25519) of a self-hosted LeanCTX Cloud server.
+- `receipts_upload` (bool, default `true`) — Upload context receipts to LeanCTX.
+- `root_key` (string, default `null`) — Root public key (base64 Ed25519) of a self-hosted LeanCTX server.
 - `runtime_consent` (bool, default `false`) — You agreed to install the proprietary Intelligence runtime your plan licenses (set by `cloud connect` or `cloud runtime install`).
-- `url` (string, default `https://cloud.leanctx.com`) — LeanCTX Cloud origin (https; a self-hosted LeanCTX Cloud server may use any https URL).
+- `url` (string, default `https://cloud.leanctx.com`) — LeanCTX origin (https; a self-hosted LeanCTX server may use any https URL).
 - `vault_labels` (bool, default `true`) — Send checkout folder names as vault labels.
 - `worker.max_tasks_per_day` (integer, default `null`) — Worker mode: at most this many claimed tasks per day on this machine; only tightens the opt-in budget set on the web.
 - `worker.max_tokens_per_day` (integer, default `null`) — Worker mode: stop claiming once the day's results reported this many tokens; only tightens the opt-in budget.
@@ -214,7 +214,7 @@ Model declaration for measured-vs-estimated cost reporting
 
 ## `[cross_agent]`
 
-Cross-agent memory sharing and semantic retrieval (LeanCTX Cloud adaptation)
+Cross-agent memory sharing and semantic retrieval (LeanCTX adaptation)
 
 - `auto_extract` (bool, default `true`) — Auto-extract decisions from completed sessions
 - `cross_agent_sync` (bool, default `true`) — Share knowledge facts across agent sessions

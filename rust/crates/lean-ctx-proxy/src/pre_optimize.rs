@@ -24,7 +24,7 @@ pub fn pre_optimize(body: &mut Value) -> Option<PreOptimizeResult> {
     let (task_class, complexity) =
         classify_and_complexity_with_triage(message_text(&messages[last_user]), &triage);
     #[cfg(feature = "enterprise")]
-    lean_ctx::core::context_prefetch::plan_after_triage(&task_class);
+    lean_ctx_ext::core::context_prefetch::plan_after_triage(&task_class);
     let original_token_estimate = estimate_tokens(messages.iter().map(message_char_count).sum());
 
     let cached_prefix = super::history_prune::cached_prefix_len(messages);
@@ -313,7 +313,7 @@ mod tests {
         let first = "src/r4_prefetch_trajectory_first.rs";
         let predicted = "src/r4_prefetch_trajectory_predicted.rs";
         for path in [first, predicted, first] {
-            lean_ctx::core::context_prefetch::record_file_read(path);
+            lean_ctx_ext::core::context_prefetch::record_file_read(path);
         }
 
         let mut body = json!({
@@ -321,9 +321,7 @@ mod tests {
         });
 
         assert!(pre_optimize(&mut body).is_some());
-        assert!(lean_ctx::core::context_prefetch::is_prefetch_prediction(
-            predicted
-        ));
+        assert!(lean_ctx_ext::core::context_prefetch::is_prefetch_prediction(predicted));
     }
 
     #[test]

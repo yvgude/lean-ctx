@@ -98,16 +98,15 @@ fn connected_with(
 ) -> Result<Connected, CloudError> {
     if config.enabled == Some(false) {
         return Err(CloudError::Config(
-            "LeanCTX Cloud is off ([cloud] enabled = false)".into(),
+            "The Cloud is off ([cloud] enabled = false)".into(),
         ));
     }
     let instance = store.instance()?.ok_or(CloudError::NotConnected)?;
-    let project =
-        crate::resolution::vault_for_root(store.data_dir(), project_root)?.ok_or_else(|| {
-            CloudError::Config(
-                "this repository is not linked to a vault (run `lean-ctx cloud sync` in it)".into(),
-            )
-        })?;
+    let project = crate::resolution::vault_for_root(&store, project_root)?.ok_or_else(|| {
+        CloudError::Config(
+            "this repository is not linked to a vault (run `lean-ctx cloud sync` in it)".into(),
+        )
+    })?;
     let session = Session::load(store.clone(), config.root_key(&instance.url)?)?;
     if !matches!(
         session.lease.state_at(UtcDateTime::now()),
@@ -760,12 +759,12 @@ fn looked_up(link: &Link<'_>, agent: &str, error: CloudError, announced: bool) -
     let mut line = detail.unwrap_or_else(|| refusal.to_string());
     line.push_str(&match role {
         Some(role) => {
-            format!(" LeanCTX Cloud looked up {sent} (the worker of bus agent {agent}, role {role}).")
+            format!(" The Cloud looked up {sent} (the worker of bus agent {agent}, role {role}).")
         }
         None if sent == agent && !crate::bus::address::is_worker_id(agent) => format!(
-            " LeanCTX Cloud looked up {sent} as given: this machine's worker book has no worker for it."
+            " The Cloud looked up {sent} as given: this machine's worker book has no worker for it."
         ),
-        None => format!(" LeanCTX Cloud looked up {sent}."),
+        None => format!(" The Cloud looked up {sent}."),
     });
     if link.announce.is_some() {
         line.push_str(if announced {
@@ -928,7 +927,15 @@ pub fn verify(
     reason: Option<&str>,
 ) -> Result<TaskAckV1, CloudError> {
     let c = connected(project_root, CloudRight::TasksWork)?;
-    verify_via(&c.link(), number, agent, verdict, reason)
+    let ack = verify_via(&c.link(), number, agent, verdict, reason)?;
+    // Trace per change (§36): pin what this engine saw, when receipts flow.
+    crate::task_evidence::note_task_closed(
+        &c.store,
+        &c.project.vault_id,
+        number,
+        lean_ctx_time::UtcDateTime::now(),
+    );
+    Ok(ack)
 }
 
 fn verify_via(
@@ -1087,7 +1094,7 @@ fn amend_via(
         ))
     })?;
     Err(CloudError::Refused(format!(
-        "not supported by LeanCTX Cloud yet: this LeanCTX Cloud server has no route to amend a result ({AMEND_ROUTE}); task #{number} is unchanged"
+        "not supported by the Cloud yet: this Cloud server has no route to amend a result ({AMEND_ROUTE}); task #{number} is unchanged"
     )))
 }
 
@@ -1172,7 +1179,7 @@ fn update_or_reclaim_via(
 /// where this machine recorded nothing does the report stand alone.
 fn engine_usage(c: &Connected, number: u64, reported: Option<UsageV1>) -> Option<UsageV1> {
     let measured = dirs::home_dir().and_then(|home| {
-        let others: Vec<String> = VaultMap::load(c.store.data_dir())
+        let others: Vec<String> = crate::vault::connected_map(&c.store)
             .vaults
             .into_values()
             .filter(|p| p.vault_id != c.project.vault_id)
@@ -1257,6 +1264,12 @@ pub fn submit(
     if let Some(evidence) = decided.take() {
         let _ = worker::admit_submit(&c.store, &evidence);
     }
+    crate::task_evidence::note_task_closed(
+        &c.store,
+        &c.project.vault_id,
+        number,
+        lean_ctx_time::UtcDateTime::now(),
+    );
     Ok(ack)
 }
 
@@ -1287,7 +1300,7 @@ fn negotiated_outcome(
     }
     if task.lifecycle.is_none() {
         return Err(CloudError::Refused(format!(
-            "this LeanCTX Cloud server does not take failed results yet; release task #{number} with a reason instead"
+            "this Cloud server does not take failed results yet; release task #{number} with a reason instead"
         )));
     }
     Ok(Some(outcome))
@@ -1575,7 +1588,7 @@ fn give_back_abandoned(
             }
             Err(error) if held.until().is_none_or(|until| until <= now) => {
                 tracing::info!(
-                    "cloud: expired claim of task #{} dropped (LeanCTX Cloud: {error})",
+                    "cloud: expired claim of task #{} dropped ({error})",
                     held.number
                 );
                 let _ = claims::remove(data_dir, &held.vault_id, held.number);
@@ -1643,7 +1656,7 @@ pub fn briefing(project_root: &Path) -> Option<String> {
             })
             .map(|held| {
                 format!(
-                    "LeanCTX Cloud task #{} is claimed on this machine for agent {} until {}.",
+                    "Cloud task #{} is claimed on this machine for agent {} until {}.",
                     held.number, held.agent, held.until
                 )
             })

@@ -23,7 +23,7 @@ stays the fallback and prints the same bytes.
 - **Start on demand:** when `listening` is `false`, run `lean-ctx serve --daemon`
   (exit 0 = started; exit 1 with "Daemon already running" = another reader was
   faster) and connect once the socket answers.
-- **Idle:** the daemon is the per-user singleton (scheduler, LeanCTX Cloud bus relay)
+- **Idle:** the daemon is the per-user singleton (scheduler, Cloud bus relay)
   and does not exit when idle.
 - **Stop and control are scoped to the data dir:** `lean-ctx serve --stop`,
   `daemon stop|restart|status` and `serve --status` resolve the daemon only
@@ -74,6 +74,7 @@ same arguments (the document and a final `\n`), `Content-Type: application/json`
 | POST | `/v1/local/cloud/pickup/set` | `cloud.pickup.set` | (none: app-only, `x-leanctx-app-key`) |
 | POST | `/v1/local/cloud/pickup/key` | `cloud.pickup.key` | (none: app-only, `x-leanctx-app-key`) |
 | GET | `/v1/local/cloud/members` | `cloud.members.list` | `cloud members list --json` |
+| GET | `/v1/local/hotspots` | `hotspots.report` | `hotspots --json` |
 | POST | `/v1/local/cloud/billing/checkout` | `cloud.billing.checkout` | `cloud billing checkout --json` |
 | POST | `/v1/local/cloud/billing/portal` | `cloud.billing.portal` | `cloud billing portal --json` |
 | GET | `/v1/local/cloud/billing/credit` | `cloud.billing.credit` | `cloud billing credit --json` |
@@ -181,14 +182,14 @@ and `/v1/local/tasks` are kept for the project's local docs and tasks.
   → 503; `not_offered` → 501; `internal` → 500; `balance_empty` → 402;
   `no_computer` → 404; `computer_exists`, `computer_busy` → 409;
   `computer_provider_unavailable` → 503; `computer_not_available` → 503;
-  `confirmation_required` → 428; `app_only` → 403;
+  `confirmation_required` → 428; `app_only` → 403; `step_up_required` → 403;
   `chat_key_missing`, `signature_invalid`, `signature_required` → 403;
   `frame_expired`, `frame_unknown` → 409.
   `plan_required`, `invalid_state` and `invalid_field` (3.12.3) are LeanCTX
   Cloud's own refusals, kept for the reader (team chat, local-read-v1 §28);
   so is `sso_required` (3.12.3, team billing, local-read-v1 §27),
   `email_unverified` (top-up, local-read-v1 §33), and `policy_denied`
-  (next release, LeanCTX Cloud's policy refuses it, local-read-v1 §26.2), and so are
+  (next release, the Cloud's policy refuses it, local-read-v1 §26.2), and so are
   the LeanCTX computer codes (local-read-v1 §44; `confirmation_required`: a
   write that can cost money was asked without `--yes`, so nothing was sent).
   `not_offered` (team stop, local-read-v1 §34): the Cloud does not offer
@@ -280,7 +281,7 @@ data: {"contract":"local-read/1","kind":"event.tool_call","at":"…","event_id":
 | `snapshot` | only with a view: `view`, `mode`, `rows`, `cursor`, `truncated` (§3a) | local agent bus, released |
 | `release_notice` | `event` (the type of the event just before it), `notice` (content-free) | the release point |
 | `agents_changed` | `active` (live local agents of the project) | local agent registry |
-| `presence_changed` | `route` (`/v1/local/presence`) | LeanCTX Cloud bus relay presence |
+| `presence_changed` | `route` (`/v1/local/presence`) | Cloud bus relay presence |
 
 Bounded: each stream looks at its sources once per second (the newest 32
 journal events; the registry and the presence map only when their file

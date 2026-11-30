@@ -551,3 +551,59 @@ fn recording_needs_the_switches_and_a_live_lease() {
     };
     assert!(!store.recording_allowed(&off));
 }
+
+/// rc3-81 bd 39791 M1: the receipts pass reads the map of its session's
+/// Cloud and account. A map stamped for another one (an enrollment
+/// elsewhere meanwhile) sends nothing and drops nothing from the queue.
+#[test]
+fn vault_origin_receipts_of_another_scope_are_neither_sent_nor_dropped() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("d");
+    let mut map = VaultMap {
+        origin: Some(crate::vault::vault_scope("https://cloud.example", "org_b")),
+        ..Default::default()
+    };
+    map.vaults.insert(
+        "stable".into(),
+        VaultRecord {
+            vault_id: "0123456789abcdef0123456789abcdef".into(),
+            ns: "acme".into(),
+            name: "payments".into(),
+            sealed: false,
+            roots: vec!["/work/payments".into()],
+        },
+    );
+    map.save(&data).unwrap();
+    let (invocation, observation) = local_receipt(false);
+    let (rcpt, document) = to_v2(&key(), "r", &invocation, &observation, None).unwrap();
+    let outbox = Outbox::at(&data);
+    let now = lean_ctx_time::UtcDateTime::now();
+    outbox
+        .enqueue(
+            CHANNEL_RECEIPTS,
+            json!({
+                "receipt_id": rcpt.as_str(),
+                "root": "/work/payments",
+                "created_at": "2026-10-21T10:00:00Z",
+                "document": document,
+            }),
+            now,
+        )
+        .unwrap();
+
+    let here = crate::vault::vault_scope("https://cloud.example", "org_a");
+    let other = crate::vault::map_in(&data, &here);
+    assert!(
+        other.is_none(),
+        "another account's map is not this session's"
+    );
+    let (ready, dropped) = ready_items(&outbox, other.as_ref(), now, |_| true).unwrap();
+    assert!(ready.is_empty());
+    assert_eq!(dropped, 0);
+    assert_eq!(outbox.list(CHANNEL_RECEIPTS).len(), 1, "kept for its Cloud");
+
+    let there = crate::vault::vault_scope("https://cloud.example", "org_b");
+    let own = crate::vault::map_in(&data, &there);
+    let (ready, dropped) = ready_items(&outbox, own.as_ref(), now, |_| true).unwrap();
+    assert_eq!((ready.len(), dropped), (1, 0), "its own session sends it");
+}

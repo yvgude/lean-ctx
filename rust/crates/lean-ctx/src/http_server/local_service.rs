@@ -55,6 +55,7 @@ pub(crate) fn status_of(code: Option<Code>) -> StatusCode {
             | Code::EmailUnverified
             | Code::PolicyDenied
             | Code::AppOnly
+            | Code::StepUpRequired
             | Code::ChatKeyMissing
             | Code::SignatureInvalid
             | Code::SignatureRequired,
@@ -945,7 +946,7 @@ mod error_status_tests {
 
     /// Every error code; the match fails to compile when a code is added
     /// without being listed here.
-    const ALL: [Code; 32] = [
+    const ALL: [Code; 33] = [
         Code::InvalidArgument,
         Code::NoProject,
         Code::NotConnected,
@@ -973,6 +974,7 @@ mod error_status_tests {
         Code::ComputerNotAvailable,
         Code::ConfirmationRequired,
         Code::AppOnly,
+        Code::StepUpRequired,
         Code::ChatKeyMissing,
         Code::SignatureInvalid,
         Code::FrameExpired,
@@ -1009,6 +1011,7 @@ mod error_status_tests {
             | Code::ComputerNotAvailable
             | Code::ConfirmationRequired
             | Code::AppOnly
+            | Code::StepUpRequired
             | Code::ChatKeyMissing
             | Code::SignatureInvalid
             | Code::FrameExpired

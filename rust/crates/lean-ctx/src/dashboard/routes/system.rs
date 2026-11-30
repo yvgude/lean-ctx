@@ -101,8 +101,8 @@ pub(super) fn handle(
         // Whether LeanCTX Code manages this machine (app-presence v1), so the
         // Cockpit can show "Managed in LeanCTX Code" on the views it owns.
         "/api/app" => {
-            let presence = lean_ctx::core::app_presence::detect();
-            let json = lean_ctx::core::app_presence::status_json(presence.as_ref());
+            let presence = lean_ctx_ext::core::app_presence::detect();
+            let json = lean_ctx_ext::core::app_presence::status_json(presence.as_ref());
             Some(("200 OK", "application/json", json))
         }
         _ => None,
@@ -119,7 +119,7 @@ mod tests {
         let value: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(value["managed"], false);
 
-        let marker = lean_ctx::core::app_presence::marker_path_in(dir.path());
+        let marker = lean_ctx_ext::core::app_presence::marker_path_in(dir.path());
         std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
         std::fs::write(
             &marker,

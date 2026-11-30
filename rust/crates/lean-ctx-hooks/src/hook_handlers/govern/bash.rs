@@ -239,8 +239,8 @@ pub(super) fn r4_may_collapse(
         OutputPolicy::Passthrough => false,
         OutputPolicy::Verbatim => {
             let mut any_command = false;
-            for segment in lean_ctx::compound_lexer::split_compound(cmd) {
-                let lean_ctx::compound_lexer::Segment::Command(c) = segment else {
+            for segment in lean_ctx_ext::compound_lexer::split_compound(cmd) {
+                let lean_ctx_ext::compound_lexer::Segment::Command(c) = segment else {
                     continue;
                 };
                 any_command = true;
@@ -673,13 +673,13 @@ pub(super) fn is_viewer_command(cmd: &str) -> bool {
     if cleaned.contains(['>', '<', '`']) || cleaned.contains("$(") || cleaned.contains("<<") {
         return false;
     }
-    let segments = lean_ctx::compound_lexer::split_compound(&cleaned);
+    let segments = lean_ctx_ext::compound_lexer::split_compound(&cleaned);
     if segments.is_empty() {
         return false;
     }
     segments.iter().all(|s| match s {
-        lean_ctx::compound_lexer::Segment::Operator(op) => op == "|",
-        lean_ctx::compound_lexer::Segment::Command(c) => segment_is_viewer(c),
+        lean_ctx_ext::compound_lexer::Segment::Operator(op) => op == "|",
+        lean_ctx_ext::compound_lexer::Segment::Command(c) => segment_is_viewer(c),
     })
 }
 

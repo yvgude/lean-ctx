@@ -85,6 +85,12 @@ may_depend_on = ["lean-ctx-fs"]
 # tasks/local.rs (store directory, linked check, bus notices).
 facade = []
 
+# ---------------------------------------------------------------- above
+# Crates above the engine (they depend on it, so they are not `[[crate]]`
+# entries): lean-ctx-apps and lean-ctx-engine-ext (crate split cut 2: the
+# engine modules that nothing in the engine uses, lib `lean_ctx_ext`). The
+# engine never depends on them; CRATE_MAP.md lists them.
+
 # ---------------------------------------------------------------- scheduled
 # Order is the planned extraction order. L0 = leaf crates, L1 = foundation,
 # L2 = needs an inversion first (frozen so the knot does not grow).

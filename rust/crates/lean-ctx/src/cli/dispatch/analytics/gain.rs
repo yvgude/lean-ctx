@@ -2,7 +2,7 @@
 //! `lean-ctx gain` — local context-usage reports and Wrapped share cards,
 //! plus the `--opportunity` and `--raw` sub-views it absorbs.
 
-use lean_ctx::core;
+use lean_ctx_ext::core;
 use lean_ctx_server::tools;
 
 pub(in crate::cli::dispatch) fn cmd_gain(rest: &[String]) {

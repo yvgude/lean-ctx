@@ -343,43 +343,69 @@ impl KnowledgeAdmission {
         Ok(result)
     }
 
+    /// Every persisted string of `knowledge` passes this snapshot unchanged.
+    /// A refusal names the rejected part (never its content), so a failure in
+    /// a log or a CI run points at the record kind without disclosing it.
     pub(crate) fn require_safe(&self, knowledge: &ProjectKnowledge) -> Result<(), String> {
-        if !self.exact_text(&knowledge.project_root)
-            || !self.exact_text(&knowledge.project_hash)
-            || !knowledge
-                .facts
-                .iter()
-                .all(|item| self.exact_record(item, TypedSessionField::SourceSession))
-            || !knowledge
-                .patterns
-                .iter()
-                .all(|item| self.exact_record(item, TypedSessionField::SourceSession))
-            || !knowledge
-                .history
-                .iter()
-                .all(|item| self.exact_record(item, TypedSessionField::FromSessions))
-            || !knowledge
-                .judged_pairs
-                .iter()
-                .all(|item| self.exact_record(item, TypedSessionField::Generic))
-            || !knowledge.withheld.iter().all(|item| match item {
-                WithheldKnowledge::Fact(item) => {
-                    self.exact_record(item, TypedSessionField::SourceSession)
-                }
-                WithheldKnowledge::Pattern(item) => {
-                    self.exact_record(item, TypedSessionField::SourceSession)
-                }
-                WithheldKnowledge::History(item) => {
-                    self.exact_record(item, TypedSessionField::FromSessions)
-                }
-                WithheldKnowledge::JudgedPair(item) => {
-                    self.exact_record(item, TypedSessionField::Generic)
-                }
-            })
-        {
-            return Err("knowledge requires an explicit policy-safe migration".into());
+        match self.rejected_part(knowledge) {
+            None => Ok(()),
+            Some(part) => Err(format!(
+                "knowledge requires an explicit policy-safe migration ({part})"
+            )),
         }
-        Ok(())
+    }
+
+    /// The first part of `knowledge` this snapshot would not keep verbatim.
+    fn rejected_part(&self, knowledge: &ProjectKnowledge) -> Option<&'static str> {
+        if !self.exact_text(&knowledge.project_root) {
+            return Some("project_root");
+        }
+        if !self.exact_text(&knowledge.project_hash) {
+            return Some("project_hash");
+        }
+        if !knowledge
+            .facts
+            .iter()
+            .all(|item| self.exact_record(item, TypedSessionField::SourceSession))
+        {
+            return Some("facts");
+        }
+        if !knowledge
+            .patterns
+            .iter()
+            .all(|item| self.exact_record(item, TypedSessionField::SourceSession))
+        {
+            return Some("patterns");
+        }
+        if !knowledge
+            .history
+            .iter()
+            .all(|item| self.exact_record(item, TypedSessionField::FromSessions))
+        {
+            return Some("history");
+        }
+        if !knowledge
+            .judged_pairs
+            .iter()
+            .all(|item| self.exact_record(item, TypedSessionField::Generic))
+        {
+            return Some("judged_pairs");
+        }
+        let withheld_safe = knowledge.withheld.iter().all(|item| match item {
+            WithheldKnowledge::Fact(item) => {
+                self.exact_record(item, TypedSessionField::SourceSession)
+            }
+            WithheldKnowledge::Pattern(item) => {
+                self.exact_record(item, TypedSessionField::SourceSession)
+            }
+            WithheldKnowledge::History(item) => {
+                self.exact_record(item, TypedSessionField::FromSessions)
+            }
+            WithheldKnowledge::JudgedPair(item) => {
+                self.exact_record(item, TypedSessionField::Generic)
+            }
+        });
+        (!withheld_safe).then_some("withheld")
     }
 
     pub(crate) fn gateway_snapshot(&self) -> &StoreAdmission {

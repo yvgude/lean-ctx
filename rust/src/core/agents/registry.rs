@@ -251,6 +251,11 @@ impl AgentRegistry {
             ));
         }
         let now = UtcDateTime::now();
+        let parent_client = self
+            .agents
+            .iter()
+            .find(|a| a.agent_id == parent_id)
+            .and_then(|parent| parent.transport.clone().or(parent.parent_client.clone()));
         if let Some(child) = self.agents.iter_mut().find(|a| {
             a.parent.as_deref() == Some(parent_id)
                 && a.role.as_deref() == Some(role)
@@ -259,12 +264,16 @@ impl AgentRegistry {
             child.last_active = now;
             child.status = AgentStatus::Active;
             child.project_root = project_root.to_string();
+            if parent_client.is_some() {
+                child.parent_client = parent_client;
+            }
             return Ok(child.agent_id.clone());
         }
         let agent_id = format!("{}-{}-{}", agent_type, pid, generate_short_id());
+        let agent_type = self.child_agent_type(agent_type, parent_id);
         self.agents.push(AgentEntry {
             agent_id: agent_id.clone(),
-            agent_type: agent_type.to_string(),
+            agent_type,
             role: Some(role.to_string()),
             project_root: project_root.to_string(),
             started_at: now,
@@ -278,12 +287,43 @@ impl AgentRegistry {
             transport: None,
             role_source: Some(RoleSource::Declared),
             parent: Some(parent_id.to_string()),
+            parent_client,
             app_session_id: crate::core::activity::session_id_from_env(),
             display_name: crate::core::activity::session_name_from_env(),
         });
         self.updated_at = now;
         crate::core::events::emit_agent_action(&agent_id, "register", None);
         Ok(agent_id)
+    }
+
+    /// The agent type a subagent is recorded with: the one it named, or,
+    /// when it named none that says which app runs it (`subagent`,
+    /// `unknown`, `mcp`, empty), the app of the parent whose MCP connection
+    /// it shares, from the parent's handshake or the type the parent
+    /// declared (rc4-39: such a subagent was announced as `unknown`).
+    pub(crate) fn child_agent_type(&self, agent_type: &str, parent_id: &str) -> String {
+        let vague = |t: &str| {
+            let t = t.trim();
+            t.is_empty()
+                || ["subagent", "unknown", "mcp"]
+                    .iter()
+                    .any(|v| t.eq_ignore_ascii_case(v))
+        };
+        if !vague(agent_type) {
+            return agent_type.to_string();
+        }
+        self.agents
+            .iter()
+            .find(|a| a.agent_id == parent_id)
+            .and_then(|parent| {
+                parent
+                    .transport
+                    .as_ref()
+                    .map(|t| t.host.as_str())
+                    .filter(|host| !vague(host))
+                    .or_else(|| Some(parent.agent_type.as_str()).filter(|t| !vague(t)))
+            })
+            .map_or_else(|| agent_type.to_string(), str::to_string)
     }
 
     /// The oldest broadcast `agent_id` still receives: its registration less
@@ -469,6 +509,7 @@ impl AgentRegistry {
             transport: meta.transport,
             role_source: meta.role_source,
             parent: None,
+            parent_client: None,
             app_session_id: crate::core::activity::session_id_from_env(),
             display_name: crate::core::activity::session_name_from_env(),
         });
@@ -577,7 +618,19 @@ impl AgentRegistry {
             agent.transport = Some(transport.clone());
             updated += 1;
         }
-        if updated > 0 {
+        // Subagents share this process's connection: their copy of the
+        // client follows the handshake too (rc4-39 review).
+        let mut children = 0;
+        for agent in self.agents.iter_mut().filter(|agent| {
+            agent.parent.is_some()
+                && agent.transport.is_none()
+                && agent.status != AgentStatus::Finished
+                && owned_by_current_process(agent)
+        }) {
+            agent.parent_client = Some(transport.clone());
+            children += 1;
+        }
+        if updated + children > 0 {
             self.updated_at = UtcDateTime::now();
         }
         updated

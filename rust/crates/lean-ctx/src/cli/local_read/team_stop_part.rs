@@ -249,14 +249,14 @@ fn refusal(status: u16, body: &Value, act: Act) -> Failure {
         let message = if error["field"].as_str() == Some("confirm") {
             "--confirm does not name this team".to_owned()
         } else {
-            said().unwrap_or_else(|| "LeanCTX Cloud refused a field of the request".to_owned())
+            said().unwrap_or_else(|| "The Cloud refused a field of the request".to_owned())
         };
         (Code::InvalidArgument, message)
     } else if names("forbidden") || status == 403 {
         let fallback = match act {
             Act::Release => "only an admin of the team or its company releases a stop",
             Act::Stop => "only a contributor or above stops the team",
-            Act::Read => "LeanCTX Cloud does not show this team's stop to you",
+            Act::Read => "The Cloud does not show this team's stop to you",
         };
         (
             Code::Forbidden,

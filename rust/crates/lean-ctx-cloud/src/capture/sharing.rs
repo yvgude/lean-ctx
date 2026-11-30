@@ -12,7 +12,6 @@ use serde::Serialize;
 
 use super::{ReasonCode, rules};
 use crate::state::CloudStore;
-use crate::vault::VaultMap;
 
 /// Where a remembered fact goes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -81,7 +80,8 @@ pub fn decide(
     }
     // An unlinked folder is not shared, also not through its main
     // checkout's record (bd 40060).
-    let map = VaultMap::load(store.data_dir());
+    // The map as the connected Cloud and account see it (rc3-81).
+    let map = crate::vault::connected_map(store);
     Some(
         match crate::unlinked::shared_record(store.data_dir(), &map, project_root) {
             Some(vault) => Sharing::NextSync {
@@ -222,6 +222,7 @@ pub fn rejected_now(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::vault::VaultMap;
 
     #[test]
     fn rejections_are_kept_per_fact_and_only_the_fixable_ones() {

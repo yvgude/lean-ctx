@@ -472,7 +472,7 @@ fn a_presence_refusal_announces_retries_and_names_whom_cloud_looked_up() {
     );
     assert!(
         text.contains(&format!(
-            "LeanCTX Cloud looked up {worker} (the worker of bus agent {agent}, role developer)."
+            "The Cloud looked up {worker} (the worker of bus agent {agent}, role developer)."
         )),
         "{text}"
     );
@@ -1362,7 +1362,7 @@ fn listed_and_shown_tasks_reach_the_agent_fenced() {
 
     let view = show_cached(&link, 7).unwrap().value;
     let shown = render_task(&view);
-    assert!(shown.starts_with("LeanCTX Cloud task #7 — claimed (agent) role=backend"));
+    assert!(shown.starts_with("Cloud task #7 — claimed (agent) role=backend"));
     let fence = shown.find("<<foreign-data kind=task_body").unwrap();
     assert!(shown.find(title).unwrap() > fence);
     assert!(shown.find("Done when: A fact anchored").unwrap() > fence);
@@ -1861,7 +1861,7 @@ fn view_of(task: Value) -> TaskView {
 fn task_views_of_1x_and_v5_render_their_result() {
     let old = render_task(&view_of(fixture("task.done.response.json")));
     assert!(
-        old.starts_with("LeanCTX Cloud task #7 — done (agent) role=backend"),
+        old.starts_with("Cloud task #7 — done (agent) role=backend"),
         "{old}"
     );
     assert!(
@@ -1876,7 +1876,7 @@ fn task_views_of_1x_and_v5_render_their_result() {
     failed["result"]["seq"] = 42.into();
     let shown = render_task(&view_of(failed.clone()));
     assert!(
-        shown.starts_with("LeanCTX Cloud task #7 — failed (agent)"),
+        shown.starts_with("Cloud task #7 — failed (agent)"),
         "{shown}"
     );
     assert!(
@@ -1900,7 +1900,7 @@ fn task_views_of_1x_and_v5_render_their_result() {
     running["lifecycle"] = "running".into();
     let shown = render_task(&view_of(running));
     assert!(
-        shown.starts_with("LeanCTX Cloud task #7 — claimed running (agent)"),
+        shown.starts_with("Cloud task #7 — claimed running (agent)"),
         "{shown}"
     );
 
@@ -2093,7 +2093,7 @@ fn a_wrong_priority_or_label_is_refused_before_any_request() {
     let place = Place::new();
     let nothing = fields::FieldsChange::default();
     assert!(fields::set_fields_via(&place.link(&fake), 7, &nothing).is_err());
-    assert!(fake.requests().is_empty(), "nothing went to LeanCTX Cloud");
+    assert!(fake.requests().is_empty(), "nothing went to the Cloud");
 }
 
 /// Lists carry the order of work: high first, then by number.
@@ -2222,7 +2222,7 @@ fn a_vault_amend_fails_closed_until_cloud_serves_the_route() {
     assert!(
         refused
             .to_string()
-            .contains("not supported by LeanCTX Cloud yet"),
+            .contains("not supported by the Cloud yet"),
         "{refused}"
     );
     assert!(refused.to_string().contains(AMEND_ROUTE), "{refused}");
@@ -2245,7 +2245,7 @@ fn a_vault_amend_fails_closed_until_cloud_serves_the_route() {
     assert!(
         unsupported
             .to_string()
-            .contains("not supported by LeanCTX Cloud yet"),
+            .contains("not supported by the Cloud yet"),
         "{unsupported}"
     );
     // A done task takes only a merge record.

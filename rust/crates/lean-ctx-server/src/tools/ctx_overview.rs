@@ -49,9 +49,9 @@ pub fn handle(
         // from sources: each is acquired once, through the admitted reader.
         let mut sources = OverviewSources::new(&project_root);
         let mut relevance = compute_relevance(gp, &task_files, &task_keywords);
-        lean_ctx::core::git_signals::apply_boost(&mut relevance, &project_root);
+        lean_ctx_ext::core::git_signals::apply_boost(&mut relevance, &project_root);
         lean_ctx::core::diagnostics_store::apply_boost(&mut relevance);
-        lean_ctx::core::editor_signal::apply_boost(&mut relevance);
+        lean_ctx_ext::core::editor_signal::apply_boost(&mut relevance);
 
         output.push(format!(
             "PROJECT OVERVIEW  {} files  task-filtered",
@@ -68,7 +68,7 @@ pub fn handle(
 
         if !high.is_empty() {
             use lean_ctx::core::context_field::{ContextItemId, ContextKind, ViewCosts};
-            use lean_ctx::core::context_handles::HandleRegistry;
+            use lean_ctx_ext::core::context_handles::HandleRegistry;
 
             let mut handle_reg = HandleRegistry::new();
             output.push("▸ DIRECTLY RELEVANT (use ctx_read or ctx_expand @ref):".to_string());
@@ -151,14 +151,15 @@ pub fn handle(
                     SourceFacts::Withheld | SourceFacts::Unavailable => None,
                 })
                 .collect();
-            let briefing = lean_ctx::core::task_briefing::build_briefing(task_desc, &file_context);
+            let briefing =
+                lean_ctx_ext::core::task_briefing::build_briefing(task_desc, &file_context);
             // #1763: the OUTPUT-HINT line shapes the assistant's answer. It is
             // a behaviour nudge riding on a retrieval result, so it obeys the
             // same `behavior_nudges = "off"` switch as every other nudge.
             let include_output_hint =
                 lean_ctx::core::config::Config::load().behavior_nudges != "off";
             output.push(String::new());
-            output.push(lean_ctx::core::task_briefing::format_briefing_with(
+            output.push(lean_ctx_ext::core::task_briefing::format_briefing_with(
                 &briefing,
                 include_output_hint,
             ));
@@ -509,7 +510,7 @@ fn wakeup_context_lines(project_root: &str, task: Option<&str>) -> Vec<String> {
     }
 
     if let Some(t) = task {
-        for r in lean_ctx::core::prospective_memory::reminders_for_task(project_root, t) {
+        for r in lean_ctx_ext::core::prospective_memory::reminders_for_task(project_root, t) {
             parts.push(r);
         }
     }

@@ -20,7 +20,7 @@ mod sync;
 
 pub use edge::{Edge, EdgeKind};
 pub use file_catalog::FileCatalogEntry;
-pub use meta::{PropertyGraphMetaV1, load_meta, meta_path, write_meta};
+pub use meta::{PropertyGraphMetaV1, load_meta, load_meta_from_dir, meta_path, write_meta};
 pub use node::{Node, NodeKind};
 pub use queries::{
     DependencyChain, GraphQuery, ImpactResult, Served, edge_weight, file_connectivity,
@@ -92,7 +92,10 @@ fn migrate_if_needed(project_root: &str, new_dir: &Path) {
 /// - `8`: path calls (`crate::config_io::write(..)`) bind to the file their
 ///   own module path names; graphs built without those `calls` edges must
 ///   rebuild.
-pub const GRAPH_ENGINE_VERSION: u32 = 8;
+/// - `9`: Rust `import`/`module` edges come from the structural module-tree
+///   resolver (gh-2269), in the index mirror and the `ctx_impact` builder
+///   alike; graphs holding the old string-guessed Rust edges must rebuild.
+pub const GRAPH_ENGINE_VERSION: u32 = 9;
 
 /// `true` when the persisted graph was built by another engine generation than
 /// [`GRAPH_ENGINE_VERSION`] — older, NEWER, or before the version stamp existed

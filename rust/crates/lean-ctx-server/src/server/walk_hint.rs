@@ -63,7 +63,7 @@ pub(crate) fn walk_hint(command: &str, cwd: &str) -> Option<String> {
     // #1662: `cd repo && grep -rn … .` walks a tree the call's own cwd never
     // named. Scanning the call directory would then look at the wrong place and
     // report nothing, which is indistinguishable from "this walk is fine".
-    let moved = lean_ctx::core::command_cwd::final_cwd(command, Some(Path::new(cwd)));
+    let moved = lean_ctx_ext::core::command_cwd::final_cwd(command, Some(Path::new(cwd)));
     let base: &Path = match moved.as_deref() {
         Some(dir) => dir,
         // A `cd` this cannot resolve means the directory walked is unknown;
@@ -166,7 +166,7 @@ fn walk_roots(command: &str, base: &Path) -> Vec<std::path::PathBuf> {
             roots.push(if candidate.is_absolute() || trimmed.starts_with('/') {
                 candidate.to_path_buf()
             } else {
-                lean_ctx::core::command_cwd::join_in(base, trimmed)
+                lean_ctx_ext::core::command_cwd::join_in(base, trimmed)
             });
         }
         if paths.is_empty() {

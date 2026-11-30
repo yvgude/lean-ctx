@@ -6,8 +6,8 @@
 
 use crate::tools::output_format::{OutputFormat, parse_format};
 use lean_ctx::core::property_graph::CodeGraph;
-use lean_ctx::core::smells::{self, Severity, SmellConfig, SmellFinding};
 use lean_ctx::core::tokens::count_tokens;
+use lean_ctx_ext::core::smells::{self, Severity, SmellConfig, SmellFinding};
 use serde_json::{Value, json};
 
 pub fn handle(

@@ -154,6 +154,42 @@ fn release_switch_refuses_connect_and_link_without_a_request() {
     assert!(text(&status.stdout).contains("not connected"), "{status:?}");
 }
 
+/// #1314: `cloud status` names the team stop right after `cloud connect`,
+/// without waiting for a daemon pass (an app-supervised daemon is not
+/// restarted by the connect).
+#[test]
+fn connect_reads_the_team_stop_at_once() {
+    let fake = FakeCloud::start_with(FakeOptions {
+        team_stop: true,
+        ..FakeOptions::default()
+    });
+    let machine = Machine::new();
+    let output = machine.connect(&fake);
+    assert!(output.status.success(), "{output:?}");
+    let raw: serde_json::Value =
+        serde_json::from_slice(&machine.run(&["status", "--json"]).stdout).unwrap();
+    let mut team_stop = raw["team_stop"].clone();
+    // Read seconds ago: its age is only bounded.
+    let age = team_stop.as_object_mut().and_then(|o| o.remove("age_s"));
+    assert!(
+        age.and_then(|a| a.as_u64()).is_some_and(|a| a < 60),
+        "{raw}"
+    );
+    assert_eq!(raw["org_slug"], "acme-ag", "{raw}");
+    assert_eq!(
+        team_stop,
+        serde_json::json!({"active": false, "reason": null, "since": null, "by": null,
+            "generation": 0, "may_stop": true, "may_release": false, "cache": "fresh"}),
+        "{raw}"
+    );
+    assert!(
+        fake.requests()
+            .iter()
+            .any(|r| r.method == "GET" && r.path.ends_with("/stop")),
+        "connect asked the Cloud"
+    );
+}
+
 #[test]
 fn connect_status_disconnect_round_trip() {
     let fake = FakeCloud::start();
@@ -203,13 +239,12 @@ fn connect_status_disconnect_round_trip() {
             "metrics_v2",
             "org",
             "policy_refusal",
-            "team_stop",
             "url",
             "web_url"
         ]
     );
-    // Connected, no team-stop answer kept yet: unknown, never defaults.
-    assert_eq!(raw["team_stop"], serde_json::Value::Null);
+    // #1314: connect asked this Cloud, which does not offer the team stop.
+    assert!(raw.get("team_stop").is_none(), "{raw}");
     assert_eq!(
         raw["drafts"],
         serde_json::json!({"queued": 0, "refused": 0})
@@ -759,10 +794,7 @@ fn disconnect_removes_a_key_an_unfinished_connect_left() {
     );
     assert!(lean_ctx_cloud::instance_key::InstanceKeys::load(&machine.store()).is_err());
     let again = machine.run(&["disconnect"]);
-    assert_eq!(
-        text(&again.stdout).trim(),
-        "Not connected to LeanCTX Cloud."
-    );
+    assert_eq!(text(&again.stdout).trim(), "Not connected to the Cloud.");
 }
 
 /// Dogfood 25.10.: disconnect said "removed" while the instance stayed
@@ -850,7 +882,7 @@ fn a_cooling_engine_slot_points_to_the_web_recovery_and_stays_in_status() {
         stderr.contains(&format!(
             "all hosts the plan includes are registered (1 of 1); nothing is charged for more; \
              a revoked host stays registered until {reset} (7-day cool-down), or for a lost or broken \
-             device, recover its slot now on the LeanCTX Cloud web (Hosts › Recover the slot now, with your \
+             device, recover its slot now on the Cloud website (Hosts › Recover the slot now, with your \
              second factor; once per 30 days)"
         )),
         "{output:?}"
@@ -1571,7 +1603,7 @@ fn project_tasks_are_listed_opened_once_and_claimed_only_under_the_optin() {
             .stdout,
     );
     assert!(
-        shown.starts_with(&format!("LeanCTX Cloud task #{number} — open (person)")),
+        shown.starts_with(&format!("Cloud task #{number} — open (person)")),
         "{shown}"
     );
     assert!(shown.contains("Done when: A fact states the budget and why"));
@@ -1967,7 +1999,7 @@ fn the_relay_announces_a_remote_worker_so_its_role_gated_claim_succeeds() {
     let said = text(&output.stdout);
     assert!(
         said.contains(&format!(
-            "bus relay: connected to LeanCTX Cloud; announced on {address}:"
+            "bus relay: connected to the Cloud; announced on {address}:"
         )),
         "the relay says where it announced: {said}"
     );
@@ -1981,11 +2013,11 @@ fn the_relay_announces_a_remote_worker_so_its_role_gated_claim_succeeds() {
     );
     assert!(
         said.lines().any(|line| line.contains("stray")
-            && line.contains("not on a bus: its checkout is not linked to a LeanCTX Cloud vault")),
+            && line.contains("not on a bus: its checkout is not linked to a Cloud vault")),
         "the relay says why the stray agent is on no bus: {said}"
     );
     assert!(
-        said.contains("LeanCTX Cloud keeps a worker on the bus only while a relay is connected"),
+        said.contains("The Cloud keeps a worker on the bus only while a relay is connected"),
         "{said}"
     );
     // The announce requests both registrations left before the relay ran
@@ -2118,11 +2150,17 @@ fn engine_metrics_go_signed_per_vault_hour_and_stop_when_policy_turns_them_off()
     let hash: String = hex::encode(digest)[..16].into();
     let ledger = machine.home.path().join("data/savings/ledger.jsonl");
     std::fs::create_dir_all(ledger.parent().unwrap()).unwrap();
+    // Every ledger line carries one instant taken once, so all of them fall in
+    // the same hour even when the test runs across an hour boundary (it failed
+    // at 17:00:00Z with the lines split into two buckets). The plan default is
+    // on since long ago (backfill), and the engine rebuilds the previous and the
+    // current hour on each pass, so this hour is always collected and replaced.
+    let at = lean_ctx_time::UtcDateTime::now().to_rfc3339();
     let line = |saved: u64| {
         format!(
             "{}\n",
             serde_json::json!({
-                "ts": lean_ctx_time::UtcDateTime::now().to_rfc3339(),
+                "ts": at,
                 "tool": "ctx_read", "baseline_tokens": saved * 2, "actual_tokens": saved,
                 "saved_tokens": saved, "repo_hash": hash, "evidence_class": "measured",
             })

@@ -212,7 +212,7 @@ fn ngram_jaccard_order_sensitive() {
 
 #[test]
 fn symbol_map_roi_positive_for_frequent_long_idents() {
-    use lean_ctx::core::symbol_map::should_register;
+    use lean_ctx_ext::core::symbol_map::should_register;
     assert!(
         should_register("authenticate_user_credentials_handler", 10, 1),
         "very long ident (36 chars) with 10 occurrences should have positive ROI"
@@ -221,7 +221,7 @@ fn symbol_map_roi_positive_for_frequent_long_idents() {
 
 #[test]
 fn symbol_map_roi_negative_for_single_use() {
-    use lean_ctx::core::symbol_map::should_register;
+    use lean_ctx_ext::core::symbol_map::should_register;
     assert!(
         !should_register("authenticate_user_credentials_handler", 1, 1),
         "single-use ident should have negative ROI"
@@ -230,7 +230,7 @@ fn symbol_map_roi_negative_for_single_use() {
 
 #[test]
 fn symbol_map_net_savings_correct() {
-    use lean_ctx::core::symbol_map::SymbolMap;
+    use lean_ctx_ext::core::symbol_map::SymbolMap;
 
     let ident = "authenticate_user_credentials_handler";
     let occurrences = 15;

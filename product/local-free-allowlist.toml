@@ -29,7 +29,7 @@ owner = "B"
 reason = "ProductEntitlements threaded through the decision loop"
 
 [[file]]
-path = "rust/src/core/decision_loop_runtime.rs"
+path = "rust/crates/lean-ctx-engine-ext/src/core/decision_loop_runtime.rs"
 owner = "B"
 reason = "ProductEntitlements threaded through the decision loop runtime"
 

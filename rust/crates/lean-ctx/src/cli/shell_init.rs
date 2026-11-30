@@ -331,7 +331,7 @@ pub fn generate_hook_fish(binary: &str) -> String {
         lean_ctx::core::config::ShellActivation::AgentsOnly => "agents-only",
         lean_ctx::core::config::ShellActivation::Off => "off",
     };
-    let alias_list = lean_ctx::rewrite_registry::shell_alias_list();
+    let alias_list = lean_ctx_ext::rewrite_registry::shell_alias_list();
     format!(
         "# lean-ctx shell hook — smart shell mode (track-by-default)\n\
         set -g _lean_ctx_cmds {alias_list}\n\
@@ -488,7 +488,7 @@ pub fn generate_hook_posix(binary: &str) -> String {
         lean_ctx::core::config::ShellActivation::AgentsOnly => "agents-only",
         lean_ctx::core::config::ShellActivation::Off => "off",
     };
-    let alias_list = lean_ctx::rewrite_registry::shell_alias_list();
+    let alias_list = lean_ctx_ext::rewrite_registry::shell_alias_list();
     format!(
         r#"# lean-ctx shell hook — smart shell mode (track-by-default)
 _lean_ctx_cmds=({alias_list})
@@ -1140,7 +1140,7 @@ export EDITOR=vim
         // env lock, and a child shell that inherits nothing but what the
         // test names.
         let _env = lean_ctx::core::data_dir::test_env_lock();
-        assert!(lean_ctx::rewrite_registry::shell_alias_list().contains("git"));
+        assert!(lean_ctx_ext::rewrite_registry::shell_alias_list().contains("git"));
         let dir = tempfile::tempdir().unwrap();
         let fake = dir.path().join("lean-ctx");
         std::fs::write(&fake, "#!/bin/sh\necho \"via-lean-ctx $*\"\n").unwrap();
@@ -1169,7 +1169,7 @@ export EDITOR=vim
 
     #[test]
     fn test_posix_shell_has_lean_ctx_mode() {
-        let alias_list = lean_ctx::rewrite_registry::shell_alias_list();
+        let alias_list = lean_ctx_ext::rewrite_registry::shell_alias_list();
         let aliases = r#"
 lean-ctx-mode() {{
     case "${{1:-}}" in

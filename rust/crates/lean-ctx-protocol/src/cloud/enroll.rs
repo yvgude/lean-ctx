@@ -37,6 +37,12 @@ pub const ACCESS_TOKEN_SCHEMA: &str = "leanctx.cloud.access-token/v1";
 
 /// Longest instance label, in characters.
 pub const MAX_INSTANCE_LABEL_CHARS: usize = 64;
+
+/// The text rule an instance label must pass in [`DeviceCodeRequestV1`]
+/// and [`DeviceTokenRequestV1`], for an engine choosing a label.
+pub fn validate_instance_label(label: &str) -> Result<(), ValidationError> {
+    validate_text(label, MAX_INSTANCE_LABEL_CHARS, "instance_label", false)
+}
 /// Accepted distance between `iat` and service time.
 pub const MAX_ASSERTION_SKEW_SECONDS: i64 = 300;
 /// Longest access-token lifetime the service issues.
@@ -722,7 +728,7 @@ mod tests {
         let old: DeviceCodeV1 = serde_json::from_value(answer.clone()).unwrap();
         assert!(
             !old.offers_device_setup(),
-            "a LeanCTX Cloud server with C0 2.0 lists nothing"
+            "a Cloud server with C0 2.0 lists nothing"
         );
         answer["features"] = serde_json::json!([FEATURE_DEVICE_SETUP, "later"]);
         let new: DeviceCodeV1 = serde_json::from_value(answer).unwrap();

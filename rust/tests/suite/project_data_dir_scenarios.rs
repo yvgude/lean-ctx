@@ -247,7 +247,7 @@ fn overlay_save_does_not_write_to_data_dir() {
 
 #[test]
 fn policy_save_skips_home_dir() {
-    use lean_ctx::core::context_policies::PolicySet;
+    use lean_ctx_ext::core::context_policies::PolicySet;
 
     if let Some(home) = dirs::home_dir() {
         let policies = PolicySet::defaults();
@@ -261,7 +261,7 @@ fn policy_save_skips_home_dir() {
 
 #[test]
 fn policy_load_returns_defaults_for_home_dir() {
-    use lean_ctx::core::context_policies::PolicySet;
+    use lean_ctx_ext::core::context_policies::PolicySet;
 
     if let Some(home) = dirs::home_dir() {
         let policies = PolicySet::load_project(&home);
@@ -276,7 +276,7 @@ fn policy_load_returns_defaults_for_home_dir() {
 
 #[test]
 fn policy_save_load_roundtrip_normal_project() {
-    use lean_ctx::core::context_policies::PolicySet;
+    use lean_ctx_ext::core::context_policies::PolicySet;
 
     let tmp = tempfile::tempdir().unwrap();
     let project = tmp.path().join("policy-project");
@@ -388,7 +388,7 @@ fn cwd_fallback_rejects_home_in_server_derive() {
 #[test]
 fn cowwoc_scenario_home_as_project_root() {
     use lean_ctx::core::context_overlay::OverlayStore;
-    use lean_ctx::core::context_policies::PolicySet;
+    use lean_ctx_ext::core::context_policies::PolicySet;
 
     if let Some(home) = dirs::home_dir() {
         let overlay_result = OverlayStore::new().save_project(&home);
@@ -423,7 +423,7 @@ fn normal_project_all_writes_succeed() {
     use lean_ctx::core::context_overlay::{
         ContextOverlay, OverlayAuthor, OverlayOp, OverlayScope, OverlayStore,
     };
-    use lean_ctx::core::context_policies::PolicySet;
+    use lean_ctx_ext::core::context_policies::PolicySet;
 
     let tmp = tempfile::tempdir().unwrap();
     let project = tmp.path().join("healthy-project");

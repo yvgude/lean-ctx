@@ -8,7 +8,7 @@
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use lean_ctx::core::context_policies::{
+use lean_ctx_ext::core::context_policies::{
     ContextPolicy, PolicyAction, PolicyCondition, PolicySet, PolicySource,
 };
 

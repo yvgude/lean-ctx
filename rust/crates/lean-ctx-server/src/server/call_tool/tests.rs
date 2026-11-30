@@ -1124,14 +1124,14 @@ mod shell_outcome_tests {
         let root = env!("CARGO_MANIFEST_DIR").to_string();
         let server = crate::tools::LeanCtxServer::new_with_project_root(Some(&root));
         let session_id = server.session.read().await.id.clone();
-        let context = lean_ctx::core::decision_loop_runtime::DecisionLoopRuntime::get_or_init()
+        let context = lean_ctx_ext::core::decision_loop_runtime::DecisionLoopRuntime::get_or_init()
             .on_tool_start(
                 "ctx_shell",
                 Some("fix a coding bug in one file"),
                 &session_id,
                 "mes1609-triage-test",
             );
-        let profile = lean_ctx::core::decision_loop_runtime::DecisionLoopRuntime::get_or_init()
+        let profile = lean_ctx_ext::core::decision_loop_runtime::DecisionLoopRuntime::get_or_init()
             .profile_for_session(&session_id)
             .expect("task profile must be remembered for the pipeline session");
         assert!(crate::server::context_gate::triage_filter_level(&profile) > 0);
@@ -2009,7 +2009,7 @@ mod request_binding_tests {
                 let (server_io, client_io) = tokio::io::duplex(1 << 16);
                 let served = server.clone();
                 tokio::spawn(async move {
-                    if let Ok(running) = served.serve(server_io).await {
+                    if let Ok(running) = Box::pin(served.serve(server_io)).await {
                         let _ = running.waiting().await;
                     }
                 });

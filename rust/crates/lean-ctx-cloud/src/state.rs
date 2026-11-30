@@ -107,6 +107,12 @@ pub struct InstanceRecord {
 }
 
 impl InstanceRecord {
+    /// The scope of the vault map this enrollment reads and writes: its
+    /// Cloud and account (rc3-81, rc4-2, rc4-6).
+    pub fn vault_scope(&self) -> String {
+        lean_ctx::core::vault_map::vault_scope(&self.url, &self.org_id)
+    }
+
     /// Where the instance is enrolled, as people read it (owner decision
     /// 26.10.: Personal, Team, Company): `Company Acme · Team Platform`,
     /// `Team Platform`, `Personal (Ada)`; an older server's record keeps
@@ -415,7 +421,7 @@ impl CloudStore {
     fn purge_data(&self) -> Result<(), CloudError> {
         self.remove_pulled_knowledge().map_err(|failed| {
             CloudError::Local(format!(
-                "the knowledge pulled from LeanCTX Cloud could not be removed from {failed}. Until it is, nothing of LeanCTX Cloud is used on this computer. Try again; if it keeps failing, run `lean-ctx cloud disconnect` in a terminal."
+                "the knowledge pulled from the Cloud could not be removed from {failed}. Until it is, nothing of the Cloud is used on this computer. Try again; if it keeps failing, run `lean-ctx cloud disconnect` in a terminal."
             ))
         })?;
         self.wipe_data()
@@ -522,10 +528,16 @@ impl CloudStore {
     pub fn forget(&self, keep_local: bool) -> Result<(), CloudError> {
         let knowledge = self.remove_pulled_knowledge().map_err(|failed| {
             CloudError::Local(format!(
-                "LeanCTX Cloud is disconnected on this computer, but the knowledge pulled from it could not be removed from {failed}. Delete that knowledge.json (it holds that folder's local knowledge; a damaged one cannot be read anyway), then connect again."
+                "The Cloud is disconnected on this computer, but the knowledge pulled from it could not be removed from {failed}. Delete that knowledge.json (it holds that folder's local knowledge; a damaged one cannot be read anyway), then connect again."
             ))
         });
         super::receipts::stop_local_recording(&self.data);
+        // rc3-81: the kept vault records name the Cloud and account they
+        // were resolved for before the instance record goes, so a later
+        // connect to another Cloud or account drops them instead of guessing.
+        if keep_local && let Ok(Some(instance)) = self.instance() {
+            super::vault::stamp_left_scope(&self.data, &instance.vault_scope())?;
+        }
         for name in [
             TOKEN_FILE,
             LEASE_FILE,
@@ -680,12 +692,9 @@ const STATE_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 /// An exclusive lock on `<dir>/<name>.lock` for one read-modify-write of a
 /// state file shared by processes (RB8 E5: the tool calls and the relay).
 /// Held only around local file work, never across a network request.
-pub(crate) struct StateLock(std::fs::File);
-
-impl Drop for StateLock {
-    fn drop(&mut self) {
-        let _ = fs2::FileExt::unlock(&self.0);
-    }
+/// Unlocked explicitly when dropped ([`lean_ctx::core::file_lock::FlockGuard`]).
+pub(crate) struct StateLock {
+    _file: lean_ctx::core::file_lock::FlockGuard,
 }
 
 /// Take the lock for the state file `dir/name`, waiting at most
@@ -715,9 +724,9 @@ pub(crate) fn lock_state_within(
     let file = options
         .open(&path)
         .map_err(|e| local(&format!("open ({e})")))?;
-    lean_ctx::core::file_lock::acquire_exclusive_timeout(&file, wait)
+    let file = lean_ctx::core::file_lock::FlockGuard::exclusive_timeout(file, wait)
         .map_err(|e| local(&format!("lock ({e})")))?;
-    Ok(StateLock(file))
+    Ok(StateLock { _file: file })
 }
 
 #[cfg(test)]

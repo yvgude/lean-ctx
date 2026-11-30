@@ -187,8 +187,8 @@ impl LeanCtxServer {
         );
 
         let output_tokens = original.saturating_sub(saved);
-        lean_ctx::core::metering::MeterStore::append_best_effort(
-            lean_ctx::core::metering::MeterEntry::new(
+        lean_ctx_ext::core::metering::MeterStore::append_best_effort(
+            lean_ctx_ext::core::metering::MeterEntry::new(
                 tool,
                 original as u64,
                 output_tokens as u64,
@@ -511,7 +511,7 @@ impl LeanCtxServer {
         let cache_util = stats.hit_rate() / 100.0;
         // Output efficiency (#501): 1 - avg echo ratio. An agent that keeps
         // re-quoting delivered content burns the input savings on output.
-        let output_efficiency = 1.0 - lean_ctx::core::output_echo::current_avg_ratio();
+        let output_efficiency = 1.0 - lean_ctx_ext::core::output_echo::current_avg_ratio();
         let cep_score = cache_util * 0.25
             + mode_diversity * 0.15
             + compression_rate * 0.45
@@ -583,7 +583,7 @@ impl LeanCtxServer {
         // aggregate their independent counters into a synthetic hit rate.
         // `reuse_snapshot` records one terminal outcome per read instead.
         let reuse = lean_ctx::core::cache::reuse_snapshot();
-        let provider_reuse = lean_ctx::core::proxy_cache_attribution::snapshot();
+        let provider_reuse = lean_ctx_ext::core::proxy_cache_attribution::snapshot();
 
         let source_snapshot = lean_ctx::core::auto_mode_resolver::source_counts();
         let compressed_cache_hits = source_snapshot

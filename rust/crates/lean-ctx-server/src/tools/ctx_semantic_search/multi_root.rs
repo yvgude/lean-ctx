@@ -27,7 +27,7 @@ pub(crate) fn artifacts_search(
     let mut warnings: Vec<String> = Vec::new();
 
     if workspace {
-        let linked = lean_ctx::core::workspace_config::load_linked_projects(root);
+        let linked = lean_ctx_ext::core::workspace_config::load_linked_projects(root);
         warnings.extend(linked.warnings);
         roots.extend(linked.roots);
     }
@@ -39,7 +39,7 @@ pub(crate) fn artifacts_search(
 
     for r in &roots {
         let label = label_for_root(r);
-        let (idx, w) = lean_ctx::core::artifact_index::load_or_build(r);
+        let (idx, w) = lean_ctx_ext::core::artifact_index::load_or_build(r);
         warnings.extend(w);
         total_chunks += idx.doc_count;
         if idx.doc_count == 0 {
@@ -127,7 +127,7 @@ pub(crate) fn workspace_search(
     filter: &SearchFilter,
     mode: &str,
 ) -> String {
-    let linked = lean_ctx::core::workspace_config::load_linked_projects(root);
+    let linked = lean_ctx_ext::core::workspace_config::load_linked_projects(root);
     #[cfg(feature = "embeddings")]
     let mut warnings = linked.warnings;
     #[cfg(not(feature = "embeddings"))]
@@ -402,14 +402,14 @@ pub(crate) fn dense_results_for_root(
     let (aligned, coverage, changed_files) =
         ensure_embeddings(root, index, engine, &mut embed_idx)?;
 
-    let backend = lean_ctx::core::dense_backend::DenseBackendKind::try_from_env()?;
+    let backend = lean_ctx_ext::core::dense_backend::DenseBackendKind::try_from_env()?;
     let filter_fn = |p: &str| filter.matches(p);
     let filter_pred: Option<&dyn Fn(&str) -> bool> = filter
         .is_active()
         .then_some(&filter_fn as &dyn Fn(&str) -> bool);
 
     let candidate_k = filtered_candidate_k(top_k, filter.is_active());
-    let mut results = lean_ctx::core::dense_backend::dense_results_as_hybrid(
+    let mut results = lean_ctx_ext::core::dense_backend::dense_results_as_hybrid(
         backend,
         root,
         index,
@@ -448,7 +448,7 @@ pub(crate) fn hybrid_results_for_root(
     let (aligned, coverage, changed_files) =
         ensure_embeddings(root, index, engine, &mut embed_idx)?;
 
-    let backend = lean_ctx::core::dense_backend::DenseBackendKind::try_from_env()?;
+    let backend = lean_ctx_ext::core::dense_backend::DenseBackendKind::try_from_env()?;
     let cfg = HybridConfig::from_config();
     let filter_fn = |p: &str| filter.matches(p);
     let filter_pred: Option<&dyn Fn(&str) -> bool> = filter
@@ -457,7 +457,7 @@ pub(crate) fn hybrid_results_for_root(
     let candidate_k = filtered_candidate_k(top_k, filter.is_active());
     let graph_ranks = graph_rrf_ranks_for_search_root(root);
     let graph_ranks_ref = graph_ranks.as_ref();
-    let mut results = lean_ctx::core::dense_backend::hybrid_results(
+    let mut results = lean_ctx_ext::core::dense_backend::hybrid_results(
         backend,
         root,
         index,
@@ -472,7 +472,8 @@ pub(crate) fn hybrid_results_for_root(
     )?;
 
     if cfg.splade_weight > 0.0 {
-        let splade = lean_ctx::core::splade_retrieval::hybrid_retrieve(query, index, candidate_k);
+        let splade =
+            lean_ctx_ext::core::splade_retrieval::hybrid_retrieve(query, index, candidate_k);
         if !splade.is_empty() {
             boost_with_splade(&mut results, &splade, cfg.splade_weight);
         }
@@ -487,7 +488,7 @@ pub(crate) fn hybrid_results_for_root(
 /// Boost existing hybrid results with SPLADE expansion scores.
 pub(crate) fn boost_with_splade(
     results: &mut [HybridResult],
-    splade: &[lean_ctx::core::splade_retrieval::SpladeResult],
+    splade: &[lean_ctx_ext::core::splade_retrieval::SpladeResult],
     weight: f64,
 ) {
     use std::collections::HashMap;
@@ -620,7 +621,7 @@ pub(crate) fn bm25_graph_search(
     results.truncate(top_k);
 
     if cfg.splade_weight > 0.0 {
-        let splade = lean_ctx::core::splade_retrieval::hybrid_retrieve(query, index, top_k);
+        let splade = lean_ctx_ext::core::splade_retrieval::hybrid_retrieve(query, index, top_k);
         if !splade.is_empty() {
             boost_with_splade(&mut results, &splade, cfg.splade_weight);
         }

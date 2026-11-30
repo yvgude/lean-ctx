@@ -122,6 +122,18 @@ pub(super) fn production_key(root: &Path) -> Result<Option<[u8; 32]>> {
     Ok(Some(super::trust_key(key)?))
 }
 
+/// Whether this build carries a runtime channel at all. It only names why
+/// an install cannot proceed; it never admits a configuration.
+pub(super) fn offers_channel() -> bool {
+    BUNDLED_PRODUCTION_CHANNEL.is_some() || BUNDLED_STAGING_CHANNEL.is_some()
+}
+
+/// Whether this build carries the production channel a non-staging
+/// configuration installs from.
+pub(super) fn offers_production() -> bool {
+    BUNDLED_PRODUCTION_CHANNEL.is_some()
+}
+
 pub(super) fn permits_config(config: &IntelligenceRuntimeConfig) -> bool {
     let Ok(production_root) = production_root() else {
         return false;

@@ -6,7 +6,7 @@
 //! unit-testable without touching the filesystem; the I/O wrapper in
 //! [`super`] handles the read/guard/atomic-write around it.
 
-use lean_ctx::core::anchor;
+use lean_ctx_ext::core::anchor;
 
 use super::anchors::{AnchorMiss, AnchorOp};
 

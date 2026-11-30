@@ -240,7 +240,7 @@ fn per_root_hybrid(
         let mut results =
             lean_ctx::core::hybrid_search::hybrid_search(query, index, None, None, k, &cfg, None);
         if cfg.splade_weight > 0.0 {
-            let splade = lean_ctx::core::splade_retrieval::hybrid_retrieve(query, index, k);
+            let splade = lean_ctx_ext::core::splade_retrieval::hybrid_retrieve(query, index, k);
             if !splade.is_empty() {
                 multi_root::boost_with_splade(&mut results, &splade, cfg.splade_weight);
             }

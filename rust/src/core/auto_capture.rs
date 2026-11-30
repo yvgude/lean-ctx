@@ -16,7 +16,9 @@ pub(crate) fn is_enabled() -> bool {
 }
 
 /// Persist an auto-finding as a knowledge fact if auto-capture is enabled.
-pub(crate) fn capture_finding(project_root: &str, finding: &AutoFinding) {
+// pub only for lean-ctx-engine-ext; not public API
+#[doc(hidden)]
+pub fn capture_finding(project_root: &str, finding: &AutoFinding) {
     capture_finding_from_tool(project_root, finding, "ctx_knowledge", &finding.summary);
 }
 

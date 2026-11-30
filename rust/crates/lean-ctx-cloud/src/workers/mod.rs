@@ -287,22 +287,194 @@ pub fn check_name(name: &str) -> Result<String, NameRefusal> {
     Ok(name)
 }
 
-/// Default name `<instance label> · <Host app> · <role>`, built to pass
-/// [`check_name`]: label characters outside the rule are dropped, and a
-/// label that still fails is left out.
-pub fn default_name(instance_label: &str, host_display: &str, role: &str) -> String {
-    let tail = format!("{host_display} · {role}");
-    let label: String = instance_label
-        .nfkc()
-        .filter(|c| c.is_alphanumeric() || matches!(c, ' ' | '.' | '_' | '-'))
-        .collect();
-    let label = label.split_whitespace().collect::<Vec<_>>().join(" ");
+/// Default name `<computer> · <Host app> · <role>`, built to pass
+/// [`check_name`] (rc4-39):
+/// - the computer is the instance label as a team sees it
+///   ([`crate::bus::v2::machine_name`]: `yves-mac.local` → `yves-mac`);
+///   apostrophes go (`Ada’s MacBook` → `Adas MacBook`, as macOS spells
+///   its own host name) and every other character outside the rule
+///   becomes a space, so no two words are glued together; a label that
+///   still fails is left out;
+/// - an app the engine could not tell (`None`, see
+///   [`attach::named_host_display`]) is left out, never "unknown".
+pub fn default_name(instance_label: &str, host_display: Option<&str>, role: &str) -> String {
+    let host = host_display.map(str::trim).filter(|h| !h.is_empty());
+    let tail = match host {
+        Some(host) => format!("{host} · {role}"),
+        None => role.to_string(),
+    };
+    let label = name_label(instance_label);
     let full = format!("{label} · {tail}");
     if !label.is_empty() && check_name(&full).is_ok() {
         full
     } else {
         tail
     }
+}
+
+/// The computer part of a default name: see [`default_name`].
+fn name_label(instance_label: &str) -> String {
+    let machine =
+        crate::bus::v2::machine_name(instance_label).unwrap_or_else(|| instance_label.to_string());
+    let label: String = machine
+        .nfkc()
+        .filter(|c| !matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{02BC}' | '`'))
+        .filter(|c| !is_format_char(*c))
+        .map(|c| {
+            if c.is_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c
+            } else {
+                ' '
+            }
+        })
+        .collect();
+    label.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The role as a worker name shows it: a per-session worker's role
+/// (`<role>-s<tag>`, [`session_role`]) without its session tag, which is
+/// an internal id; any other role as it is (`dev-storybook` stays).
+pub fn display_role(role: &str, per_session: bool) -> String {
+    if per_session
+        && let Some((base, tag)) = role.rsplit_once("-s")
+        && tag.len() == SESSION_TAG_LEN
+        && tag
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || (b'2'..=b'7').contains(&b))
+        && !base.is_empty()
+    {
+        return base.to_string();
+    }
+    role.to_string()
+}
+
+/// A Unicode format character (general category `Cf`: bidi controls,
+/// zero-width spaces and joiners, the BOM): invisible, and able to reorder
+/// what a terminal or page shows, so never part of a label or a name.
+pub fn is_format_char(c: char) -> bool {
+    use unicode_general_category::{GeneralCategory, get_general_category};
+    get_general_category(c) == GeneralCategory::Format
+}
+
+/// The default name of `worker`, one of this instance's workers in
+/// `book`: [`default_name`] over its host app and its role as people read
+/// them. Two workers that would read the same (two sessions of one role
+/// on one instance, rc4-39 review) are told apart by an ordinal on the
+/// role (`backend`, `backend 2`, …): names Cloud already accepted are
+/// taken, and the rest are named in book order, so the first keeps the
+/// plain name and a single worker never gets a number. Only siblings an
+/// active session holds (`live`, `(host_app, role)` keys) count: an ended
+/// or crashed session never pushes a new one to `backend 2` (bd 5!678).
+pub fn worker_default_name(
+    instance_label: &str,
+    worker: &attach::LocalWorker,
+    book: &[attach::LocalWorker],
+    live: &std::collections::BTreeSet<(String, String)>,
+) -> String {
+    let fold = |name: &str| name.to_lowercase();
+    let counts = |w: &attach::LocalWorker| {
+        w.worker_id != worker.worker_id && live.contains(&(w.host_app.clone(), w.role.clone()))
+    };
+    let mut taken: std::collections::BTreeSet<String> = book
+        .iter()
+        .filter(|w| counts(w))
+        .filter_map(|w| w.name.as_deref().map(fold))
+        .collect();
+    let mut pick = |w: &attach::LocalWorker| {
+        let host = attach::named_host_display(&w.host_app);
+        let role = display_role(&w.role, w.per_session);
+        let mut ordinal = 1_usize;
+        loop {
+            let shown = if ordinal == 1 {
+                role.clone()
+            } else {
+                format!("{role} {ordinal}")
+            };
+            let name = default_name(instance_label, host.as_deref(), &shown);
+            if taken.insert(fold(&name)) {
+                return name;
+            }
+            ordinal += 1;
+        }
+    };
+    for earlier in book {
+        if earlier.worker_id == worker.worker_id {
+            break;
+        }
+        if earlier.name.is_none() && counts(earlier) {
+            pick(earlier);
+        }
+    }
+    pick(worker)
+}
+
+/// The `(host_app, role)` keys of the active local sessions that worker
+/// names count ([`worker_default_name`]). An agent registry that cannot be
+/// read is logged and names as if no sibling were live (bd 5!678: never
+/// swallowed silently).
+pub fn live_keys_for_names() -> std::collections::BTreeSet<(String, String)> {
+    attach::live_worker_keys().unwrap_or_else(|error| {
+        tracing::warn!("cloud: worker names ignore sibling sessions: {error}");
+        std::collections::BTreeSet::new()
+    })
+}
+
+/// The names `cloud worker list` shows for `workers`, one per worker in
+/// order: the name Cloud accepted, else the default over the live siblings.
+pub fn shown_names(instance_label: &str, workers: &[attach::LocalWorker]) -> Vec<String> {
+    let live = live_keys_for_names();
+    workers
+        .iter()
+        .map(|w| {
+            w.name
+                .clone()
+                .unwrap_or_else(|| worker_default_name(instance_label, w, workers, &live))
+        })
+        .collect()
+}
+
+/// The name `worker` must (re)register with, or `None` to keep the one it
+/// has. A worker without a name gets its default ([`worker_default_name`]).
+/// A worker that comes back with a default name a live sibling holds (a
+/// resumed session 1 while session 3 took the plain `backend` during its
+/// absence, bd 5!678) yields and takes the next free ordinal. Of two live
+/// workers with one name, the later registration keeps it: it claimed the
+/// name while the earlier one was gone. A name the person chose (not one of
+/// this worker's default names) is never changed.
+pub fn reattach_name(
+    instance_label: &str,
+    worker: &attach::LocalWorker,
+    book: &[attach::LocalWorker],
+    live: &std::collections::BTreeSet<(String, String)>,
+) -> Option<String> {
+    let Some(name) = worker.name.as_deref() else {
+        return Some(worker_default_name(instance_label, worker, book, live));
+    };
+    let fold = name.to_lowercase();
+    let mine = (worker.registered_at, worker.worker_id.as_str());
+    let held = book.iter().any(|w| {
+        w.worker_id != worker.worker_id
+            && live.contains(&(w.host_app.clone(), w.role.clone()))
+            && w.name.as_deref().is_some_and(|n| n.to_lowercase() == fold)
+            && (w.registered_at, w.worker_id.as_str()) > mine
+    });
+    (held && reads_as_default(instance_label, worker, &fold))
+        .then(|| worker_default_name(instance_label, worker, book, live))
+}
+
+/// Whether `folded` (a lower-cased name) is one of the default names of
+/// `worker`: its plain role or the role with an ordinal.
+fn reads_as_default(instance_label: &str, worker: &attach::LocalWorker, folded: &str) -> bool {
+    let host = attach::named_host_display(&worker.host_app);
+    let role = display_role(&worker.role, worker.per_session);
+    (1..=attach::WORKER_CAP + 1).any(|ordinal| {
+        let shown = if ordinal == 1 {
+            role.clone()
+        } else {
+            format!("{role} {ordinal}")
+        };
+        default_name(instance_label, host.as_deref(), &shown).to_lowercase() == folded
+    })
 }
 
 #[cfg(test)]

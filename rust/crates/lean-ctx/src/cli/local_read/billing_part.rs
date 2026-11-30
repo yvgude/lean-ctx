@@ -234,7 +234,7 @@ pub(crate) fn outcome(status: u16, body: &Value) -> Result<Value, Failure> {
             Some(url) if stripe_url(url) => Ok(json!({ "url": url })),
             _ => Err(Failure::new(
                 Code::Internal,
-                "LeanCTX Cloud answered without a Stripe link",
+                "The Cloud answered without a Stripe link",
             )),
         };
     }
@@ -260,7 +260,7 @@ pub(crate) fn outcome(status: u16, body: &Value) -> Result<Value, Failure> {
     } else if names("not_configured") {
         (
             Code::Unavailable,
-            "billing is not configured on LeanCTX Cloud".to_owned(),
+            "billing is not configured on the Cloud".to_owned(),
         )
     } else if names("upstream") {
         (
@@ -284,7 +284,7 @@ pub(crate) fn outcome(status: u16, body: &Value) -> Result<Value, Failure> {
     } else if names("invalid_field") || status == 400 || status == 422 {
         (
             Code::InvalidArgument,
-            said().unwrap_or_else(|| "LeanCTX Cloud refused a field of the request".to_owned()),
+            said().unwrap_or_else(|| "The Cloud refused a field of the request".to_owned()),
         )
     } else if names("forbidden") || names("plan_required") || status == 403 || status == 402 {
         (
@@ -301,20 +301,20 @@ pub(crate) fn outcome(status: u16, body: &Value) -> Result<Value, Failure> {
     } else if names("not_found") || status == 404 {
         (
             Code::NotFound,
-            said().unwrap_or_else(|| "LeanCTX Cloud does not know this team".to_owned()),
+            said().unwrap_or_else(|| "The Cloud does not know this team".to_owned()),
         )
     } else if status == 429 {
         (
             Code::RateLimited,
-            "LeanCTX Cloud asks to retry later".to_owned(),
+            "The Cloud asks to try again later".to_owned(),
         )
     } else if status >= 500 {
         (
             Code::Unavailable,
-            format!("LeanCTX Cloud could not answer ({status}), retry later"),
+            format!("The Cloud could not answer ({status}), retry later"),
         )
     } else {
-        (Code::Internal, format!("LeanCTX Cloud answered {status}"))
+        (Code::Internal, format!("The Cloud answered {status}"))
     };
     let failure = Failure::new(code, message);
     // `forbidden` alone does not say why; a company-billed team gets its
@@ -354,7 +354,7 @@ const CREDIT_HOURS: &[&str] = &["used_agent_hours", "limit_agent_hours", "left_a
 fn unreadable() -> Failure {
     Failure::new(
         Code::Internal,
-        "LeanCTX Cloud answered an unreadable model credit",
+        "The Cloud answered an unreadable model credit",
     )
 }
 
@@ -451,7 +451,7 @@ pub(crate) fn credit_outcome(status: u16, body: &Value) -> Result<Value, Failure
     if status == 404 {
         return Err(Failure::new(
             Code::Unavailable,
-            "this LeanCTX Cloud does not show the model credit to the app yet, open billing in the browser",
+            "this Cloud does not show the model credit to the app yet, open billing in the browser",
         ));
     }
     if status == 403 && body["error"]["code"].as_str() == Some("forbidden") {
@@ -815,7 +815,7 @@ pub(crate) mod tests {
             503,
             json!({"code": "not_configured", "message": "x"}),
             Code::Unavailable,
-            "billing is not configured on LeanCTX Cloud",
+            "billing is not configured on the Cloud",
         );
         check(
             502,

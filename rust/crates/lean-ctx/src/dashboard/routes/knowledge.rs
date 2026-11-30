@@ -42,7 +42,7 @@ fn get_routes(path: &str, _query_str: &str) -> Option<(&'static str, &'static st
                 // populated, but never force a full (re)build on this request path.
                 let open = lean_ctx::core::graph_provider::open_best_effort(&project_root);
                 let provider = open.as_ref().map(|o| &o.provider);
-                if lean_ctx::core::knowledge_bootstrap::bootstrap_if_empty(
+                if lean_ctx_ext::core::knowledge_bootstrap::bootstrap_if_empty(
                     &mut knowledge,
                     &project_root,
                     provider,

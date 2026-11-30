@@ -16,7 +16,7 @@ pub(in crate::server) async fn dispatch_and_post_process(
     auto_context: Option<String>,
     throttle_warning: Option<String>,
     args_fp: String,
-    decision_context: Option<lean_ctx::core::decision_loop_runtime::TaskContext>,
+    decision_context: Option<lean_ctx_ext::core::decision_loop_runtime::TaskContext>,
 ) -> Result<CallToolResult, ErrorData> {
     let raw = dispatch_primitive(server, name, args, minimal, &args_fp).await?;
     let mut processed = reversible_post_process(

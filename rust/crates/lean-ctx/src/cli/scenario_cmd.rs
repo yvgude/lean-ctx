@@ -9,13 +9,15 @@ use serde::Serialize;
 
 use lean_ctx::core::{
     decision_loop::{DecisionLoop, protocol_profile},
-    knowledge_router::{KnowledgeRouter, PatternReferenceResolver, builtin_manifests},
-    shadow::{ShadowEngine, ShadowTask},
     triage::{
         TaskAnalysisInput, TriageEngine, rules::RuleTriageBackend,
         semantic_analyzer::SemanticAnalyzer,
     },
     value_gate::{ExecutionCost, OutcomeSignal, cost_tracker::calculate_cost},
+};
+use lean_ctx_ext::core::{
+    knowledge_router::{KnowledgeRouter, PatternReferenceResolver, builtin_manifests},
+    shadow::{ShadowEngine, ShadowTask},
 };
 
 #[derive(Args, Debug, Clone)]

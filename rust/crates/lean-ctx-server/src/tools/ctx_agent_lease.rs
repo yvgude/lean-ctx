@@ -29,7 +29,7 @@ impl LeaseSettle {
         let (lease, resource) = (&self.lease_ref, &self.resource_ref);
         Some(match outcome {
             Outcome::Granted { expires_at, .. } => format!(
-                "Lease {lease} granted by LeanCTX Cloud: resource={resource} scope=cloud cloud_expires_at={expires_at}"
+                "Lease {lease} granted by the Cloud: resource={resource} scope=cloud cloud_expires_at={expires_at}"
             ),
             Outcome::Held {
                 agent_id: holder,
@@ -51,7 +51,7 @@ impl LeaseSettle {
             }
             Outcome::Superseded => format!(
                 "Lease {lease}: {}",
-                scope_line(&Outcome::Local("LeanCTX Cloud lost the lease".into()))
+                scope_line(&Outcome::Local("the Cloud lost the lease".into()))
             ),
             other => format!("Lease {lease}: {}", scope_line(&other)),
         })
@@ -71,13 +71,13 @@ impl LeaseSettle {
             Outcome::Superseded => {
                 self.release_local();
                 format!(
-                    "Lease renewal of {lease} rejected: LeanCTX Cloud no longer holds it for you \
+                    "Lease renewal of {lease} rejected: the Cloud no longer holds it for you \
                      (expired on the service clock or superseded); the local lease was \
                      released, acquire it again"
                 )
             }
             Outcome::Granted { expires_at, .. } => {
-                format!("Lease {lease} renewed at LeanCTX Cloud: cloud_expires_at={expires_at}")
+                format!("Lease {lease} renewed by the Cloud: cloud_expires_at={expires_at}")
             }
             other => format!("Lease {lease} renewal: {}", scope_line(&other)),
         })

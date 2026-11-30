@@ -290,7 +290,7 @@ fn write_checked(
 
     // Same-file writes are serialized like `ctx_edit`'s; the write itself is
     // `ctx_edit create=true` (atomic, permissions kept, parents created).
-    let file_lock = lean_ctx::core::path_locks::per_file_lock(&path);
+    let file_lock = lean_ctx_ext::core::path_locks::per_file_lock(&path);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     let _guard = loop {
         match file_lock.try_lock() {

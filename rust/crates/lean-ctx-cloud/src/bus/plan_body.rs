@@ -344,7 +344,7 @@ pub fn publish_answer(
         let (Some(plan_id), Some(version)) = (plan_id, version) else {
             return Err(PublishRefused::new(
                 "protocol",
-                "LeanCTX Cloud answered the publish without a plan id and version",
+                "The Cloud answered the publish without a plan id and version",
             ));
         };
         if answer["schema"].as_str() != Some(PLAN_PUBLISHED_SCHEMA)
@@ -352,7 +352,7 @@ pub fn publish_answer(
         {
             return Err(PublishRefused::new(
                 "protocol",
-                "LeanCTX Cloud answered the publish with another body digest",
+                "The Cloud answered the publish with another body digest",
             ));
         }
         return Ok(Published {
@@ -384,15 +384,15 @@ pub fn publish_answer(
         "plan_exists" => {
             "a plan with this id exists; pass supersedes_version to publish a new version"
         }
-        "not_found" => "LeanCTX Cloud does not know this plan or vault",
-        "not_ready" => "LeanCTX Cloud does not take plans for this vault yet",
+        "not_found" => "The Cloud does not know this plan or vault",
+        "not_ready" => "The Cloud does not take plans for this vault yet",
         "idempotency_key_reused" => "this idempotency_key was used for another publish",
-        "invalid" | "invalid_request" => "LeanCTX Cloud refused the publish as invalid",
+        "invalid" | "invalid_request" => "The Cloud refused the publish as invalid",
         "forbidden" | "not_permitted" | "unauthorized" => {
             "this account may not publish plans to this vault"
         }
         "rate_limited" => "too many publishes; try again later",
-        _ => "LeanCTX Cloud refused the publish",
+        _ => "The Cloud refused the publish",
     };
     let mut refused = PublishRefused::new(&code, format!("{message} ({status})"));
     if code == "stale_version" {
@@ -412,7 +412,7 @@ pub fn publish(project_root: &Path, publish: &Publish) -> Result<Published, Publ
     let bound = crate::state::CloudStore::open()
         .ok()
         .and_then(|store| {
-            crate::resolution::vault_for_root(store.data_dir(), project_root)
+            crate::resolution::vault_for_root(&store, project_root)
                 .ok()
                 .flatten()
         })
@@ -420,13 +420,13 @@ pub fn publish(project_root: &Path, publish: &Publish) -> Result<Published, Publ
     if !bound {
         return Err(PublishRefused::new(
             NOT_BOUND,
-            "this repository is not bound to a LeanCTX Cloud vault",
+            "this repository is not bound to a Cloud vault",
         ));
     }
     let conn = super::leases::connected(project_root).map_err(|_| {
         PublishRefused::new(
             "not_connected",
-            "this machine is not connected to LeanCTX Cloud (see `lean-ctx cloud status`)",
+            "this machine is not connected to the Cloud (see `lean-ctx cloud status`)",
         )
     })?;
     let path = format!("/vaults/{}/plans", conn.vault_id);
@@ -441,7 +441,7 @@ pub fn publish(project_root: &Path, publish: &Publish) -> Result<Published, Publ
                 MAX_ANSWER_BYTES,
             )
         })
-        .map_err(|e| PublishRefused::new("offline", format!("LeanCTX Cloud: {e}")))?;
+        .map_err(|e| PublishRefused::new("offline", e.to_string()))?;
     publish_answer(publish, status, &answer)
 }
 

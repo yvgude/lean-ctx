@@ -806,17 +806,17 @@ async fn prepare_upstream_request(
                 match tokio::time::timeout(
                     std::time::Duration::from_millis(5),
                     tokio::task::spawn_blocking(move || {
-                        lean_ctx::core::knowledge_router::KnowledgeRouter {
+                        lean_ctx_ext::core::knowledge_router::KnowledgeRouter {
                             manifests: Vec::new(),
                             resolvers: vec![std::sync::Arc::new(
-                                lean_ctx::core::knowledge_router::PatternReferenceResolver,
+                                lean_ctx_ext::core::knowledge_router::PatternReferenceResolver,
                             )],
                         }
                         .context_advice(
                             &routing_task_id,
                             &query,
                             &lean_ctx::core::task_spine::TaskProfileLocal::default(),
-                            &lean_ctx::core::knowledge_router::builtin_manifests(),
+                            &lean_ctx_ext::core::knowledge_router::builtin_manifests(),
                             None,
                         )
                     }),

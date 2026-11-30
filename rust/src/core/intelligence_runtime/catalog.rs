@@ -263,6 +263,20 @@ pub(super) fn sync(
     )
 }
 
+/// A channel catalog installs only while it is unexpired and expires at most
+/// seven days ahead; anything else is its own error, never a manifest one:
+/// an expired one is `ChannelExpired`, one with a longer window
+/// `ChannelMismatch`.
+pub(super) fn fresh_for(expires_unix_ms: u64, now: u64) -> Result<()> {
+    match expires_unix_ms.checked_sub(now) {
+        None | Some(0) => Err(InstallError::ChannelExpired),
+        Some(remaining) if remaining > 7 * 24 * 60 * 60 * 1000 => {
+            Err(InstallError::ChannelMismatch)
+        }
+        Some(_) => Ok(()),
+    }
+}
+
 /// The channel's catalog, authenticated and fresh.
 fn fetch_catalog(
     urls: [&str; 2],
@@ -285,16 +299,7 @@ fn fetch_catalog(
     let raw = channel::fetch(urls[0], 65_536)?;
     let signature = channel::fetch(urls[1], 64)?;
     let catalog = authenticated(&raw, &signature, &trusted.key, production.is_some())?;
-    let remaining = catalog
-        .expires_unix_ms
-        .checked_sub(now_ms()?)
-        .ok_or(InstallError::ChannelExpired)?;
-    if remaining == 0 {
-        return Err(InstallError::ChannelExpired);
-    }
-    if remaining > 7 * 24 * 60 * 60 * 1000 {
-        return Err(InstallError::ChannelMismatch);
-    }
+    fresh_for(catalog.expires_unix_ms, now_ms()?)?;
     Ok((raw, signature, trusted, catalog, production.is_some()))
 }
 

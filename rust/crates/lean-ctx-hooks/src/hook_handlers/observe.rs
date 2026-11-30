@@ -97,7 +97,7 @@ pub fn handle_observe() {
     if event.event_type == "agent_response"
         && let Some(text) = event.content.as_deref()
     {
-        lean_ctx::core::output_echo::analyze_and_record(text);
+        lean_ctx_ext::core::output_echo::analyze_and_record(text);
     }
 }
 

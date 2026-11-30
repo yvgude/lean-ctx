@@ -19,10 +19,13 @@ pub(crate) mod ssh;
 #[path = "cloud_computer_cloud.rs"]
 pub(crate) mod cloud;
 
+#[path = "cloud_computer_runner.rs"]
+mod runner;
+
 use ssh::{Computer, HostKey, Paths, Registry, Upsert};
 
 const HELP: &str = "\
-lean-ctx cloud computer — your LeanCTX cloud computer as an SSH remote host
+lean-ctx cloud computer — your cloud computer as an SSH remote host
 
 USAGE:
   lean-ctx cloud computer list [--json]
@@ -38,17 +41,18 @@ USAGE:
   lean-ctx cloud computer ssh-config <name> [--write] [--yes]
   lean-ctx cloud computer ssh <name> [-- <command>…]
   lean-ctx cloud computer deploy-key <name>
+  lean-ctx cloud computer runner add|list|remove …  (lean-ctx cloud computer runner --help)
 
-list        The computers LeanCTX Cloud runs for you and your teams, with their
+list        The computers the cloud runs for you and your teams, with their
             state, role, price and what is left of the top-up; --json prints
             the Local Read document cloud.computers. The text list also shows
-            the computers registered on this machine. Until LeanCTX Cloud
+            the computers registered on this machine. Until the cloud
             offers computers, it says \"LeanCTX computers are not available yet.\"
-create      Ask LeanCTX Cloud for a computer. On a machine connected to a
+create      Ask the cloud for a computer. On a machine connected to a
             team: name weave-host and role weave_host by default. On a machine
             connected to your Personal account (--personal): role general,
-            and a name is needed; a Weave host is for teams only. LeanCTX
-            Cloud picks the size and the region. A computer runs, and is
+            and a name is needed; a Weave host is for teams only. The
+            cloud picks the size and the region. A computer runs, and is
             billed, until you stop it (lean-ctx cloud computer stop <name>).
 start, stop Start or stop a computer. create and start can cost money: they
             ask for you at a terminal (or LeanCTX Code) and are sent only with
@@ -56,19 +60,19 @@ start, stop Start or stop a computer. create and start can cost money: they
             refused before anything is sent. This guards against an agent
             starting a computer by accident; it is not a security boundary.
             Without --yes nothing is sent: the command shows who pays (billed
-            to the top-up, or free hours where LeanCTX Cloud reports them, and
-            the price, as LeanCTX Cloud last listed them) and exits 1
+            to the top-up, or free hours where the cloud reports them, and
+            the price, as the cloud last listed them) and exits 1
             (confirmation_required). When computers are not available yet, it
             says so before any cost is shown.
-            stop always runs. --json prints cloud.computer.ack. LeanCTX Cloud
+            stop always runs. --json prints cloud.computer.ack. The cloud
             decides who may do this, the role, the hours and the top-up.
 add         Register a computer and pin its host keys. Give the public host keys
             (--host-key, repeatable, or --host-key-file with one key per line), or
-            the fingerprints LeanCTX Cloud shows for it (--fingerprint, repeatable):
+            the fingerprints the cloud shows for it (--fingerprint, repeatable):
             the keys the computer offers are then fetched with ssh-keyscan and only
             keys with exactly those fingerprints are pinned. A computer already
             pinned to other keys, host or port needs --replace. Without --user,
-            your own user on the computer (lc-…) is taken from LeanCTX Cloud.
+            your own user on the computer (lc-…) is taken from the cloud.
 show        A registered computer; --json prints the Local Read document
             cloud.computer (a local registration, live: false).
 remove      Forget a computer and its pinned keys.
@@ -83,9 +87,11 @@ ssh         Open a shell on the computer, or run <command>, with the pinned host
 deploy-key  Create an ed25519 deploy key on the computer (once) and print its public
             half, to add as a deploy key on your forge. The private key never
             leaves the computer.
+runner      CI runners for GitHub and GitLab, bound to an existing computer of
+            your team or account (lean-ctx cloud computer runner --help).
 
 Code reaches the computer only over SSH or through your own forge; it never passes
-through LeanCTX Cloud. Agent forwarding stays off.
+through the cloud. Agent forwarding stays off.
 ";
 
 /// Flags that take a value.
@@ -101,6 +107,9 @@ const VALUE_FLAGS: &[&str] = &[
     "--role",
     "--team",
     "--request-id",
+    "--gitlab",
+    "--github",
+    "--label",
 ];
 /// Flags without a value.
 const BOOL_FLAGS: &[&str] = &[
@@ -110,6 +119,7 @@ const BOOL_FLAGS: &[&str] = &[
     "--write",
     "--yes",
     "-y",
+    "--token-stdin",
 ];
 
 /// The parsed arguments of one `cloud computer` command.
@@ -232,7 +242,7 @@ pub(super) fn run(rest: &[String]) -> Result<(), CloudError> {
     if matches!(verb, "help" | "--help" | "-h")
         || rest[..head_end].iter().any(|a| a == "--help" || a == "-h")
     {
-        print!("{HELP}");
+        print!("{}", if verb == "runner" { runner::HELP } else { HELP });
         return Ok(());
     }
     let args = match Args::parse(rest) {
@@ -248,6 +258,10 @@ pub(super) fn run(rest: &[String]) -> Result<(), CloudError> {
         cloud::run(verb, &args);
         return Ok(());
     }
+    if verb == "runner" {
+        runner::run(&args);
+        return Ok(());
+    }
     let json = args.json();
     let result = paths().and_then(|paths| match verb {
         "add" => add(&paths, &args),
@@ -257,7 +271,7 @@ pub(super) fn run(rest: &[String]) -> Result<(), CloudError> {
         "ssh" => ssh_session(&paths, &args),
         "deploy-key" => deploy_key(&paths, &args),
         other => Err(Failure::Invalid(format!(
-            "unknown subcommand '{other}' (list, create, start, stop, add, show, remove, ssh-config, ssh, deploy-key)"
+            "unknown subcommand '{other}' (list, create, start, stop, add, show, remove, ssh-config, ssh, deploy-key, runner)"
         ))),
     });
     match result {

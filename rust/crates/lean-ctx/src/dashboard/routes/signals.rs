@@ -26,14 +26,14 @@ pub(super) fn handle(
 
     // Editor focus (#500): fresh = within the ranking freshness window.
     let editor = {
-        let raw = lean_ctx::core::editor_signal::load_raw_for_status();
+        let raw = lean_ctx_ext::core::editor_signal::load_raw_for_status();
         match raw {
             Some(s) if s.active_file.is_some() => {
                 let age = now.saturating_sub(s.updated_at);
                 serde_json::json!({
                     "active_file": s.active_file,
                     "age_secs": age,
-                    "fresh": age <= lean_ctx::core::editor_signal::FRESHNESS_SECS,
+                    "fresh": age <= lean_ctx_ext::core::editor_signal::FRESHNESS_SECS,
                 })
             }
             _ => serde_json::json!({ "active_file": null, "age_secs": null, "fresh": false }),
@@ -73,7 +73,7 @@ pub(super) fn handle(
     // Git working set (#497).
     let git = {
         let project_root = detect_project_root_for_dashboard();
-        let signals = lean_ctx::core::git_signals::collect(&project_root);
+        let signals = lean_ctx_ext::core::git_signals::collect(&project_root);
         let uncommitted = signals.recency.values().filter(|v| **v >= 1.0).count();
         serde_json::json!({
             "uncommitted": uncommitted,
@@ -102,7 +102,7 @@ pub(super) fn handle(
             .into_iter()
             .map(|(d, b, r)| serde_json::json!([d, b, r]))
             .collect();
-    let echo_trend: Vec<serde_json::Value> = lean_ctx::core::output_echo::load_stats()
+    let echo_trend: Vec<serde_json::Value> = lean_ctx_ext::core::output_echo::load_stats()
         .daily_trend(14)
         .into_iter()
         .map(|(d, ratio, n)| serde_json::json!([d, (ratio * 1000.0).round() / 1000.0, n]))

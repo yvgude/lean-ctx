@@ -195,6 +195,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
       - name: Verify exact release tag coupling
         run: python3 scripts/check-release-tag.py "${GITHUB_REF_NAME}" --root .
+      # rc4-320: a crate whose packaged files changed since the previous release
+      # tag but kept its version is skipped on crates.io as "already published"
+      # (or breaks every crate built on it). The guard lists the remote's tags
+      # and fetches only the base tag's tip (depth 1), not all of them.
+      - name: Verify changed crates carry a new version
+        run: python3 scripts/check-crate-version-bumps.py --tag "${GITHUB_REF_NAME}" --fetch-base origin --root .
       # The pinned Agent Tools SDK must declare support for this engine version,
       # or verify_agent_context_e2e.py fails on every build leg — after each has
       # compiled a full release binary. Catch it here, before the matrix starts.
@@ -1559,11 +1565,12 @@ jobs:
           # Engine library (lean-ctx-engine) together with the `lean-ctx`
           # binary crate verifies the binary against the just-packaged Engine.
           # This must pass before we promise that `cargo install lean-ctx` works.
-          cargo package --locked -p lean-ctx-engine -p lean-ctx-apps -p lean-ctx-shell-policy -p lean-ctx-hooks -p lean-ctx-cloud -p lean-ctx-server -p lean-ctx-proxy -p lean-ctx
+          cargo package --locked -p lean-ctx-engine -p lean-ctx-engine-ext -p lean-ctx-apps -p lean-ctx-shell-policy -p lean-ctx-hooks -p lean-ctx-cloud -p lean-ctx-server -p lean-ctx-proxy -p lean-ctx
           # Verification is intentionally mandatory: source packages cannot rely
           # on this repository's local `[patch.crates-io]` entries.
-          # Release order: the Engine first, then the shell-allowlist policy above
-          # it, then the agent hooks, the OSS apps crate (lean-ctx-apps) and the Cloud
+          # Release order: the Engine first, then the engine modules split above it
+          # (lean-ctx-engine-ext), then the shell-allowlist policy above both,
+          # then the agent hooks, the OSS apps crate (lean-ctx-apps) and the Cloud
           # connector above it, the MCP server (which uses both) and the proxy
           # (whose tests use the server), then the binary crate on top of all.
           ENGINE_VERSION="$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')"
@@ -1571,6 +1578,14 @@ jobs:
                "https://crates.io/api/v1/crates/lean-ctx-engine/${ENGINE_VERSION}" >/dev/null 2>&1; then
             echo "Publishing lean-ctx-engine ${ENGINE_VERSION} to crates.io first..."
             publish lean-ctx-engine
+            echo "Waiting 30s for crates.io index propagation..."
+            sleep 30
+          fi
+          ENGINE_EXT_VERSION="$(grep -m1 '^version' crates/lean-ctx-engine-ext/Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')"
+          if ! curl -fsSL -H "User-Agent: lean-ctx-release" \
+               "https://crates.io/api/v1/crates/lean-ctx-engine-ext/${ENGINE_EXT_VERSION}" >/dev/null 2>&1; then
+            echo "Publishing lean-ctx-engine-ext ${ENGINE_EXT_VERSION} to crates.io..."
+            publish lean-ctx-engine-ext
             echo "Waiting 30s for crates.io index propagation..."
             sleep 30
           fi

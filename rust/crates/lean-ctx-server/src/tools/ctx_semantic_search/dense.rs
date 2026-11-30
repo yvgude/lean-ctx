@@ -130,7 +130,7 @@ pub(crate) fn hybrid_search_mode(
                 Err(e) => return format!("ERR: {e}"),
             };
 
-        let backend = match lean_ctx::core::dense_backend::DenseBackendKind::try_from_env() {
+        let backend = match lean_ctx_ext::core::dense_backend::DenseBackendKind::try_from_env() {
             Ok(v) => v,
             Err(e) => return format!("ERR: {e}"),
         };
@@ -140,7 +140,7 @@ pub(crate) fn hybrid_search_mode(
             .then_some(&filter_fn as &dyn Fn(&str) -> bool);
         let graph_ranks = graph_rrf_ranks_for_search_root(root);
         let graph_ranks_ref = graph_ranks.as_ref();
-        let mut results = match lean_ctx::core::dense_backend::hybrid_results(
+        let mut results = match lean_ctx_ext::core::dense_backend::hybrid_results(
             backend,
             root,
             index,
@@ -158,7 +158,7 @@ pub(crate) fn hybrid_search_mode(
         };
 
         if cfg.splade_weight > 0.0 {
-            let splade = lean_ctx::core::splade_retrieval::hybrid_retrieve(query, index, top_k);
+            let splade = lean_ctx_ext::core::splade_retrieval::hybrid_retrieve(query, index, top_k);
             if !splade.is_empty() {
                 boost_with_splade(&mut results, &splade, cfg.splade_weight);
             }
@@ -258,7 +258,7 @@ pub(crate) fn dense_search_mode(
                 Err(e) => return format!("ERR: {e}"),
             };
 
-        let backend = match lean_ctx::core::dense_backend::DenseBackendKind::try_from_env() {
+        let backend = match lean_ctx_ext::core::dense_backend::DenseBackendKind::try_from_env() {
             Ok(v) => v,
             Err(e) => return format!("ERR: {e}"),
         };
@@ -269,7 +269,7 @@ pub(crate) fn dense_search_mode(
             .then_some(&filter_fn as &dyn Fn(&str) -> bool);
 
         let candidate_k = filtered_candidate_k(top_k, filter.is_active());
-        let mut results = match lean_ctx::core::dense_backend::dense_results_as_hybrid(
+        let mut results = match lean_ctx_ext::core::dense_backend::dense_results_as_hybrid(
             backend,
             root,
             index,

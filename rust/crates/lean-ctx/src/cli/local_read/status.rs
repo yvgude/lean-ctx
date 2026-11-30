@@ -67,6 +67,7 @@ pub(crate) struct LocalReadStatus {
     pub org_settings: Option<OrgSettingsRow>,
     pub receipts: ReceiptsRow,
     pub workers: WorkersRow,
+    pub app_keys: AppKeysRow,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -118,6 +119,31 @@ pub(crate) struct WorkersRow {
     pub retiring: usize,
 }
 
+/// Which LeanCTX Code keys this computer has bound (#1317), read from the
+/// local records only: booleans and a state, never a key, id or path. An
+/// unreadable or inconsistent record reads as not bound.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub(crate) struct AppKeysRow {
+    /// The chat key (`person_publish.v1`) is bound.
+    pub chat: bool,
+    /// The task proposal key (`task_propose_person.v1`) is bound.
+    pub task_propose: bool,
+    /// The opt-in key: `accepted` once the Cloud took its bind, `pending`
+    /// before, `null` without one.
+    pub optin: Option<&'static str>,
+}
+
+/// The app keys bound in `store` (no network).
+pub(crate) fn app_keys(store: &lean_ctx_cloud::CloudStore) -> AppKeysRow {
+    use lean_ctx_cloud::consent::{chat_key, optin_key, task_key};
+    AppKeysRow {
+        chat: chat_key::bound_chat_key(store).is_some(),
+        task_propose: task_key::bound_task_key(store).is_some(),
+        optin: optin_key::pending_optin_key(store)
+            .map(|key| if key.accepted { "accepted" } else { "pending" }),
+    }
+}
+
 /// Local facts the report does not carry.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct LocalFacts {
@@ -130,6 +156,7 @@ pub(crate) struct LocalFacts {
     /// be read (fail closed, bd 39936); shown as `problem` when the
     /// enrollment has none.
     pub sharing_problem: Option<String>,
+    pub app_keys: AppKeysRow,
 }
 
 /// The counts of every vault summed; `None` when none are recorded.
@@ -212,6 +239,7 @@ pub(crate) fn of_report(report: &CloudStatusReport, facts: LocalFacts) -> LocalR
             active: report.workers,
             retiring: report.workers_retiring,
         },
+        app_keys: facts.app_keys,
     }
 }
 
@@ -231,7 +259,9 @@ pub(crate) fn print(
 }
 
 /// The Local Read status document of `report` for `project_root` (`None`:
-/// the folder-less document). The team stop, `role` and
+/// the folder-less document). The project's vault is looked up in the map as
+/// the connected Cloud and account see it (rc3-81, !662 bd 40468): a record of
+/// another Cloud or account never shows as linked. The team stop, `role` and
 /// `org_slug` come from the kept team-stop answer exactly as in plain
 /// `cloud status --json` (rc4-87: LeanCTX Code reads its stop banner here).
 pub(crate) fn of_state(
@@ -242,7 +272,7 @@ pub(crate) fn of_state(
 ) -> super::Answer {
     let data_dir = store.data_dir();
     let linked_vault = project_root.as_deref().and_then(|root| {
-        let map = lean_ctx_cloud::vault::VaultMap::load(data_dir);
+        let map = lean_ctx_cloud::vault::connected_map(store);
         lean_ctx_cloud::unlinked::shared_record(data_dir, &map, root)
             .map(|record| format!("{}/{}", record.ns, record.name))
     });
@@ -252,6 +282,7 @@ pub(crate) fn of_state(
         linked_vault,
         auto_capture: config.auto_capture,
         sharing_problem: lean_ctx_cloud::unlinked::damage(data_dir),
+        app_keys: app_keys(store),
     };
     let mut doc = of_report(report, facts);
     super::team_stop_part::fill_status(&mut doc.cockpit, store, config);

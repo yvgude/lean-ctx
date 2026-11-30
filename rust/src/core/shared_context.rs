@@ -533,7 +533,7 @@ impl SharedContext {
     /// sibling `.lock` file from its load to its save, so writers in other
     /// threads or processes (two agents of one project) cannot replace the
     /// file with a copy that lacks their entries. Released on drop.
-    fn write_lock(&self) -> Result<fs::File, String> {
+    fn write_lock(&self) -> Result<crate::core::file_lock::FlockGuard, String> {
         let lock_path = self.path.with_extension("lock");
         if let Some(parent) = lock_path.parent() {
             fs::create_dir_all(parent)
@@ -549,9 +549,8 @@ impl SharedContext {
             .truncate(false)
             .open(&lock_path)
             .map_err(|error| format!("open {}: {error}", lock_path.display()))?;
-        crate::core::file_lock::acquire_exclusive_timeout(&file, WRITE_LOCK_WAIT)
-            .map_err(|error| format!("shared memory is busy: {error}"))?;
-        Ok(file)
+        crate::core::file_lock::FlockGuard::exclusive_timeout(file, WRITE_LOCK_WAIT)
+            .map_err(|error| format!("shared memory is busy: {error}"))
     }
 
     pub fn load(&self) -> Result<Vec<SharedContextEntry>, String> {

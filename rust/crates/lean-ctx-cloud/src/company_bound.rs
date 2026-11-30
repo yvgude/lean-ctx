@@ -124,7 +124,7 @@ pub fn on_policy(store: &CloudStore, instance: &super::state::InstanceRecord) {
     if instance.org_kind.as_deref() != Some("team") || !forbids(store) {
         return;
     }
-    let map = super::vault::VaultMap::load(store.data_dir());
+    let map = super::vault::connected_map(store);
     let _ = record(
         store,
         &company_name(instance),

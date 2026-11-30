@@ -491,7 +491,7 @@ pub fn queue_publish(store: &crate::CloudStore, publish: Publish) -> Result<(), 
         }
         if queue.items.len() >= MAX_QUEUE {
             return Err(CloudError::Local(format!(
-                "{MAX_QUEUE} bus messages are still waiting for LeanCTX Cloud"
+                "{MAX_QUEUE} bus messages are still waiting for the Cloud"
             )));
         }
         queue.items.push(publish);

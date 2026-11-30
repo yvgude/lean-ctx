@@ -6,8 +6,8 @@
 
 use std::sync::atomic::Ordering;
 
-pub use lean_ctx::core::autonomy::{AutonomyState, SearchHistory, should_auto_consolidate};
 use lean_ctx::core::tokens::count_tokens;
+pub use lean_ctx_ext::core::autonomy::{AutonomyState, SearchHistory, should_auto_consolidate};
 
 fn profile_autonomy() -> lean_ctx::core::profiles::ProfileAutonomy {
     lean_ctx::core::profiles::active_profile().autonomy

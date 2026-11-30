@@ -39,8 +39,9 @@ use std::time::{Duration, Instant};
 /// Whether helpers and guards start as this test harness's ignored helper
 /// test (`tests::HELPER_TEST`) instead of the hidden modes of the `lean-ctx`
 /// binary. Always in the Engine's unit tests; under `test-support` only in the
-/// server crate's unit-test harness, which mounts that test at the same path —
-/// never in the `lean-ctx` binary that integration tests spawn.
+/// unit-test harnesses of the server and engine-ext crates, which mount that
+/// test at the same path — never in the `lean-ctx` binary that integration
+/// tests spawn.
 #[cfg(any(test, feature = "test-support"))]
 fn harness_helper() -> bool {
     #[cfg(test)]
@@ -54,7 +55,9 @@ fn harness_helper() -> bool {
             std::env::current_exe()
                 .ok()
                 .and_then(|exe| exe.file_name().map(|n| n.to_string_lossy().into_owned()))
-                .is_some_and(|name| name.starts_with("lean_ctx_server-"))
+                .is_some_and(|name| {
+                    name.starts_with("lean_ctx_server-") || name.starts_with("lean_ctx_ext-")
+                })
         })
     }
 }
@@ -109,7 +112,9 @@ fn guard_host() -> bool {
 /// the sites' own timeout and limit paths only; if such a host process dies,
 /// nothing ends what it had started. This is logged once per process at debug
 /// level.
-pub(crate) fn start_guarded_child(
+// pub only for lean-ctx-engine-ext; not public API
+#[doc(hidden)]
+pub fn start_guarded_child(
     command: &mut std::process::Command,
 ) -> Result<(std::process::Child, Option<CallGuard>), Refusal> {
     if !guard_host() {

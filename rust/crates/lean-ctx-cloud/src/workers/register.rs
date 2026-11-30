@@ -161,10 +161,10 @@ fn worded(code: &str, reason: &str) -> Option<String> {
             "Names may not contain cloud, thinkery, leanctx or moderator. Pick another name.".into()
         }
         ("worker_not_owned", _) => {
-            "worker_not_owned: LeanCTX Cloud has bound this worker id to another instance.".into()
+            "worker_not_owned: the Cloud has bound this worker id to another instance.".into()
         }
         (_, "worker_cap_reached") => {
-            "worker_cap_reached: this instance already has 32 workers on LeanCTX Cloud.".into()
+            "worker_cap_reached: this instance already has 32 workers on the Cloud.".into()
         }
         (_, "presence_key_locked") => "The presence key can only be cleared here; bind a new one with `lean-ctx cloud connect --bind-presence-key`.".into(),
         _ => return None,
@@ -341,7 +341,9 @@ pub fn on_session_end(store: &crate::state::CloudStore) {
 
 /// Register the worker a session attached to, once (E10 on the first
 /// event or bus post, SPEC-ENGINE §3.6), and remember it in the book.
-/// An already registered worker costs no request. Workers the book gave
+/// An already registered worker costs no request, unless it came back
+/// under a name a live sibling holds: then it is renamed (E11,
+/// [`super::reattach_name`]). Workers the book gave
 /// up are retired on Cloud first; one that cannot be retired now (offline,
 /// a Cloud without the route) is recorded and tried again next time, and
 /// the registration goes ahead (Cloud may still have room).
@@ -350,8 +352,18 @@ pub fn ensure_registered(
     attached: &super::attach::LocalWorker,
     card: &WorkerCard,
 ) -> Result<super::attach::LocalWorker, CloudError> {
+    let instance = &session.instance;
+    let renamed = name_to_register(
+        &session.store,
+        &instance.instance_id,
+        &instance.label,
+        attached,
+    );
     if attached.registered_at.is_some() {
-        return Ok(attached.clone());
+        return Ok(match renamed {
+            Some(name) => rename_on_reattach(session, attached, &name),
+            None => attached.clone(),
+        });
     }
     if let Err(error) = retire_evicted(session) {
         session
@@ -359,14 +371,12 @@ pub fn ensure_registered(
             .record_error(&format!("worker retirement: {error}"));
     }
     let keys = InstanceKeys::load(&session.store)?;
-    let instance = &session.instance;
-    let name = attached.name.clone().unwrap_or_else(|| {
-        super::default_name(
-            &instance.label,
-            &super::attach::host_display(&attached.host_app),
-            &attached.role,
-        )
-    });
+    let Some(name) = renamed.or_else(|| attached.name.clone()) else {
+        return Err(CloudError::Local(format!(
+            "{} has no name to register",
+            attached.worker_id
+        )));
+    };
     let reg = Registration {
         instance_id: &instance.instance_id,
         host_app: &attached.host_app,
@@ -378,7 +388,7 @@ pub fn ensure_registered(
     let worker = session.with_client(|client| register(client, &keys, &reg))?;
     if worker.id != attached.worker_id {
         return Err(CloudError::Protocol(format!(
-            "LeanCTX Cloud registered {} for {}",
+            "The Cloud registered {} for {}",
             worker.id, attached.worker_id
         )));
     }
@@ -389,6 +399,59 @@ pub fn ensure_registered(
         Some(entry.clone())
     })?
     .ok_or_else(|| CloudError::Local(format!("{} left the worker book", worker.id)))
+}
+
+/// The name `attached` must (re)register with, or `None` to keep its own
+/// ([`super::reattach_name`] over this instance's book and the live local
+/// sessions). A book or agent registry that cannot be read is logged and
+/// names the worker as if it had no live sibling.
+pub(super) fn name_to_register(
+    store: &crate::state::CloudStore,
+    instance_id: &str,
+    instance_label: &str,
+    attached: &super::attach::LocalWorker,
+) -> Option<String> {
+    let book = super::attach::list(store, instance_id).unwrap_or_else(|error| {
+        tracing::warn!("cloud: worker book unreadable, worker names ignore siblings: {error}");
+        Vec::new()
+    });
+    let live = super::live_keys_for_names();
+    super::reattach_name(instance_label, attached, &book, &live)
+}
+
+/// E11 rename of a registered worker that came back under a name a live
+/// sibling holds (bd 5!678), remembered in the book. A rename Cloud does
+/// not take now (offline) is logged and the worker keeps its name until
+/// the next registration pass.
+fn rename_on_reattach(
+    session: &crate::auth::Session,
+    attached: &super::attach::LocalWorker,
+    name: &str,
+) -> super::attach::LocalWorker {
+    let instance_id = &session.instance.instance_id;
+    let renamed = session
+        .with_client(|client| patch(client, &attached.worker_id, Some(name), None))
+        .and_then(|worker| {
+            super::attach::update_book(&session.store, instance_id, |workers| {
+                let entry = workers.iter_mut().find(|w| w.worker_id == worker.id)?;
+                entry.name = Some(worker.name.clone());
+                Some(entry.clone())
+            })
+        });
+    match renamed {
+        Ok(Some(worker)) => worker,
+        Ok(None) => attached.clone(),
+        Err(error) => {
+            tracing::warn!(
+                "cloud: {} keeps a name a sibling holds: {error}",
+                attached.worker_id
+            );
+            session
+                .store
+                .record_error(&format!("worker rename: {error}"));
+            attached.clone()
+        }
+    }
 }
 
 /// E11: rename and/or a new card.

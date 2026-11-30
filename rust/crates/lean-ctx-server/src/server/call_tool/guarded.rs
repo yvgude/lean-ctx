@@ -77,9 +77,9 @@ fn host_hook_refusal(mut result: CallToolResult) -> CallToolResult {
 /// like a role or policy denial: the call was refused, not answered.
 /// `None` when the call is not blocked.
 fn loop_throttle_refusal(
-    throttle: &lean_ctx::core::loop_detection::ThrottleResult,
+    throttle: &lean_ctx_ext::core::loop_detection::ThrottleResult,
 ) -> Option<CallToolResult> {
-    (throttle.level == lean_ctx::core::loop_detection::ThrottleLevel::Blocked).then(|| {
+    (throttle.level == lean_ctx_ext::core::loop_detection::ThrottleLevel::Blocked).then(|| {
         CallToolResult::error(vec![ContentBlock::text(
             throttle.message.clone().unwrap_or_default(),
         )])
@@ -507,7 +507,9 @@ impl LeanCtxServer {
                 .unwrap_or_else(|| "mcp-agent".to_owned()),
         };
         let payload_fingerprint = request.arguments.as_ref().map_or_else(String::new, |args| {
-            lean_ctx::core::loop_detection::LoopDetector::fingerprint(&Value::Object(args.clone()))
+            lean_ctx_ext::core::loop_detection::LoopDetector::fingerprint(&Value::Object(
+                args.clone(),
+            ))
         });
         let idempotency_key = raw_idempotency_key.map(|key| {
             format!("mcp:{session_id}:{agent_id}:{tool_name}:{payload_fingerprint}:{key}")
@@ -788,7 +790,7 @@ impl LeanCtxServer {
         // throw away. Deferring keeps the briefing intact for the next call.
         let args_fp = args
             .map(|a| {
-                lean_ctx::core::loop_detection::LoopDetector::fingerprint(
+                lean_ctx_ext::core::loop_detection::LoopDetector::fingerprint(
                     &serde_json::Value::Object(a.clone()),
                 )
             })
@@ -796,7 +798,7 @@ impl LeanCtxServer {
         let throttle_result = {
             let semantic_fp = guard_args
                 .map(|args| {
-                    lean_ctx::core::loop_detection::LoopDetector::fingerprint(&Value::Object(
+                    lean_ctx_ext::core::loop_detection::LoopDetector::fingerprint(&Value::Object(
                         args.clone(),
                     ))
                 })
@@ -810,16 +812,16 @@ impl LeanCtxServer {
             if crate::server::dynamic_tools::INTERNAL_HOST_TOOLS.contains(&guard_name) {
                 // A host hook shapes output of a native call the agent already
                 // made; repeating `cargo test` is not a lean-ctx loop (#2089).
-                lean_ctx::core::loop_detection::ThrottleResult::default()
+                lean_ctx_ext::core::loop_detection::ThrottleResult::default()
             } else if let Ok(mut detector) = detector_timeout {
                 let is_search =
-                    lean_ctx::core::loop_detection::LoopDetector::is_search_tool(guard_name);
+                    lean_ctx_ext::core::loop_detection::LoopDetector::is_search_tool(guard_name);
                 let is_search_shell = guard_name == "ctx_shell" && {
                     let cmd = guard_args
                         .and_then(|a| a.get("command"))
                         .and_then(|v| v.as_str())
                         .unwrap_or("");
-                    lean_ctx::core::loop_detection::LoopDetector::is_search_shell_command(cmd)
+                    lean_ctx_ext::core::loop_detection::LoopDetector::is_search_shell_command(cmd)
                 };
 
                 if is_search || is_search_shell {
@@ -843,7 +845,7 @@ impl LeanCtxServer {
                 }
             } else {
                 tracing::warn!("pre-dispatch: loop_detector write-lock timeout (3s), skipping");
-                lean_ctx::core::loop_detection::ThrottleResult::default()
+                lean_ctx_ext::core::loop_detection::ThrottleResult::default()
             }
         };
 
@@ -854,12 +856,13 @@ impl LeanCtxServer {
             ));
         }
 
-        let throttle_warning =
-            if throttle_result.level == lean_ctx::core::loop_detection::ThrottleLevel::Reduced {
-                throttle_result.message.clone()
-            } else {
-                None
-            };
+        let throttle_warning = if throttle_result.level
+            == lean_ctx_ext::core::loop_detection::ThrottleLevel::Reduced
+        {
+            throttle_result.message.clone()
+        } else {
+            None
+        };
 
         // IDE permission inheritance: when enabled, mirror the host IDE's
         // bash/read/edit/grep permission rules onto the matching lean-ctx tool so
@@ -1182,7 +1185,7 @@ impl lean_ctx::core::execution_lifecycle::ExecutionDriver for McpDriver<'_> {
                     })
                     .flatten();
                 let approval = match (shell_command, execute_items) {
-                    (Some(command), _) => Some(self.server.shell_approval(command).await),
+                    (Some(command), _) => Some(self.server.ctx_shell_approval(command).await),
                     (None, Some(items)) => Some(self.server.execute_approval(&items).await),
                     (None, None) => None,
                 };

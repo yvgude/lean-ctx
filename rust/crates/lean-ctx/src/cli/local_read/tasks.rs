@@ -251,10 +251,10 @@ fn linked_address(root: &str) -> Result<String, Failure> {
     if store.instance()?.is_none() {
         return Err(Failure::new(
             Code::NotConnected,
-            "this machine is not connected to LeanCTX Cloud",
+            "this machine is not connected to the Cloud",
         ));
     }
-    lean_ctx_cloud::vault::VaultMap::load(store.data_dir())
+    lean_ctx_cloud::vault::connected_map(&store)
         .for_root(root)
         .map(|r| format!("{}/{}", r.ns, r.name))
         .ok_or_else(|| {

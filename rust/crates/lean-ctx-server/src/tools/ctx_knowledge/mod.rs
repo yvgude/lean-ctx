@@ -1122,7 +1122,7 @@ fn handle_rooms(project_root: &str) -> String {
 
 fn handle_bridge_publish(project_root: &str, session_id: &str) -> String {
     let knowledge = ProjectKnowledge::load_or_create(project_root);
-    let published = lean_ctx::core::knowledge_bridge::KnowledgeBridge::mutate_locked(
+    let published = lean_ctx_ext::core::knowledge_bridge::KnowledgeBridge::mutate_locked(
         &knowledge.project_hash,
         |bridge| {
             (
@@ -1141,7 +1141,8 @@ fn handle_bridge_publish(project_root: &str, session_id: &str) -> String {
 
 fn handle_bridge_pull(project_root: &str, session_id: &str) -> String {
     let project_hash = lean_ctx::core::project_hash::hash_project_root(project_root);
-    let bridge = lean_ctx::core::knowledge_bridge::KnowledgeBridge::load_or_create(&project_hash);
+    let bridge =
+        lean_ctx_ext::core::knowledge_bridge::KnowledgeBridge::load_or_create(&project_hash);
     let entries = bridge.pull(session_id);
     if entries.is_empty() {
         return "No facts available from other agents.".to_string();
@@ -1153,8 +1154,8 @@ fn handle_bridge_pull(project_root: &str, session_id: &str) -> String {
     };
 
     let missing = |target: &ProjectKnowledge,
-                   entry: &lean_ctx::core::knowledge_bridge::BridgeEntry| {
-        let fact = lean_ctx::core::knowledge_bridge::KnowledgeBridge::entry_to_fact(entry);
+                   entry: &lean_ctx_ext::core::knowledge_bridge::BridgeEntry| {
+        let fact = lean_ctx_ext::core::knowledge_bridge::KnowledgeBridge::entry_to_fact(entry);
         let present = target
             .facts
             .iter()
@@ -1209,8 +1210,9 @@ fn handle_bridge_pull(project_root: &str, session_id: &str) -> String {
 
 fn handle_bridge_status(project_root: &str) -> String {
     let knowledge = ProjectKnowledge::load_or_create(project_root);
-    let bridge =
-        lean_ctx::core::knowledge_bridge::KnowledgeBridge::load_or_create(&knowledge.project_hash);
+    let bridge = lean_ctx_ext::core::knowledge_bridge::KnowledgeBridge::load_or_create(
+        &knowledge.project_hash,
+    );
     bridge.summary()
 }
 

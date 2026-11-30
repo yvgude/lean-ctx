@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 use serde::Serialize;
 
-use lean_ctx::core::provenance::{CheckpointRecord, ProvenanceRecord, ProvenanceTracker};
+use lean_ctx_ext::core::provenance::{CheckpointRecord, ProvenanceRecord, ProvenanceTracker};
 
 use super::helpers::detect_project_root_for_dashboard;
 

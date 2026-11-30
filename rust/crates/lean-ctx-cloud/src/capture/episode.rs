@@ -22,8 +22,8 @@ use crate::events::hlc::Stamp;
 use crate::events::{ids, sign};
 use crate::knowledge::screening::Screen;
 use crate::session_ref::SessionRefs;
-use lean_ctx::core::import::git_history::{self, Commit, Kind};
 use lean_ctx::core::session::SessionState;
+use lean_ctx_ext::core::import::git_history::{self, Commit, Kind};
 
 const TEXT_MAX: usize = 300;
 const GOAL_MIN: usize = 8;

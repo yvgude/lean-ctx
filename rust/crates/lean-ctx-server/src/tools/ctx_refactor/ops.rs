@@ -160,7 +160,7 @@ pub(super) fn render_rename_apply(
     for cp in &res.changed_paths {
         match lean_ctx::core::path_resolve::resolve_tool_path(Some(project_root), None, cp) {
             Ok(abs) => {
-                if let Err(error) = lean_ctx::core::cli_cache::invalidate(&abs) {
+                if let Err(error) = lean_ctx_ext::core::cli_cache::invalidate(&abs) {
                     return format!(
                         "ERROR: CACHE_INVALIDATION: files changed but cache eviction failed: {error}"
                     );
@@ -357,7 +357,7 @@ pub(super) fn render_safe_delete_apply(
     for cp in &res.changed_paths {
         match lean_ctx::core::path_resolve::resolve_tool_path(Some(project_root), None, cp) {
             Ok(abs) => {
-                if let Err(error) = lean_ctx::core::cli_cache::invalidate(&abs) {
+                if let Err(error) = lean_ctx_ext::core::cli_cache::invalidate(&abs) {
                     return format!(
                         "ERROR: CACHE_INVALIDATION: files changed but cache eviction failed: {error}"
                     );
@@ -599,7 +599,7 @@ pub(super) fn render_move_apply(
     for cp in &res.changed_paths {
         match lean_ctx::core::path_resolve::resolve_tool_path(Some(project_root), None, cp) {
             Ok(abs) => {
-                if let Err(error) = lean_ctx::core::cli_cache::invalidate(&abs) {
+                if let Err(error) = lean_ctx_ext::core::cli_cache::invalidate(&abs) {
                     return format!(
                         "ERROR: CACHE_INVALIDATION: files changed but cache eviction failed: {error}"
                     );
@@ -773,7 +773,7 @@ pub(super) fn render_inline_apply(
     for cp in &res.changed_paths {
         match lean_ctx::core::path_resolve::resolve_tool_path(Some(project_root), None, cp) {
             Ok(abs) => {
-                if let Err(error) = lean_ctx::core::cli_cache::invalidate(&abs) {
+                if let Err(error) = lean_ctx_ext::core::cli_cache::invalidate(&abs) {
                     return format!(
                         "ERROR: CACHE_INVALIDATION: files changed but cache eviction failed: {error}"
                     );
@@ -948,7 +948,7 @@ pub(super) fn render_reformat(
     for cp in &res.changed_paths {
         match lean_ctx::core::path_resolve::resolve_tool_path(Some(project_root), None, cp) {
             Ok(abs) => {
-                if let Err(error) = lean_ctx::core::cli_cache::invalidate(&abs) {
+                if let Err(error) = lean_ctx_ext::core::cli_cache::invalidate(&abs) {
                     return format!(
                         "ERROR: CACHE_INVALIDATION: files changed but cache eviction failed: {error}"
                     );
@@ -980,7 +980,7 @@ fn render_reformat_command(
     }
     let after = lean_ctx::lsp::format::blake3_of(abs_path).ok();
     let changed = before.is_some() && before != after;
-    if changed && let Err(error) = lean_ctx::core::cli_cache::invalidate(abs_path) {
+    if changed && let Err(error) = lean_ctx_ext::core::cli_cache::invalidate(abs_path) {
         return format!(
             "ERROR: CACHE_INVALIDATION: file changed but cache eviction failed: {error}"
         );

@@ -12,7 +12,7 @@
 
 use serde_json::{Value, json};
 
-use lean_ctx::core::compact_directive;
+use lean_ctx_ext::core::compact_directive;
 
 /// Minimum messages in the span — below this the stub saves nothing.
 const MIN_SPAN_MESSAGES: usize = 3;
@@ -176,8 +176,8 @@ mod tests {
     const SESSION: &str = "agent-compact-test";
 
     fn seeded_directive(keep: usize) {
-        lean_ctx::core::compact_directive::clear(SESSION);
-        lean_ctx::core::compact_directive::create(
+        lean_ctx_ext::core::compact_directive::clear(SESSION);
+        lean_ctx_ext::core::compact_directive::create(
             SESSION,
             keep,
             "SUMMARY: all findings kept.".into(),
@@ -235,7 +235,7 @@ mod tests {
             assert_eq!(foreign, body(&msgs), "{other:?}: untouched");
         }
 
-        assert!(lean_ctx::core::compact_directive::clear(SESSION));
+        assert!(lean_ctx_ext::core::compact_directive::clear(SESSION));
         let mut third = body(&msgs);
         assert_eq!(apply(&mut third, Some(SESSION)), 0);
         assert!(third["messages"][0]["content"].is_string());
@@ -273,6 +273,6 @@ mod tests {
         ]);
         // cached prefix ends at index 1; messages[1] is a tool_result.
         assert_eq!(apply(&mut torn, Some(SESSION)), 0);
-        lean_ctx::core::compact_directive::clear(SESSION);
+        lean_ctx_ext::core::compact_directive::clear(SESSION);
     }
 }

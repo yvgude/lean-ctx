@@ -9,7 +9,7 @@ use std::{
 use lean_ctx_time::LocalDateTime;
 use serde_json::{Value, json};
 
-use lean_ctx::core::{share::copy_to_clipboard, system_info};
+use lean_ctx_ext::core::{share::copy_to_clipboard, system_info};
 use lean_ctx_proxy::pipeline_bench::{BenchmarkReport, run_benchmark};
 
 const REPORTS_DIRECTORY: &str = ".local/share/lean-ctx/reports";

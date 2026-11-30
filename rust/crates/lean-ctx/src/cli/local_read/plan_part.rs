@@ -81,15 +81,15 @@ pub(crate) struct PlanUpdates {
 }
 
 /// The project's enrolled vault id when one is named.
-fn vault_of(data_dir: &Path, root: Option<&str>) -> Result<Option<String>, Failure> {
+fn vault_of(store: &CloudStore, root: Option<&str>) -> Result<Option<String>, Failure> {
     let Some(root) = root else {
         return Ok(None);
     };
-    let record = lean_ctx_cloud::resolution::vault_for_root(data_dir, Path::new(root))?
-        .ok_or_else(|| {
+    let record =
+        lean_ctx_cloud::resolution::vault_for_root(store, Path::new(root))?.ok_or_else(|| {
             Failure::new(
                 Code::NoVault,
-                "this project is not linked to a LeanCTX Cloud vault".to_owned(),
+                "this project is not linked to a Cloud vault".to_owned(),
             )
         })?;
     Ok(Some(record.vault_id))
@@ -137,18 +137,20 @@ fn reader_of(via: Via) -> Result<Reader, Failure> {
 
 fn read(root: Option<String>, reader: Reader) -> Result<PlanUpdates, Failure> {
     let store = CloudStore::open()?;
-    let only = vault_of(store.data_dir(), root.as_deref())?;
-    let addresses: BTreeMap<String, String> =
-        lean_ctx_cloud::resolution::current_view(store.data_dir())
-            .vaults
-            .values()
-            .map(|r| {
-                (
-                    r.vault_id.clone(),
-                    lean_ctx_cloud::bus::relay_v2::address_of(r),
-                )
-            })
-            .collect();
+    let only = vault_of(&store, root.as_deref())?;
+    let addresses: BTreeMap<String, String> = lean_ctx_cloud::resolution::current_view(
+        store.data_dir(),
+        lean_ctx_cloud::vault::connected_scope(&store).as_deref(),
+    )
+    .vaults
+    .values()
+    .map(|r| {
+        (
+            r.vault_id.clone(),
+            lean_ctx_cloud::bus::relay_v2::address_of(r),
+        )
+    })
+    .collect();
     let docs = plan_view::kept_plans(store.data_dir());
     let store = match reader {
         Reader::App => DirectiveStore::load_for_app(),

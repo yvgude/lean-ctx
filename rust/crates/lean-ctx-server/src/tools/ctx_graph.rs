@@ -417,6 +417,12 @@ fn handle_impact(path: Option<&str>, root: &str) -> String {
     let gp = &open.provider;
 
     let rel_target = graph_index::graph_relative_key(target, root);
+    if Path::new(&rel_target)
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("rs"))
+    {
+        return rust_impact(target, &rel_target, gp);
+    }
     let module_prefixes = file_path_to_module_prefixes(&rel_target, root, gp);
 
     // Direct importers come from two complementary lookups, merged + deduped:
@@ -480,6 +486,117 @@ fn handle_impact(path: Option<&str>, root: &str) -> String {
         }
     }
 
+    let tokens = count_tokens(&result);
+    format!("{result}[ctx_graph impact: {tokens} tok]")
+}
+
+/// Transitive dependents listed by name; the rest are counted.
+const RUST_IMPACT_TRANSITIVE_SHOWN: usize = 50;
+
+/// Impact of a Rust file from its structurally resolved edges (gh-2269):
+/// `import` edges name the file that defines a used item, `module` edges the
+/// file that declares `mod x;`. A file outside every crate's module tree, or a
+/// crate root, has no resolved users, so its dependents are reported as
+/// unknown rather than as none.
+fn rust_impact(target: &str, rel_target: &str, gp: &GraphProvider) -> String {
+    let shown = lean_ctx::core::protocol::shorten_path(target);
+    let edges: Vec<_> = gp
+        .edges()
+        .into_iter()
+        .filter(|e| {
+            (e.kind == "import" || e.kind == "module")
+                && Path::new(&e.to)
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("rs"))
+        })
+        .collect();
+
+    let declared = edges
+        .iter()
+        .any(|e| e.kind == "module" && e.to == rel_target);
+    let declares_children = edges
+        .iter()
+        .any(|e| e.kind == "module" && e.from == rel_target);
+    if let Some(reason) =
+        graph_index::rust_modules::unresolved_dependents_reason(declared, declares_children)
+    {
+        return format!(
+            "Dependents of {shown}: unknown — {reason}. {}",
+            graph_index::rust_modules::UNKNOWN_DEPENDENTS_ADVICE
+        );
+    }
+
+    let mut reverse: HashMap<&str, Vec<&str>> = HashMap::new();
+    for e in &edges {
+        reverse
+            .entry(e.to.as_str())
+            .or_default()
+            .push(e.from.as_str());
+    }
+    let mut direct: Vec<(&str, &str)> = edges
+        .iter()
+        .filter(|e| e.to == rel_target && e.from != rel_target)
+        .map(|e| (e.from.as_str(), e.kind.as_str()))
+        .collect();
+    direct.sort_unstable();
+    direct.dedup_by(|a, b| a.0 == b.0);
+
+    let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    seen.insert(rel_target);
+    let mut queue: std::collections::VecDeque<&str> = std::collections::VecDeque::new();
+    for (file, _) in &direct {
+        if seen.insert(file) {
+            queue.push_back(file);
+        }
+    }
+    let mut transitive: Vec<&str> = Vec::new();
+    while let Some(file) = queue.pop_front() {
+        for &from in reverse.get(file).into_iter().flatten() {
+            if seen.insert(from) {
+                transitive.push(from);
+                queue.push_back(from);
+            }
+        }
+    }
+    transitive.sort_unstable();
+
+    let mut result = format!(
+        "Impact of {shown} ({} direct, {} transitive):\n\nDirect ({}):\n",
+        direct.len(),
+        transitive.len(),
+        direct.len()
+    );
+    for (file, kind) in &direct {
+        let note = if *kind == "module" {
+            " (mod declaration)"
+        } else {
+            ""
+        };
+        result.push_str(&format!(
+            "  {}{note}\n",
+            lean_ctx::core::protocol::shorten_path(file)
+        ));
+    }
+    if declares_children && rel_target.ends_with("mod.rs") {
+        result.push_str(
+            "Note: facade module; uses of the items it re-exports are recorded against the defining files.\n",
+        );
+    }
+    if !transitive.is_empty() {
+        result.push_str(&format!("\nTransitive ({}):\n", transitive.len()));
+        for file in transitive.iter().take(RUST_IMPACT_TRANSITIVE_SHOWN) {
+            result.push_str(&format!(
+                "  {}\n",
+                lean_ctx::core::protocol::shorten_path(file)
+            ));
+        }
+        if transitive.len() > RUST_IMPACT_TRANSITIVE_SHOWN {
+            result.push_str(&format!(
+                "  … and {} more\n",
+                transitive.len() - RUST_IMPACT_TRANSITIVE_SHOWN
+            ));
+        }
+    }
     let tokens = count_tokens(&result);
     format!("{result}[ctx_graph impact: {tokens} tok]")
 }
@@ -911,6 +1028,148 @@ mod gdscript_p0_tests {
         assert!(out.contains("_ready"), "bare symbol should resolve: {out}");
         assert!(!out.contains("Invalid symbol spec"), "got: {out}");
         assert!(!out.to_lowercase().contains("not found"), "got: {out}");
+        lean_ctx::test_env::remove_var("LEAN_CTX_DATA_DIR");
+    }
+}
+
+/// Rust impact from structurally resolved module paths (gh-2269): direct and
+/// transitive dependents are listed apart, an undeclared file reports its
+/// dependents as unknown, and `status` names the last scan.
+#[cfg(test)]
+mod rust_impact_tests {
+    use super::*;
+
+    fn write(root: &std::path::Path, rel: &str, content: &str) {
+        let p = root.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, content).unwrap();
+    }
+
+    fn rust_fixture() -> (tempfile::TempDir, String) {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let data = tmp.path().join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        lean_ctx::test_env::set_var("LEAN_CTX_DATA_DIR", data.to_string_lossy().to_string());
+
+        let proj = tmp.path().join("ws");
+        write(
+            &proj,
+            "Cargo.toml",
+            "[package]\nname = \"demo-core\"\nversion = \"0.1.0\"\n",
+        );
+        write(
+            &proj,
+            "src/lib.rs",
+            "pub mod store;\npub mod api;\npub mod cli;\n",
+        );
+        write(
+            &proj,
+            "src/store.rs",
+            "pub struct Store;\n\npub fn open() -> Store {\n    Store\n}\n",
+        );
+        write(
+            &proj,
+            "src/api.rs",
+            "use crate::store::{open, Store};\n\npub fn serve() -> Store {\n    open()\n}\n",
+        );
+        write(
+            &proj,
+            "src/cli.rs",
+            "pub fn run() {\n    let _ = super::api::serve();\n}\n",
+        );
+        write(
+            &proj,
+            "src/notes.rs",
+            "// crate::store::open is mentioned only here.\npub fn unused() {}\n",
+        );
+        (tmp, proj.to_string_lossy().to_string())
+    }
+
+    #[test]
+    fn impact_separates_direct_and_transitive_rust_dependents() {
+        let _lock = lean_ctx::core::data_dir::test_env_lock();
+        let (_tmp, root) = rust_fixture();
+        let _ = handle_build(&root);
+        let out = handle_impact(Some("src/store.rs"), &root);
+        let (direct, transitive) = out.split_once("Transitive").unwrap_or((out.as_str(), ""));
+        assert!(out.contains("(2 direct, 1 transitive)"), "{out}");
+        assert!(direct.contains("api.rs"), "api.rs uses store: {out}");
+        assert!(direct.contains("lib.rs (mod declaration)"), "{out}");
+        assert!(!direct.contains("cli.rs"), "cli.rs is transitive: {out}");
+        assert!(transitive.contains("cli.rs"), "{out}");
+        assert!(!out.contains("notes.rs"), "comment-only mention: {out}");
+        lean_ctx::test_env::remove_var("LEAN_CTX_DATA_DIR");
+    }
+
+    #[test]
+    fn impact_of_unresolved_rust_file_is_unknown_not_none() {
+        let _lock = lean_ctx::core::data_dir::test_env_lock();
+        let (_tmp, root) = rust_fixture();
+        let _ = handle_build(&root);
+        for file in ["src/notes.rs", "src/lib.rs"] {
+            let out = handle_impact(Some(file), &root);
+            assert!(out.contains("unknown"), "{file}: {out}");
+            assert!(!out.contains("No files depend"), "{file}: {out}");
+        }
+        lean_ctx::test_env::remove_var("LEAN_CTX_DATA_DIR");
+    }
+
+    /// `ctx_impact build` writes the property graph that `ctx_graph impact`
+    /// then serves: its Rust edges come from the same module resolution as
+    /// `ctx_graph build`, so every Rust answer is identical either way.
+    #[test]
+    fn impact_after_ctx_impact_build_matches_graph_build() {
+        let _lock = lean_ctx::core::data_dir::test_env_lock();
+        let (_tmp, root) = rust_fixture();
+        let files = [
+            "src/store.rs",
+            "src/api.rs",
+            "src/cli.rs",
+            "src/lib.rs",
+            "src/notes.rs",
+        ];
+        let _ = handle_build(&root);
+        let after_graph_build: Vec<String> = files
+            .iter()
+            .map(|f| handle_impact(Some(f), &root))
+            .collect();
+
+        let built = crate::tools::ctx_impact::handle("build", None, &root, None, Some("text"));
+        assert!(!built.contains("ERROR"), "{built}");
+        let open = graph_provider::open_or_build(&root).expect("graph");
+        let pg = lean_ctx::core::property_graph::CodeGraph::open(&root).expect("pg");
+        assert_eq!(
+            open.source,
+            graph_provider::GraphProviderSource::PropertyGraph,
+            "ctx_graph must serve the graph ctx_impact wrote (outdated={}, nodes={:?}, edges={:?}, files={:?})",
+            lean_ctx::core::property_graph::engine_outdated(&root),
+            pg.node_count().ok(),
+            pg.edge_count().ok(),
+            pg.file_catalog_count().ok(),
+        );
+        drop(pg);
+        drop(open);
+        for (file, expected) in files.iter().zip(&after_graph_build) {
+            assert_eq!(&handle_impact(Some(file), &root), expected, "{file}");
+        }
+        assert!(after_graph_build[0].contains("(2 direct, 1 transitive)"));
+        lean_ctx::test_env::remove_var("LEAN_CTX_DATA_DIR");
+    }
+
+    #[test]
+    fn status_reports_last_scan() {
+        let _lock = lean_ctx::core::data_dir::test_env_lock();
+        let (_tmp, root) = rust_fixture();
+        let _ = handle_build(&root);
+        let out = handle_status(&root);
+        let line = out
+            .lines()
+            .find(|l| l.starts_with("Last scan:"))
+            .unwrap_or_default();
+        assert!(
+            line.trim_start_matches("Last scan:").trim().len() >= 10,
+            "Last scan must be set: {out}"
+        );
         lean_ctx::test_env::remove_var("LEAN_CTX_DATA_DIR");
     }
 }

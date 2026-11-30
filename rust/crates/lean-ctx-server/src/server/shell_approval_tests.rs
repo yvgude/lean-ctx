@@ -545,7 +545,7 @@ mod over_mcp {
         let server = LeanCtxServer::new_with_project_root(Some(root));
         let (server_io, client_io) = tokio::io::duplex(1 << 16);
         tokio::spawn(async move {
-            if let Ok(running) = server.serve(server_io).await {
+            if let Ok(running) = Box::pin(server.serve(server_io)).await {
                 let _ = running.waiting().await;
             }
         });

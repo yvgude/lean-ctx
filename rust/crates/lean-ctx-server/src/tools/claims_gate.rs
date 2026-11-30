@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The edit tools' entry to the one pre-edit hook ([`lean_ctx::core::pre_edit`]):
-//! unit claims ([`lean_ctx::core::unit_claims`]) and decisions
-//! ([`lean_ctx::core::decisions`]).
+//! The edit tools' entry to the one pre-edit hook ([`lean_ctx_ext::core::pre_edit`]):
+//! unit claims ([`lean_ctx_ext::core::unit_claims`]) and decisions
+//! ([`lean_ctx_ext::core::decisions`]).
 //!
 //! A tool handler runs its body inside [`scoped`], which records the
 //! project and the editing agent for the current thread. Every write site
@@ -16,7 +16,7 @@ use std::path::Path;
 use rmcp::ErrorData;
 
 use crate::server::tool_trait::{ToolContext, ToolOutput};
-use lean_ctx::core::pre_edit::{self, PreEditInput, Severity};
+use lean_ctx_ext::core::pre_edit::{self, PreEditInput, Severity};
 
 struct EditScope {
     project_root: String,

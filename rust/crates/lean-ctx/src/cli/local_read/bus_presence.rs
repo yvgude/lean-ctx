@@ -186,9 +186,7 @@ pub(crate) fn build(args: &[String]) -> Result<PresenceList, Failure> {
         super::super::agent_cmd::agent_liveness(a, now, &identities)
     });
     let store = lean_ctx_cloud::CloudStore::open().ok();
-    let vaults = store
-        .as_ref()
-        .map(|s| lean_ctx_cloud::vault::VaultMap::load(s.data_dir()));
+    let vaults = store.as_ref().map(lean_ctx_cloud::vault::connected_map);
     place(&mut agents, &this_instance(store.as_ref()), |root| {
         vaults
             .as_ref()?

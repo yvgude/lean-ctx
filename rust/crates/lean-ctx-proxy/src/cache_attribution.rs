@@ -29,7 +29,7 @@ use serde_json::Value;
 
 use super::cold_prefix;
 
-pub use lean_ctx::core::proxy_cache_attribution::{CacheAttribution, CacheOutcome, snapshot};
+pub use lean_ctx_ext::core::proxy_cache_attribution::{CacheAttribution, CacheOutcome, snapshot};
 
 /// Hard cap on tracked conversations so a long-lived proxy can't grow the
 /// last-prefix map without bound; the oldest entry is evicted past this.
@@ -113,7 +113,7 @@ pub fn record_request(messages: &[Value], cached: usize) -> Option<CacheOutcome>
         }
         outcome
     };
-    lean_ctx::core::proxy_cache_attribution::record_outcome(outcome);
+    lean_ctx_ext::core::proxy_cache_attribution::record_outcome(outcome);
     Some(outcome)
 }
 

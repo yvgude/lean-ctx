@@ -199,7 +199,7 @@ fn short(sha: &str) -> &str {
 fn missing_text(number: u64, missing: &Missing) -> String {
     match missing {
         Missing::Cloud(what) => format!(
-            "not supported by LeanCTX Cloud yet: this LeanCTX Cloud server's view of process task #{number} carries no {what}, which G6 needs; nothing was sent"
+            "not supported by the Cloud yet: this Cloud server's view of process task #{number} carries no {what}, which G6 needs; nothing was sent"
         ),
         Missing::Local(what) => format!(
             "task #{number}: this Instance has no record of {what} (claim the task again from this checkout); nothing was sent"
@@ -418,19 +418,19 @@ pub(crate) fn verify_gate(task: &TaskV1, repo: &Path, work: &Path) -> Result<(),
     let number = task.number;
     let record = task.process_gate.as_ref().and_then(|g| g.g6.as_ref()).ok_or_else(|| {
         refused(format!(
-            "not supported by LeanCTX Cloud yet: this LeanCTX Cloud server serves no G6 record for process task #{number}, and a verify needs a green one; nothing was sent"
+            "not supported by the Cloud yet: this Cloud server serves no G6 record for process task #{number}, and a verify needs a green one; nothing was sent"
         ))
     })?;
     match record.green() {
         Ok(()) => {}
         Err(NotGreen::NoCi) => {
             return Err(refused(format!(
-                "not supported by LeanCTX Cloud yet: LeanCTX Cloud's G6 record for process task #{number} carries no ci, and a pass needs a green pipeline for the judged commit (§5.1); nothing was sent"
+                "not supported by the Cloud yet: the Cloud's G6 record for process task #{number} carries no ci, and a pass needs a green pipeline for the judged commit (§5.1); nothing was sent"
             )));
         }
         Err(NotGreen::Red(why)) => {
             return Err(refused(format!(
-                "task #{number}: verify needs a green G6 record; LeanCTX Cloud's is {}; nothing was sent",
+                "task #{number}: verify needs a green G6 record; the Cloud's is {}; nothing was sent",
                 cloud_record_text(record, &why)
             )));
         }

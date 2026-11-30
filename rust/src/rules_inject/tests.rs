@@ -926,18 +926,8 @@ fn pi_and_antigravity_rules_land_in_their_loaded_agents_md() {
     let note = pi.find("ctx_grep(pattern, path)").expect("Pi tool names");
     assert!(note < pi.find(END_MARK).unwrap(), "inside the block: {pi}");
     assert!(pi.contains("ctx_find(pattern, path)"), "{pi}");
-    // `rules diff` must call the block `rules sync` just wrote current, or the
-    // user is told to sync forever.
-    let drift = crate::core::contextops::drift::detect_drift(home);
-    let pi_drift = drift
-        .iter()
-        .find(|report| report.target == "Pi Coding Agent")
-        .expect("Pi in the drift report");
-    assert_eq!(
-        pi_drift.status,
-        crate::core::contextops::DriftStatus::InSync,
-        "{pi_drift:?}"
-    );
+    // That `rules diff` then reports this block as current is tested next to
+    // the drift check (lean-ctx-engine-ext, `core::contextops`).
     let antigravity = std::fs::read_to_string(home.join(".gemini/AGENTS.md")).unwrap();
     assert!(!antigravity.contains("ctx_grep"), "{antigravity}");
 }

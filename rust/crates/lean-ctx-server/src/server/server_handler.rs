@@ -32,6 +32,10 @@ fn restore_tool_meta(
 /// violation and drops the entire tool set ("connected, but no tools"). The
 /// `resources`/`prompts` surfaces stay client-gated so we never advertise a
 /// surface the connected client cannot use.
+///
+/// The MCP Tasks extension (SEP-2663) is always declared: it is negotiated per
+/// request, and only a request that declares it may receive a task handle for a
+/// `ctx_shell` background job (`shell_tasks`, GH #1722).
 fn server_capabilities(resources: bool, prompts: bool) -> ServerCapabilities {
     match (resources, prompts) {
         (true, true) => ServerCapabilities::builder()
@@ -40,21 +44,25 @@ fn server_capabilities(resources: bool, prompts: bool) -> ServerCapabilities {
             .enable_resources()
             .enable_resources_subscribe()
             .enable_prompts()
+            .enable_tasks()
             .build(),
         (true, false) => ServerCapabilities::builder()
             .enable_tools()
             .enable_tool_list_changed()
             .enable_resources()
             .enable_resources_subscribe()
+            .enable_tasks()
             .build(),
         (false, true) => ServerCapabilities::builder()
             .enable_tools()
             .enable_tool_list_changed()
             .enable_prompts()
+            .enable_tasks()
             .build(),
         (false, false) => ServerCapabilities::builder()
             .enable_tools()
             .enable_tool_list_changed()
+            .enable_tasks()
             .build(),
     }
 }
@@ -313,7 +321,7 @@ impl LeanCtxServer {
                 // Enforce the on-disk budget: prune accumulated quarantined BM25
                 // indexes and cap the archive FTS DB (#2364). Silent (tracing
                 // only) so it never corrupts the MCP stdio protocol.
-                let _ = lean_ctx::core::storage_maintenance::run_quiet();
+                let _ = lean_ctx_ext::core::storage_maintenance::run_quiet();
             }
             drop(maintenance);
 
@@ -819,9 +827,17 @@ impl ServerHandler for LeanCtxServer {
 
         // GH #1418: agents sometimes call resources/read with file:// URIs
         // instead of ctx_read — serve the file directly rather than erroring.
+        // The session's own boundary, exactly as a ctx_read in it would see it
+        // (GHSA-836r-2hg2-j56w): no project root means no file outside the
+        // session's extra roots.
+        drop(ledger);
         let session = self.session.read().await;
-        let root = session.project_root.as_deref();
-        match file_resource::read_file_resource(&request.uri, root, &session.extra_roots) {
+        match file_resource::read_file_resource(
+            &request.uri,
+            session.project_root.as_deref(),
+            session.shell_cwd.as_deref(),
+            &session.extra_roots,
+        ) {
             Ok(contents) => Ok(rmcp::model::ReadResourceResult::new(contents).into()),
             Err(file_resource::FileResourceError::NotAFilePath) => {
                 Err(rmcp::ErrorData::resource_not_found(
@@ -849,6 +865,13 @@ impl ServerHandler for LeanCtxServer {
         let ledger_entry =
             lean_ctx::core::request_ledger::begin(&format!("tools/call:{}", request.name.as_ref()));
         restore_tool_meta(&mut request, &context.meta);
+        // GH #1722 / SEP-2663: only a request that declared the tasks
+        // extension may receive a task handle; every other client keeps the
+        // unchanged launch acknowledgement.
+        let task_eligible = context
+            .client_capabilities()
+            .is_some_and(|caps| caps.supports_tasks())
+            && crate::server::shell_tasks::is_task_candidate(&request);
 
         let progress_token = request
             .meta
@@ -864,7 +887,7 @@ impl ServerHandler for LeanCtxServer {
             .arguments
             .as_ref()
             .map(|a| {
-                lean_ctx::core::loop_detection::LoopDetector::fingerprint(
+                lean_ctx_ext::core::loop_detection::LoopDetector::fingerprint(
                     &serde_json::Value::Object(a.clone()),
                 )
             })
@@ -943,7 +966,42 @@ impl ServerHandler for LeanCtxServer {
             }
             _ => lean_ctx::core::request_ledger::Outcome::Errored,
         });
+        if task_eligible
+            && let Ok(done) = &result
+            && let Some(task) = crate::server::shell_tasks::materialize(done)
+        {
+            return Ok(rmcp::model::CallToolResponse::Task(task));
+        }
         result.map(Into::into)
+    }
+
+    async fn get_task(
+        &self,
+        request: rmcp::model::GetTaskParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<rmcp::model::GetTaskResult, ErrorData> {
+        self.ensure_handshake(&context).await;
+        let rights = crate::server::shell_tasks::request_rights(&context);
+        crate::server::shell_tasks::get(self, &request.task_id, rights).await
+    }
+
+    async fn update_task(
+        &self,
+        request: rmcp::model::UpdateTaskParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<(), ErrorData> {
+        self.ensure_handshake(&context).await;
+        crate::server::shell_tasks::update(&request.task_id)
+    }
+
+    async fn cancel_task(
+        &self,
+        request: rmcp::model::CancelTaskParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<(), ErrorData> {
+        self.ensure_handshake(&context).await;
+        let rights = crate::server::shell_tasks::request_rights(&context);
+        crate::server::shell_tasks::cancel(self, &request.task_id, rights).await
     }
 
     async fn on_roots_list_changed(

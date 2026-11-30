@@ -47,6 +47,7 @@ pub mod profiles;
 pub mod receipts_v2;
 pub mod root_cert;
 pub mod status;
+pub mod task_evidence;
 pub mod tasks;
 pub mod telemetry;
 pub mod usage;
@@ -85,6 +86,9 @@ pub fn same_cloud_origin(a: &str, b: &str) -> bool {
 }
 /// Path prefix of every engine-facing route.
 pub const CLOUD_API_PREFIX: &str = "/v1";
+/// The schema of a `GET /v1/capabilities` answer (C0 `capabilities.response.json`);
+/// an answer of another schema announces no feature.
+pub const CAPABILITIES_SCHEMA: &str = "leanctx.cloud.capabilities/v1";
 /// OAuth-style client id the engine sends in the device flow.
 pub const CLOUD_ENGINE_CLIENT_ID: &str = "lean-ctx-engine";
 

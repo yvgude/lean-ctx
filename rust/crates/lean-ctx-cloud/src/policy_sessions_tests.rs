@@ -72,7 +72,7 @@ fn an_applied_policy_is_reported_once_per_version_with_its_live_sessions() {
     );
     assert!(
         applied_frame(dir.path(), now()).is_none(),
-        "not acknowledged by LeanCTX Cloud yet"
+        "not acknowledged by the Cloud yet"
     );
     ack(dir.path(), 7, "acked");
     let (frame, reported) = applied_frame(dir.path(), now()).expect("acked: reported");

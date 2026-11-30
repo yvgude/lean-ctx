@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-use lean_ctx::core::instruction_compiler::{self, CompileOptions};
+use lean_ctx_ext::core::instruction_compiler::{self, CompileOptions};
 use lean_ctx_server::tools::CrpMode;
 
 pub(crate) fn cmd_instructions(args: &[String]) {

@@ -3,9 +3,10 @@
 //! command-line read enforces against it.
 //!
 //! The root comes from `--root`/`--project-root`, then `LEAN_CTX_PROJECT_ROOT`
-//! (reconciled with the working directory, AP04-G10), then the git root above
+//! (reconciled with the working directory, AP04-G10), then [`project_root_of`]
 //! the working directory. Shared by the CLI commands, the daemon client and the
-//! shell-hook rewriters, so every entry point names the same project.
+//! shell-hook rewriters, so every entry point names the same project; the MCP
+//! server derives its startup root with the same [`project_root_of`] (#1315).
 
 use std::path::Path;
 
@@ -30,7 +31,8 @@ fn require_project_root_in(cwd: Option<&Path>) -> Result<String, String> {
     Ok(root)
 }
 
-fn detect_project_root_in(args: &[String], cwd: Option<&Path>) -> String {
+/// [`detect_project_root`] for an explicit working directory.
+pub fn detect_project_root_in(args: &[String], cwd: Option<&Path>) -> String {
     let mut it = args.iter().peekable();
     while let Some(a) = it.next() {
         if let Some(v) = a.strip_prefix("--root=")
@@ -51,7 +53,12 @@ fn detect_project_root_in(args: &[String], cwd: Option<&Path>) -> String {
             return normalize_explicit_root(v);
         }
     }
-    let cwd_root = cwd.map(|cwd| promote_to_git_root(&cwd.to_string_lossy()));
+    let cwd_root = cwd.map(|cwd| {
+        project_root_of(cwd)
+            .unwrap_or_else(|| crate::core::pathutil::safe_canonicalize_or_self(cwd))
+            .to_string_lossy()
+            .into_owned()
+    });
     if let Ok(root) = std::env::var("LEAN_CTX_PROJECT_ROOT")
         && !root.trim().is_empty()
     {
@@ -82,6 +89,32 @@ fn expand_home(path: &str) -> String {
         );
     }
     path.to_string()
+}
+
+/// #1315: the project `path` belongs to, for the CLI and the MCP server alike
+/// — the nearest git root at or above it, else the outermost directory with a
+/// project marker (`Cargo.toml`, `package.json`, …; #1437: a monorepo
+/// sub-package is not its own project). A broad root (`~` as a dotfiles
+/// repository, `/`, an agent directory) never counts, and the walk continues
+/// past it. The result is canonical, so every entry point keys the
+/// project-scoped stores (local tasks, agent registry) on the same directory.
+/// `None` when no directory above `path` is a project.
+pub fn project_root_of(path: &Path) -> Option<std::path::PathBuf> {
+    let start = if path.is_dir() { path } else { path.parent()? };
+    let start = crate::core::pathutil::safe_canonicalize_or_self(start);
+    let mut outermost_marker = None;
+    for dir in start.ancestors() {
+        if !crate::core::pathutil::has_project_marker(dir)
+            || crate::core::pathutil::is_broad_or_unsafe_root(dir)
+        {
+            continue;
+        }
+        if dir.join(".git").exists() {
+            return Some(dir.to_path_buf());
+        }
+        outermost_marker = Some(dir.to_path_buf());
+    }
+    outermost_marker
 }
 
 pub fn promote_to_git_root(path: &str) -> String {

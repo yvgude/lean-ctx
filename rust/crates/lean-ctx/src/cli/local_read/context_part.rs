@@ -641,10 +641,10 @@ pub(crate) struct SecurityDoc {
 }
 
 pub(crate) fn security_doc(
-    posture: &lean_ctx::core::security_posture::SecurityPosture,
+    posture: &lean_ctx_ext::core::security_posture::SecurityPosture,
     allow_paths_count: usize,
 ) -> SecurityDoc {
-    use lean_ctx::core::security_posture::JailState;
+    use lean_ctx_ext::core::security_posture::JailState;
     let (path_jail, jail_detail, relaxed_by) = match &posture.jail {
         JailState::Enforced => ("enforced", None, Vec::new()),
         JailState::Relaxed(by) => ("relaxed", None, by.clone()),
@@ -666,7 +666,7 @@ pub(crate) fn security_doc(
 
 fn build_security() -> SecurityDoc {
     security_doc(
-        &lean_ctx::core::security_posture::SecurityPosture::detect(),
+        &lean_ctx_ext::core::security_posture::SecurityPosture::detect(),
         lean_ctx::core::config::Config::load().allow_paths.len(),
     )
 }
@@ -1348,8 +1348,8 @@ mod tests {
 
     #[test]
     fn security_status_shows_switches_not_paths() {
-        use lean_ctx::core::security_posture::{JailState, SecurityPosture};
         use lean_ctx::core::shell_allowlist::ShellSecurity;
+        use lean_ctx_ext::core::security_posture::{JailState, SecurityPosture};
         let posture = SecurityPosture {
             jail: JailState::Relaxed(vec!["LEAN_CTX_ALLOW_PATH".into()]),
             shell: ShellSecurity::Enforce,

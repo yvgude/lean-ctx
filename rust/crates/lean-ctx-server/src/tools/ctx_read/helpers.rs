@@ -21,7 +21,7 @@ pub(super) fn find_similar_and_update_semantic_index(path: &str, content: &str) 
     let project_root = detect_project_root(path);
     let session_id = format!("{}", std::process::id());
     let mut index =
-        lean_ctx::core::semantic_cache::SemanticCacheIndex::load_or_create(&project_root);
+        lean_ctx_ext::core::semantic_cache::SemanticCacheIndex::load_or_create(&project_root);
 
     let similar = index.find_similar(content, 0.7);
     let relevant: Vec<_> = similar

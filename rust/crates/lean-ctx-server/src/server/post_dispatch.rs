@@ -88,7 +88,7 @@ impl LeanCtxServer {
             };
 
             if let Some(root) = project_root
-                && lean_ctx::core::autonomy::should_auto_consolidate(&self.autonomy, calls)
+                && lean_ctx_ext::core::autonomy::should_auto_consolidate(&self.autonomy, calls)
             {
                 let root_clone = root.clone();
                 // Imports this server's own session, never the project's

@@ -114,6 +114,16 @@ pub fn host_display(host_app: &str) -> String {
     }
 }
 
+/// The host app as people name it in a worker name, or `None` when the
+/// engine could not tell the app (`mcp-client:unknown`, an empty or
+/// `unknown` host): a name then leaves the app out instead of saying
+/// "unknown" (rc4-39).
+pub fn named_host_display(host_app: &str) -> Option<String> {
+    let shown = host_display(host_app.trim());
+    let shown = shown.trim();
+    (!shown.is_empty() && !shown.eq_ignore_ascii_case("unknown")).then(|| shown.to_string())
+}
+
 /// A durable worker of this instance as the engine remembers it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LocalWorker {
@@ -335,14 +345,23 @@ fn live_sessions() -> Result<LiveSessions, CloudError> {
     Ok(live)
 }
 
+/// The `(host_app, role)` keys of every active local session
+/// ([`agent_worker_key`]); an unreadable agent registry is an error.
+pub fn live_worker_keys() -> Result<BTreeSet<(String, String)>, CloudError> {
+    Ok(live_sessions()?.in_use)
+}
+
 /// The `(host_app, role)` of the worker a local presence speaks as: the
 /// host app from its transport or agent type, and its `ctx_agent` role
 /// made per session when the launching app named one
 /// ([`super::session_role`]). Two sessions of one role on one instance are
 /// two agents on Cloud; a subagent in the same session with the same role
-/// is the same agent.
+/// is the same agent. A subagent has no transport of its own: it is told
+/// by the client of the connection it shares with its parent
+/// (`parent_client`), so a subagent of an app outside the host table
+/// (`mcp-client:Zed`) runs under its parent's app, never `unknown`.
 pub fn agent_worker_key(agent: &lean_ctx::core::agents::AgentEntry) -> (String, String) {
-    let transport = agent.transport.as_ref();
+    let transport = agent.transport.as_ref().or(agent.parent_client.as_ref());
     let host = detect_host_app(
         transport.map(|t| t.host.as_str()),
         Some(agent.agent_type.as_str()),

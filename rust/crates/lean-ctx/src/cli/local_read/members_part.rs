@@ -145,11 +145,11 @@ pub(crate) fn refusal(status: u16, body: &Value) -> Failure {
     match code {
         "unauthorized" | "lease_expired" | "instance_revoked" => Failure::new(
             Code::NotConnected,
-            "LeanCTX Cloud no longer accepts this machine's connection; run `lean-ctx cloud connect`",
+            "The Cloud no longer accepts this machine's connection; run `lean-ctx cloud connect`",
         ),
         "step_up_required" => Failure::new(
             Code::Forbidden,
-            "LeanCTX Cloud asks the person to confirm this on the LeanCTX Cloud web",
+            "The Cloud asks the person to confirm this on the Cloud website",
         )
         .with_reason("step_up_required"),
         "plan_required" => {
@@ -159,15 +159,15 @@ pub(crate) fn refusal(status: u16, body: &Value) -> Failure {
             Code::Forbidden,
             "the person this machine is linked to may not see the team's members",
         ),
-        "not_found" => Failure::new(Code::NotFound, "LeanCTX Cloud does not know this team"),
+        "not_found" => Failure::new(Code::NotFound, "The Cloud does not know this team"),
         "upgrade_required" => super::decisions_part::upgrade_refusal(body),
         _ if status == 429 || code == "rate_limited" || code == "members_read_instance" => {
             let message = match body["error"]["retry_after_s"].as_u64() {
                 Some(s) => format!(
-                    "LeanCTX Cloud asks to retry in {} s",
+                    "The Cloud asks to try again in {} s",
                     s.min(lean_ctx_cloud::error::RETRY_AFTER_CAP_S)
                 ),
-                None => "LeanCTX Cloud asks to retry later".to_owned(),
+                None => "The Cloud asks to try again later".to_owned(),
             };
             let held = Failure::new(Code::RateLimited, message);
             if code == "members_read_instance" {
@@ -183,13 +183,13 @@ pub(crate) fn refusal(status: u16, body: &Value) -> Failure {
             Code::Forbidden,
             "the person this machine is linked to may not see the team's members",
         ),
-        _ if status == 404 => Failure::new(Code::NotFound, "LeanCTX Cloud does not know this"),
-        _ if status == 409 => Failure::new(Code::Conflict, "LeanCTX Cloud refused this (409)"),
+        _ if status == 404 => Failure::new(Code::NotFound, "The Cloud does not know this"),
+        _ if status == 409 => Failure::new(Code::Conflict, "The Cloud refused this (409)"),
         _ if status == 408 || status >= 500 => Failure::new(
             Code::Unavailable,
-            format!("LeanCTX Cloud could not answer ({status})"),
+            format!("The Cloud could not answer ({status})"),
         ),
-        _ => Failure::new(Code::Internal, format!("LeanCTX Cloud answered {status}")),
+        _ => Failure::new(Code::Internal, format!("The Cloud answered {status}")),
     }
 }
 
@@ -402,7 +402,7 @@ mod tests {
             json!({"error": {"code": "rate_limited", "retry_after_s": 30}}),
         );
         assert_eq!(held.code, Code::RateLimited);
-        assert_eq!(held.message, "LeanCTX Cloud asks to retry in 30 s");
+        assert_eq!(held.message, "The Cloud asks to try again in 30 s");
         assert_eq!(refused(503, json!("<html>")).code, Code::Unavailable);
         // The members route's own refusals (p37 API.md, GET /v1/members).
         let upgrade = refused(

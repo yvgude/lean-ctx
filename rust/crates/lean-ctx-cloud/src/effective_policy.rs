@@ -231,7 +231,7 @@ pub fn receive(
     if raw.is_null() {
         state.effective_refusal = state.effective.as_ref().map(|e| {
             format!(
-                "LeanCTX Cloud sent no effective policy; v{} stays in force",
+                "The Cloud sent no effective policy; v{} stays in force",
                 e.version
             )
         });
@@ -368,7 +368,7 @@ pub fn report_refusal_with(client: &super::transport::CloudClient, record: &mut 
         }
         Err(CloudError::Server { status: 409, .. }) => {
             record.report_error = Some(format!(
-                "{POLICY_MISMATCH}: LeanCTX Cloud did not issue v{} with this digest to this instance",
+                "{POLICY_MISMATCH}: the Cloud did not issue v{} with this digest to this instance",
                 record.version
             ));
         }
@@ -431,7 +431,7 @@ pub fn ack_with(client: &super::transport::CloudClient, state: &mut EffectiveSta
         // `policy_mismatch` is the one 409 of this route (C0).
         Err(CloudError::Server { status: 409, .. }) => {
             state.ack_error = Some(format!(
-                "{POLICY_MISMATCH}: LeanCTX Cloud did not issue v{} with this digest to this instance",
+                "{POLICY_MISMATCH}: the Cloud did not issue v{} with this digest to this instance",
                 state.version
             ));
         }
@@ -517,7 +517,7 @@ pub fn sensitive_gate(cloud_data: &Path, now: UtcDateTime) -> Result<(), String>
     let expired = expired_at(&floor.not_after, now);
     if expired {
         return Err(format!(
-            "the LeanCTX Cloud policy v{} expired at {}; sensitive operations stay refused until this instance reaches LeanCTX Cloud again (`lean-ctx cloud sync`)",
+            "the Cloud policy v{} expired at {}; sensitive operations stay refused until this instance reaches the Cloud again (`lean-ctx cloud sync`)",
             floor.version, floor.not_after
         ));
     }
@@ -575,7 +575,7 @@ pub fn status_lines(
             by_cloud.dedup();
             if !by_cloud.is_empty() {
                 lines.push(format!(
-                    "By Cloud:     {} (LeanCTX Cloud refuses, this instance does not check)",
+                    "By Cloud:     {} (the Cloud refuses, this instance does not check)",
                     by_cloud.join(", ")
                 ));
             }

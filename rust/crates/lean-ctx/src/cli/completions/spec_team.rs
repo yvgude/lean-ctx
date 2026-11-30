@@ -123,7 +123,7 @@ pub(super) const INTERNAL_COMPLETE: CommandNode = CommandNode {
 pub(super) const CLOUD: CommandNode = CommandNode {
     name: "cloud",
     aliases: &["cloud"],
-    description: "Connect this machine to LeanCTX Cloud",
+    description: "Connect this machine to the cloud",
     subcommands: &[
         CommandNode {
             name: "connect",
@@ -134,14 +134,14 @@ pub(super) const CLOUD: CommandNode = CommandNode {
                 FlagSpec {
                     long: "--url",
                     short: None,
-                    description: "LeanCTX Cloud origin (self-hosted)",
+                    description: "Origin of the cloud (self-hosted)",
                     takes_value: true,
                     value_kind: None,
                 },
                 FlagSpec {
                     long: "--label",
                     short: None,
-                    description: "Instance name shown in LeanCTX Cloud",
+                    description: "Instance name shown in the cloud",
                     takes_value: true,
                     value_kind: None,
                 },
@@ -293,7 +293,7 @@ pub(super) const TELEMETRY: CommandNode = CommandNode {
 pub(super) const MODELS: CommandNode = CommandNode {
     name: "models",
     aliases: &[],
-    description: "List the models your LeanCTX Cloud plan includes",
+    description: "List the models your cloud plan includes",
     subcommands: &[],
     flags: &[],
     positional: None,

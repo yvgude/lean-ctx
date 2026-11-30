@@ -31,10 +31,10 @@ pub(crate) fn open_linked(root: &str) -> Result<LinkedVault, Failure> {
     if store.instance()?.is_none() {
         return Err(Failure::new(
             Code::NotConnected,
-            "this machine is not connected to LeanCTX Cloud",
+            "this machine is not connected to the Cloud",
         ));
     }
-    let record = lean_ctx_cloud::vault::VaultMap::load(store.data_dir())
+    let record = lean_ctx_cloud::vault::connected_map(&store)
         .for_root(root)
         .cloned()
         .ok_or_else(|| {

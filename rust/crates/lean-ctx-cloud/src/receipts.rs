@@ -203,6 +203,19 @@ pub(crate) fn to_v2(
     Some((rcpt, document))
 }
 
+/// Whether receipts are queued now: the last connected pass allowed them
+/// (the marker) and nothing local turned them off since. Task evidence
+/// (`crate::task_evidence`) is queued under the same gate.
+pub(crate) fn queueing(store: &CloudStore) -> bool {
+    // N1: never while disconnected or revoked, whatever a stale marker says.
+    // NEW-3: nor with the [cloud] switches off or a lapsed lease.
+    if !store.data_dir().join(ENABLED_FILE).is_file() || !store.may_record() {
+        return false;
+    }
+    let config = lean_ctx::core::config::Config::load().cloud.clone();
+    config.receipts_upload && store.recording_allowed(&config)
+}
+
 /// Queue an Engine receipt for Cloud, if receipt uploads are on. Cheap and
 /// silent: a failure here never fails the Engine call that produced it.
 pub fn note_engine_receipt(
@@ -215,13 +228,7 @@ pub fn note_engine_receipt(
     let Ok(store) = CloudStore::open() else {
         return;
     };
-    // N1: never while disconnected or revoked, whatever a stale marker says.
-    // NEW-3: nor with the [cloud] switches off or a lapsed lease.
-    if !store.data_dir().join(ENABLED_FILE).is_file() || !store.may_record() {
-        return;
-    }
-    let config = lean_ctx::core::config::Config::load().cloud.clone();
-    if !config.receipts_upload || !store.recording_allowed(&config) {
+    if !queueing(&store) {
         return;
     }
     let Some(key) = ReceiptKey::load_or_create(store.data_dir()) else {
@@ -268,7 +275,7 @@ pub(crate) fn blocked_by(
     } else if !lease.org_allows_receipts_upload() {
         Some("switched off by the workspace")
     } else if disabled_under_lease == Some(lease.lease_id.as_str()) {
-        Some("switched off by the workspace (LeanCTX Cloud refused the upload)")
+        Some("switched off by the workspace (the Cloud refused the upload)")
     } else if !released {
         Some(NOT_RELEASED)
     } else {
@@ -342,6 +349,7 @@ fn stop_receipts(cloud_data: &Path) {
     for item in outbox.list(CHANNEL_RECEIPTS) {
         let _ = outbox.remove(&item);
     }
+    super::task_evidence::clear(&outbox);
 }
 
 /// K2 review 3 (NEW-2): `config set` of an `[cloud]` off switch applies at
@@ -376,6 +384,7 @@ fn set_enabled(store: &CloudStore, outbox: &Outbox, on: bool) -> Result<(), Clou
         for item in outbox.list(CHANNEL_RECEIPTS) {
             outbox.remove(&item)?;
         }
+        super::task_evidence::clear(outbox);
     }
     Ok(())
 }
@@ -386,6 +395,35 @@ fn vault_of(map: &VaultMap, root: &str) -> Option<VaultId> {
         .values()
         .find(|record| record.roots.iter().any(|known| known == root))
         .and_then(|record| VaultId::new(&record.vault_id))
+}
+
+/// The due receipts of the outbox that can be sent with `map`, and how many
+/// were dropped because they cannot (no vault in `map`, not `allowed`).
+/// Without a map (it belongs to another Cloud or account) nothing is ready
+/// and nothing is dropped.
+fn ready_items(
+    outbox: &Outbox,
+    map: Option<&VaultMap>,
+    now: UtcDateTime,
+    allowed: impl Fn(&ReceiptItemV2) -> bool,
+) -> Result<(Vec<(ReceiptItemV2, OutboxItem)>, u64), CloudError> {
+    let (mut ready, mut dropped) = (Vec::new(), 0u64);
+    let Some(map) = map else {
+        return Ok((ready, dropped));
+    };
+    for item in outbox
+        .list(CHANNEL_RECEIPTS)
+        .into_iter()
+        .filter(|item| item.due(now))
+    {
+        if let Some(wire) = wire_item(map, &item).filter(&allowed) {
+            ready.push((wire, item));
+        } else {
+            outbox.remove(&item)?;
+            dropped += 1;
+        }
+    }
+    Ok((ready, dropped))
 }
 
 /// The wire item of a queued receipt, or `None` when it cannot be sent (a
@@ -494,27 +532,21 @@ pub fn run(
         return Ok(ReceiptsRun::Off(NOT_RELEASED));
     }
     set_enabled(store, &outbox, true)?;
-    let map = VaultMap::load(store.data_dir());
-    let (mut accepted, mut duplicates, mut dropped) = (0u64, 0u64, 0u64);
-    let mut ready = Vec::new();
-    for item in outbox
-        .list(CHANNEL_RECEIPTS)
-        .into_iter()
-        .filter(|item| item.due(now))
-    {
-        // Nothing from before the sharing period, nothing of a vault whose
-        // own policy turns the rule off.
-        let allowed = |wire: &ReceiptItemV2| {
-            since.is_none_or(|since| wire.created_at.at() >= since)
-                && !vaults_off.contains(wire.vault_id.as_str())
-        };
-        if let Some(wire) = wire_item(&map, &item).filter(allowed) {
-            ready.push((wire, item));
-        } else {
-            outbox.remove(&item)?;
-            dropped += 1;
-        }
-    }
+    // Task evidence rides the same gates (§36). Its failure never stops
+    // the receipts: a transient one waits in its own queue.
+    let _ = super::task_evidence::send(session, &vaults_off, since, now);
+    // The map of this session's Cloud and account, not of instance.json
+    // on disk (rc3-81, bd 39791 M1): after an enrollment elsewhere nothing
+    // is sent and nothing dropped; the queue waits for its own Cloud.
+    let map = super::vault::map_in(store.data_dir(), &session.instance.vault_scope());
+    let (mut accepted, mut duplicates) = (0u64, 0u64);
+    // Nothing from before the sharing period, nothing of a vault whose own
+    // policy turns the rule off.
+    let allowed = |wire: &ReceiptItemV2| {
+        since.is_none_or(|since| wire.created_at.at() >= since)
+            && !vaults_off.contains(wire.vault_id.as_str())
+    };
+    let (ready, mut dropped) = ready_items(&outbox, map.as_ref(), now, allowed)?;
     if ready.is_empty() {
         return Ok(ReceiptsRun::Sent {
             accepted,
@@ -559,7 +591,7 @@ pub fn run(
                 write_private(store.data_dir(), DISABLED_FILE, lease.lease_id.as_bytes())?;
                 set_enabled(store, &outbox, false)?;
                 return Ok(ReceiptsRun::Off(
-                    "switched off by the workspace (LeanCTX Cloud refused the upload)",
+                    "switched off by the workspace (the Cloud refused the upload)",
                 ));
             }
             Err(error) if error.is_transient() => {

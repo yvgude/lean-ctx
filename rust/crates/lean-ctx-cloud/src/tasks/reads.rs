@@ -114,7 +114,7 @@ pub fn current<T>(read: Read<T>) -> Result<T, CloudError> {
             retry_after: retry_after_s,
         }),
         Some(stale) => Err(CloudError::Offline(format!(
-            "LeanCTX Cloud not reachable; the last task answer is {}s old",
+            "the last task answer is {}s old",
             stale.age_s
         ))),
     }
@@ -128,12 +128,9 @@ impl Stale {
         let why = match (self.reason, self.retry_after_s) {
             ("rate_limited", Some(s)) => format!("rate limited, reads again in {s}s"),
             ("rate_limited", None) => "rate limited".to_string(),
-            _ => "LeanCTX Cloud not reachable".to_string(),
+            _ => "the Cloud is not reachable".to_string(),
         };
-        format!(
-            "stale: LeanCTX Cloud's answer from {}s ago ({why})",
-            self.age_s
-        )
+        format!("stale: the Cloud's answer from {}s ago ({why})", self.age_s)
     }
 }
 
@@ -388,7 +385,7 @@ mod tests {
         assert_eq!(
             asked.load(Ordering::SeqCst),
             1,
-            "the second read asked LeanCTX Cloud again"
+            "the second read asked the Cloud again"
         );
         // Aged past the TTL, or outdated by a change: asked again.
         age(dir.path(), "vlt_a", "list", 16);

@@ -367,6 +367,9 @@ fn enforce_line(
     let all_stripped = super::redirections::canonical(&all_stripped)?;
     let cmd = quoted_stripped.as_str();
     let cmd_all = all_stripped.as_str();
+    // gh-2276: only these readings of the line may anchor a `cd DIR && git …`
+    // chain; every script nested in them keeps the conservative run directory.
+    let _top = super::self_config::enter_top_level_line(&[cmd, cmd_all]);
 
     if has_dangerous_patterns(cmd) || has_dangerous_patterns(cmd_all) {
         return Err(format!(

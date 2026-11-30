@@ -280,23 +280,269 @@ fn names_follow_the_contract_rule_in_its_order() {
 #[test]
 fn default_names_pass_the_rule() {
     assert_eq!(
-        default_name("yves-mac", "Claude Code", "backend"),
+        default_name("yves-mac", Some("Claude Code"), "backend"),
         "yves-mac · Claude Code · backend"
     );
-    assert_eq!(default_name("", "Codex", "general"), "Codex · general");
+    assert_eq!(
+        default_name("", Some("Codex"), "general"),
+        "Codex · general"
+    );
     // A label that cannot pass (mixed alphabets, reserved word) is left out.
     assert_eq!(
-        default_name("Пётр-mac", "Codex", "general"),
+        default_name("Пётр-mac", Some("Codex"), "general"),
         "Codex · general"
     );
     assert_eq!(
-        default_name("cloud-box", "Codex", "general"),
+        default_name("cloud-box", Some("Codex"), "general"),
         "Codex · general"
     );
     assert_eq!(
-        default_name("my 😀 mac", "Codex", "general"),
+        default_name("my 😀 mac", Some("Codex"), "general"),
         "my mac · Codex · general"
     );
+}
+
+/// rc4-39: Cloud showed "unknown on MacBook Airles a". A character outside
+/// the name rule glued two words together, and an app the engine could not
+/// tell was named "unknown".
+#[test]
+fn default_names_keep_the_computer_readable_and_never_say_unknown() {
+    // Dropped characters separate words instead of gluing them.
+    assert_eq!(
+        default_name("MacBook Air\u{2014}les a", Some("Codex"), "general"),
+        "MacBook Air les a · Codex · general"
+    );
+    assert_eq!(
+        default_name("MacBook Air\nles a", Some("Codex"), "general"),
+        "MacBook Air les a · Codex · general"
+    );
+    assert_eq!(
+        default_name("MacBook Air (Studio)", Some("Codex"), "general"),
+        "MacBook Air Studio · Codex · general"
+    );
+    // An apostrophe goes, as in the host name macOS derives itself.
+    assert_eq!(
+        default_name("Ada\u{2019}s MacBook Air", Some("Claude Code"), "backend"),
+        "Adas MacBook Air · Claude Code · backend"
+    );
+    // A network host name loses its domain; a name someone chose stays whole.
+    assert_eq!(
+        default_name("Adas-MacBook-Air.local", Some("Cursor"), "review"),
+        "Adas-MacBook-Air · Cursor · review"
+    );
+    assert_eq!(
+        default_name("Studio Mac 2", Some("Cursor"), "review"),
+        "Studio Mac 2 · Cursor · review"
+    );
+    // No app known: the name leaves it out rather than say "unknown".
+    assert_eq!(
+        default_name("MacBook Air", None, "backend"),
+        "MacBook Air · backend"
+    );
+    assert_eq!(default_name("", None, "backend"), "backend");
+    assert_eq!(
+        default_name("MacBook Air", Some("  "), "backend"),
+        "MacBook Air · backend"
+    );
+}
+
+#[test]
+fn unknown_host_apps_have_no_display_name() {
+    use super::attach::named_host_display;
+    assert_eq!(named_host_display("mcp-client:unknown"), None);
+    assert_eq!(named_host_display("unknown"), None);
+    assert_eq!(named_host_display(""), None);
+    assert_eq!(named_host_display("mcp-client:"), None);
+    assert_eq!(
+        named_host_display("claude-code").as_deref(),
+        Some("Claude Code")
+    );
+    assert_eq!(named_host_display("mcp-client:Zed").as_deref(), Some("Zed"));
+}
+
+#[test]
+fn a_per_session_role_is_named_without_its_session_tag() {
+    use super::{display_role, session_role, worker_default_name};
+    let role = session_role("backend", Some("app-session-1"));
+    assert_ne!(role, "backend");
+    assert_eq!(display_role(&role, true), "backend");
+    // Only a worker marked per session loses a tag-like tail.
+    assert_eq!(display_role("dev-storybook", false), "dev-storybook");
+    assert_eq!(display_role(&role, false), role);
+    // Not a tag: wrong length or outside base32.
+    assert_eq!(display_role("dev-sbook", true), "dev-sbook");
+    assert_eq!(display_role("dev-s01234567", true), "dev-s01234567");
+
+    let mut worker = attach_in(&mut Vec::new(), "inst", "mcp-client:unknown", &role).worker;
+    worker.per_session = true;
+    assert_eq!(
+        worker_default_name("MacBook Air", &worker, &[], &Default::default()),
+        "MacBook Air · backend"
+    );
+    worker.host_app = "claude-code".into();
+    assert_eq!(
+        worker_default_name(
+            "Ada\u{2019}s MacBook Air",
+            &worker,
+            &[],
+            &Default::default()
+        ),
+        "Adas MacBook Air · Claude Code · backend"
+    );
+}
+
+/// rc4-39 review: two sessions of one role on one instance read apart by
+/// an ordinal; a role on its own never gets one.
+#[test]
+fn sibling_sessions_of_one_role_get_distinct_names() {
+    use super::{session_role, worker_default_name};
+    let mut book = Vec::new();
+    for session in ["app-session-1", "app-session-2", "app-session-3"] {
+        let role = session_role("backend", Some(session));
+        attach_in(&mut book, "inst", "claude-code", &role);
+    }
+    attach_in(&mut book, "inst", "claude-code", "review");
+    attach_in(&mut book, "inst", "codex", "backend");
+    for w in &mut book {
+        w.per_session = w.role.starts_with("backend-s");
+    }
+    let names: Vec<String> = book
+        .iter()
+        .map(|w| worker_default_name("Studio", w, &book, &live_keys(&book)))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "Studio · Claude Code · backend",
+            "Studio · Claude Code · backend 2",
+            "Studio · Claude Code · backend 3",
+            "Studio · Claude Code · review",
+            "Studio · Codex · backend",
+        ]
+    );
+
+    // A name Cloud already accepted is taken: the first unnamed sibling
+    // steps around it, and names never repeat.
+    book[1].name = Some("Studio · Claude Code · backend".into());
+    assert_eq!(
+        worker_default_name("Studio", &book[0], &book, &live_keys(&book)),
+        "Studio · Claude Code · backend 2"
+    );
+    assert_eq!(
+        worker_default_name("Studio", &book[2], &book, &live_keys(&book)),
+        "Studio · Claude Code · backend 3"
+    );
+    // A worker not (yet) in the book is named after every one there.
+    let mut fresh = attach_in(
+        &mut Vec::new(),
+        "inst",
+        "claude-code",
+        &session_role("backend", Some("app-session-4")),
+    )
+    .worker;
+    fresh.per_session = true;
+    assert_eq!(
+        worker_default_name("Studio", &fresh, &book, &live_keys(&book)),
+        "Studio · Claude Code · backend 4"
+    );
+}
+
+/// Every worker in `book` held by an active session.
+fn live_keys(book: &[super::attach::LocalWorker]) -> std::collections::BTreeSet<(String, String)> {
+    book.iter()
+        .map(|w| (w.host_app.clone(), w.role.clone()))
+        .collect()
+}
+
+/// bd 5!678: an ended or crashed sibling holds no ordinal, so the only
+/// live session of a role is plain `backend`, and live ones still count.
+#[test]
+fn a_dead_sibling_gives_no_suffix() {
+    use super::{session_role, worker_default_name};
+    let mut book = Vec::new();
+    for session in ["app-session-1", "app-session-2", "app-session-3"] {
+        let role = session_role("backend", Some(session));
+        attach_in(&mut book, "inst", "claude-code", &role);
+    }
+    for w in &mut book {
+        w.per_session = true;
+    }
+    // Sessions 1 and 2 ended; session 3 is the only live one.
+    let only = live_keys(&book[2..]);
+    assert_eq!(
+        worker_default_name("Studio", &book[2], &book, &only),
+        "Studio · Claude Code · backend"
+    );
+    // A dead sibling's stored name is free again.
+    book[0].name = Some("Studio · Claude Code · backend".into());
+    assert_eq!(
+        worker_default_name("Studio", &book[2], &book, &only),
+        "Studio · Claude Code · backend"
+    );
+    // Session 1 and 3 live: 3 comes second.
+    book[0].name = None;
+    let two = live_keys(&[book[0].clone(), book[2].clone()]);
+    assert_eq!(
+        worker_default_name("Studio", &book[2], &book, &two),
+        "Studio · Claude Code · backend 2"
+    );
+}
+
+/// rc4-39 review: a worker from before the readable label, re-attached by
+/// a new session, keeps its id and is named by the new rule.
+#[test]
+fn a_reattached_worker_keeps_its_id_and_gets_the_new_label() {
+    use super::worker_default_name;
+    let mut book = vec![attach_in(&mut Vec::new(), "inst", "mcp-client:unknown", "backend").worker];
+    let before = book[0].worker_id.clone();
+    let again = attach_in(&mut book, "inst", "mcp-client:unknown", "backend");
+    assert!(!again.cap_reached);
+    assert_eq!(again.worker.worker_id, before);
+    assert_eq!(book.len(), 1);
+    assert_eq!(
+        worker_default_name(
+            "MacBook Air\u{2014}les a",
+            &again.worker,
+            &book,
+            &live_keys(&book)
+        ),
+        "MacBook Air les a · backend"
+    );
+}
+
+/// rc4-39 review: a subagent of an app outside the host table (Zed)
+/// attaches under its parent's app, not `mcp-client:unknown`.
+#[test]
+fn a_subagent_runs_under_its_parents_app() {
+    let zed = lean_ctx::core::agents::TransportClient {
+        host: "unknown".into(),
+        name: Some("Zed".into()),
+        version: None,
+    };
+    let mut parent = session("mcp-4201-p", "mcp", Some("lead"), 4201);
+    parent.transport = Some(zed.clone());
+    let mut child = session("subagent-4201-c", "subagent", Some("lead"), 4201);
+    child.parent = Some(parent.agent_id.clone());
+    child.parent_client = Some(zed);
+    let (parent_host, _) = attach::agent_worker_key(&parent);
+    assert_eq!(parent_host, "mcp-client:Zed");
+    assert_eq!(
+        attach::agent_worker_key(&child),
+        attach::agent_worker_key(&parent)
+    );
+
+    // A known app the parent's handshake named carries over the same way.
+    let claude = lean_ctx::core::agents::TransportClient {
+        host: "claude-code".into(),
+        name: Some("claude-ai".into()),
+        version: None,
+    };
+    parent.transport = Some(claude.clone());
+    child.parent_client = Some(claude);
+    assert_eq!(attach::agent_worker_key(&child).0, "claude-code");
+    // Without the parent's client the subagent cannot be told.
+    child.parent_client = None;
+    assert_eq!(attach::agent_worker_key(&child).0, "mcp-client:unknown");
 }
 
 #[test]
@@ -483,6 +729,7 @@ fn session(
         transport: None,
         role_source: None,
         parent: None,
+        parent_client: None,
         app_session_id: None,
         display_name: None,
     }
@@ -506,9 +753,7 @@ fn the_roster_lists_workers_not_processes() {
     assert_eq!(enrolled, expected);
     assert!(!enrolled.contains("pid"));
     let local = roster::render(&agents, None, now);
-    assert!(
-        local.starts_with("Active workers (2):\n  (not on LeanCTX Cloud) Claude Code · backend")
-    );
+    assert!(local.starts_with("Active workers (2):\n  (not on the Cloud) Claude Code · backend"));
 }
 
 #[test]
@@ -626,4 +871,159 @@ fn sweeps_retire_nothing_when_the_agent_registry_is_unreadable() {
     assert!(attach::give_up(&store, INSTANCE_A, &[id], false).is_err());
     assert_eq!(attach::list(&store, INSTANCE_A).unwrap().len(), 1);
     assert!(attach::retired(&store, INSTANCE_A).unwrap().is_empty());
+}
+
+/// bd 5!678: a resumed session 1 whose stored `backend` was taken by
+/// session 3 while it was gone yields and reads `backend 2`; session 3, the
+/// later registration, keeps its name; a name the person chose stays.
+#[test]
+fn a_resumed_session_yields_a_name_a_live_sibling_took() {
+    use super::{reattach_name, session_role};
+    let mut book = Vec::new();
+    for session in ["app-session-1", "app-session-3"] {
+        let role = session_role("backend", Some(session));
+        attach_in(&mut book, "inst", "claude-code", &role);
+    }
+    for w in &mut book {
+        w.per_session = true;
+        w.name = Some("Studio · Claude Code · backend".into());
+    }
+    book[0].registered_at = Some(1);
+    book[1].registered_at = Some(2);
+    let both = live_keys(&book);
+    assert_eq!(
+        reattach_name("Studio", &book[0], &book, &both).as_deref(),
+        Some("Studio · Claude Code · backend 2")
+    );
+    assert_eq!(reattach_name("Studio", &book[1], &book, &both), None);
+    // Session 3 ended: nothing to yield to.
+    let only_one = live_keys(&book[..1]);
+    assert_eq!(reattach_name("Studio", &book[0], &book, &only_one), None);
+    // A name the person chose is never changed.
+    book[0].name = Some("Ada's API".into());
+    book[1].name = Some("Ada's API".into());
+    assert_eq!(reattach_name("Studio", &book[0], &book, &both), None);
+    // An unnamed worker gets its default over the live siblings.
+    book[0].name = None;
+    book[1].name = Some("Studio · Claude Code · backend".into());
+    assert_eq!(
+        reattach_name("Studio", &book[0], &book, &both).as_deref(),
+        Some("Studio · Claude Code · backend 2")
+    );
+}
+
+/// Registers live agents with role `backend` for each app session in the
+/// isolated agent registry; their `(host_app, role)` keys.
+fn live_backend_sessions(sessions: &[&str]) -> Vec<(String, String)> {
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path().to_string_lossy().into_owned();
+    let mut registry = lean_ctx::core::agents::AgentRegistry::new();
+    // One process registers once: each session is a copy of that entry
+    // under its own id and app session id.
+    let id = registry
+        .register("claude", Some("backend"), &root, None)
+        .unwrap();
+    let base = registry
+        .agents
+        .iter()
+        .find(|a| a.agent_id == id)
+        .unwrap()
+        .clone();
+    registry.agents.clear();
+    let mut keys = Vec::new();
+    for (n, session) in sessions.iter().enumerate() {
+        let mut entry = base.clone();
+        entry.agent_id = format!("{id}-{n}");
+        entry.app_session_id = Some((*session).to_string());
+        keys.push(attach::agent_worker_key(&entry));
+        registry.agents.push(entry);
+    }
+    registry.save().unwrap();
+    let active = lean_ctx::core::agents::AgentRegistry::load_checked().unwrap();
+    assert_eq!(active.list_active(None).len(), sessions.len(), "all live");
+    keys
+}
+
+/// bd 5!678 wiring: `ensure_registered` names a worker from the live agent
+/// registry (`register::name_to_register`), so an ended sibling holds no
+/// ordinal and a resumed one yields to the live holder of its name.
+#[test]
+fn registration_names_count_the_live_agent_registry() {
+    let _data = lean_ctx::core::data_dir::isolated_data_dir();
+    let dir = tempfile::tempdir().unwrap();
+    let store = CloudStore::at(dir.path().join("c"), dir.path().join("d"));
+    let keys = live_backend_sessions(&["app-session-3"]);
+    let (host, _) = keys[0].clone();
+    let mut workers = Vec::new();
+    for session in ["app-session-1", "app-session-3"] {
+        let role = session_role("backend", Some(session));
+        workers.push(
+            attach::attach(&store, INSTANCE_A, &host, &role)
+                .unwrap()
+                .worker,
+        );
+    }
+    assert_eq!(workers[1].role, keys[0].1, "same key as the live agent");
+    // Session 1 ended: session 3 is plain `backend`.
+    let name = super::register::name_to_register(&store, INSTANCE_A, "Studio", &workers[1])
+        .expect("an unnamed worker gets a name");
+    assert!(name.ends_with("· backend"), "{name}");
+    attach::update_book(&store, INSTANCE_A, |book| {
+        for w in book.iter_mut() {
+            w.per_session = true;
+        }
+        book[0].name = Some(name.clone());
+        book[0].registered_at = Some(1);
+        book[1].name = Some(name.clone());
+        book[1].registered_at = Some(2);
+    })
+    .unwrap();
+    // Session 1 resumes: both live, session 1 yields.
+    live_backend_sessions(&["app-session-1", "app-session-3"]);
+    let book = attach::list(&store, INSTANCE_A).unwrap();
+    assert_eq!(
+        super::register::name_to_register(&store, INSTANCE_A, "Studio", &book[0]),
+        Some(format!("{name} 2"))
+    );
+    assert_eq!(
+        super::register::name_to_register(&store, INSTANCE_A, "Studio", &book[1]),
+        None
+    );
+}
+
+/// bd 5!678 wiring: `cloud worker list` names unnamed workers over the
+/// live agent registry; with it unreadable, it still lists (logged).
+#[test]
+fn worker_list_names_count_the_live_agent_registry() {
+    let _data = lean_ctx::core::data_dir::isolated_data_dir();
+    let dir = tempfile::tempdir().unwrap();
+    let store = CloudStore::at(dir.path().join("c"), dir.path().join("d"));
+    let keys = live_backend_sessions(&["app-session-3"]);
+    let (host, _) = keys[0].clone();
+    for session in ["app-session-1", "app-session-2", "app-session-3"] {
+        let role = session_role("backend", Some(session));
+        attach::attach(&store, INSTANCE_A, &host, &role).unwrap();
+    }
+    attach::update_book(&store, INSTANCE_A, |book| {
+        for w in book.iter_mut() {
+            w.per_session = true;
+        }
+    })
+    .unwrap();
+    let book = attach::list(&store, INSTANCE_A).unwrap();
+    let names = shown_names("Studio", &book);
+    assert!(names[2].ends_with("· backend"), "{names:?}");
+    // Sessions 1 and 3 live: 3 comes second.
+    live_backend_sessions(&["app-session-1", "app-session-3"]);
+    let names = shown_names("Studio", &book);
+    assert!(names[0].ends_with("· backend"), "{names:?}");
+    assert!(names[2].ends_with("· backend 2"), "{names:?}");
+    // An unreadable registry names as if no sibling were live.
+    let agents = lean_ctx::core::data_dir::lean_ctx_data_dir()
+        .unwrap()
+        .join("agents");
+    std::fs::write(agents.join("registry.json"), b"{ not json").unwrap();
+    assert!(live_keys_for_names().is_empty());
+    let names = shown_names("Studio", &book);
+    assert!(names.iter().all(|n| n.ends_with("· backend")), "{names:?}");
 }

@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: Apache-2.0
+[Unit]
+Description=LeanCTX cloud computer SSH access sync on new grants
+[Path]
+PathChanged=/var/lib/leanctx/grants.json
+Unit=lean-ctx-computer-users.service
+[Install]
+WantedBy=multi-user.target

@@ -3,7 +3,7 @@
 
 use std::fmt::Write as _;
 
-use lean_ctx::core::provenance::{CheckpointLinkState, ProvenanceTracker};
+use lean_ctx_ext::core::provenance::{CheckpointLinkState, ProvenanceTracker};
 
 #[derive(Default)]
 struct CheckpointOptions {

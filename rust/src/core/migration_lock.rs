@@ -5,7 +5,11 @@ use std::time::{Duration, Instant};
 
 use fs2::FileExt;
 
-pub(crate) struct MigrationLock(std::fs::File);
+// pub only for lean-ctx-engine-ext; not public API
+#[doc(hidden)]
+pub struct MigrationLock {
+    _guard: crate::core::file_lock::FlockGuard,
+}
 
 pub(crate) fn atomic_create_without_overwrite(path: &Path, bytes: &[u8]) -> Result<(), String> {
     use std::io::Write;
@@ -71,13 +75,9 @@ fn publish_windows_noreplace(source: &Path, destination: &Path) -> Result<(), St
     })
 }
 
-impl Drop for MigrationLock {
-    fn drop(&mut self) {
-        let _ = FileExt::unlock(&self.0);
-    }
-}
-
-pub(crate) fn acquire(path: &Path) -> Result<MigrationLock, String> {
+// pub only for lean-ctx-engine-ext; not public API
+#[doc(hidden)]
+pub fn acquire(path: &Path) -> Result<MigrationLock, String> {
     acquire_with_timeout(path, Duration::from_secs(5))
 }
 
@@ -108,7 +108,11 @@ fn acquire_with_timeout(path: &Path, timeout: Duration) -> Result<MigrationLock,
     let deadline = Instant::now() + timeout;
     loop {
         match file.try_lock_exclusive() {
-            Ok(()) => return Ok(MigrationLock(file)),
+            Ok(()) => {
+                return Ok(MigrationLock {
+                    _guard: crate::core::file_lock::FlockGuard::from_locked(file),
+                });
+            }
             Err(error) if crate::core::file_lock::is_contended(&error) => {
                 let remaining = deadline.saturating_duration_since(Instant::now());
                 if remaining.is_zero() {

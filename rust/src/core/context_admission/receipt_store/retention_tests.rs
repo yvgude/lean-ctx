@@ -450,7 +450,8 @@ fn passes_cut_short_after_a_few_batches_converge_across_restarts() {
         ENDS_AFTER.with(|left| left.set(None));
         match pass {
             Ok(done) => {
-                done.unwrap();
+                // A skipped pass is no pass: the lock the cut one held is gone.
+                assert!(!done.unwrap().skipped, "run {runs} was skipped");
                 break;
             }
             // Cut short: no stamp, and the next process continues.
@@ -464,6 +465,33 @@ fn passes_cut_short_after_a_few_batches_converge_across_restarts() {
     assert!(own_stamp(dir).is_some() && !dir.join(".maintenance.cursor").exists());
     let (bytes, _) = super::super::capacity::count_for_test(dir);
     assert_eq!(super::super::capacity::booked_bytes(dir).unwrap(), bytes);
+}
+
+/// A pass that ends releases the store's lock although a copy of the lock
+/// file is still open elsewhere: a child process another thread spawned
+/// during the pass holds one until its program starts. Before, the next pass
+/// was skipped as if another were running (seen as a flaky
+/// `passes_cut_short_after_a_few_batches_converge_across_restarts`).
+#[test]
+fn a_pass_releases_its_lock_while_a_spawned_child_holds_the_lock_file() {
+    let store = tempfile::tempdir().unwrap();
+    let dir = store.path();
+    let lock = try_take_pass_lock(dir).unwrap().expect("the lock is free");
+    // What a spawned child inherits: the same open file, not a new one.
+    let child_copy = lock.try_clone().unwrap();
+    assert!(
+        try_take_pass_lock(dir).unwrap().is_none(),
+        "the lock is held"
+    );
+    // The pass ends, also when it unwinds.
+    let unwound = std::panic::catch_unwind(move || {
+        let _held = lock;
+        panic!("the pass ended");
+    });
+    assert!(unwound.is_err());
+    let next = maintain_in(dir, SystemTime::now(), policy(None)).unwrap();
+    assert!(!next.skipped, "the ended pass still holds the store");
+    drop(child_copy);
 }
 
 /// Move a bookkeeping file's time `back` into the past.

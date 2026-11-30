@@ -116,8 +116,8 @@ pub fn handle(cache: &SessionCache, tool_calls: &[ToolCallRecord], crp_mode: Crp
     // Learning efficacy (#549): proof the learning loops work — bounce-rate
     // trend, prevented duplicate work, playbook survival. Capturing here keeps
     // the daily snapshot ring fresh without any timer.
-    lean_ctx::core::efficacy::capture();
-    let efficacy = lean_ctx::core::efficacy::report();
+    lean_ctx_ext::core::efficacy::capture();
+    let efficacy = lean_ctx_ext::core::efficacy::report();
     if !efficacy.is_empty() {
         out.push(String::new());
         if crp_mode.is_tdd() {
@@ -303,7 +303,7 @@ pub fn handle(cache: &SessionCache, tool_calls: &[ToolCallRecord], crp_mode: Crp
     ));
     // Output-echo statistic (#501): how much of recent replies re-quoted
     // content that was already delivered into context.
-    let echo_stats = lean_ctx::core::output_echo::load_stats();
+    let echo_stats = lean_ctx_ext::core::output_echo::load_stats();
     if !echo_stats.reports.is_empty() {
         out.push(format!(
             "  Output echo:       {:.0}%  (replies re-quoting delivered content, last {})",

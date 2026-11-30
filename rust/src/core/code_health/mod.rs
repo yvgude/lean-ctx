@@ -5,7 +5,7 @@
 //! coupling** — once during indexing, then fans them out across the data fabric
 //! and every agent surface (see the Code Health Engine plan).
 //!
-//! Naming note: this is distinct from [`crate::core::quality`] (compression
+//! Naming note: this is distinct from lean-ctx-engine-ext's `core::quality` (compression
 //! fidelity) and from [`crate::core::gain`]'s usage-quality component; this
 //! module scores the *source code's* navigability.
 

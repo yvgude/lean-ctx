@@ -36,8 +36,8 @@ const MAX_ANSWER_BYTES: usize = 1024 * 1024;
 /// Shown when the Cloud no longer accepts this machine's credential (the
 /// instance was revoked, or the person left the team or was disabled).
 /// The team chat (`local_read::chat_part`) answers with the same words.
-pub(crate) const RECONNECT: &str = "LeanCTX Cloud no longer accepts this machine for the person \
-it is linked to: reconnect this machine to LeanCTX Cloud, then try again";
+pub(crate) const RECONNECT: &str = "The Cloud no longer accepts this machine for the person \
+it is linked to: reconnect this machine to the Cloud, then try again";
 
 /// `reason` trimmed and cut at [`MAX_REASON_CHARS`]; `None` when shorter
 /// than the Cloud's 2 characters.
@@ -100,9 +100,7 @@ pub(crate) fn decided(number: u64, accept: bool, task: &Value) -> Result<ChangeR
         (true, Some(closed @ ("cancelled" | "canceled" | "rejected" | "declined"))) => {
             return Err(Failure::new(
                 Code::Conflict,
-                format!(
-                    "task #{number} is already {closed} in LeanCTX Cloud and cannot be accepted"
-                ),
+                format!("task #{number} is already {closed} in the Cloud and cannot be accepted"),
             ));
         }
         (true, None) => "open".to_owned(),
@@ -155,7 +153,7 @@ pub(crate) fn refusal(status: u16, body: &Value) -> Failure {
         ),
         (_, "not_found") | (404, _) => (
             Code::NotFound,
-            "LeanCTX Cloud does not know this task".to_owned(),
+            "The Cloud does not know this task".to_owned(),
         ),
         (_, "plan_required") | (402, _) => (
             Code::Forbidden,
@@ -167,17 +165,17 @@ pub(crate) fn refusal(status: u16, body: &Value) -> Failure {
         ),
         (_, "invalid_field" | "invalid_request") | (400 | 422, _) => (
             Code::InvalidArgument,
-            "LeanCTX Cloud refused a field of the request".to_owned(),
+            "The Cloud refused a field of the request".to_owned(),
         ),
         (429, _) | (_, "rate_limited") => (
             Code::RateLimited,
-            "LeanCTX Cloud asks to retry later".to_owned(),
+            "The Cloud asks to try again later".to_owned(),
         ),
         (500.., _) => (
             Code::Unavailable,
-            format!("LeanCTX Cloud could not answer ({status})"),
+            format!("The Cloud could not answer ({status})"),
         ),
-        _ => (Code::Internal, format!("LeanCTX Cloud answered {status}")),
+        _ => (Code::Internal, format!("The Cloud answered {status}")),
     };
     Failure::new(local, said.unwrap_or(fallback))
 }
@@ -209,7 +207,7 @@ pub(crate) fn exchange(
             Value::Object(_) => Ok(answer),
             _ => Err(Failure::new(
                 Code::Internal,
-                "LeanCTX Cloud answered without a JSON object",
+                "The Cloud answered without a JSON object",
             )),
         }
     } else {
@@ -219,13 +217,12 @@ pub(crate) fn exchange(
 
 /// The vault id `root` is linked to, as one path segment.
 fn vault_id(store: &CloudStore, root: &Path) -> Result<String, Failure> {
-    let record =
-        lean_ctx_cloud::resolution::vault_for_root(store.data_dir(), root)?.ok_or_else(|| {
-            Failure::new(
-                Code::NoVault,
-                "this repository is not linked to a vault (run `lean-ctx cloud sync` in it)",
-            )
-        })?;
+    let record = lean_ctx_cloud::resolution::vault_for_root(&store, root)?.ok_or_else(|| {
+        Failure::new(
+            Code::NoVault,
+            "this repository is not linked to a vault (run `lean-ctx cloud sync` in it)",
+        )
+    })?;
     let id = record.vault_id;
     let ok = (1..=128).contains(&id.len())
         && id

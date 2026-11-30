@@ -71,7 +71,7 @@ pub enum CloudErrorCode {
     /// itself enforces an `x-enforcement: server` policy member (§7.2).
     PolicyDenied,
     /// 403 with `resource: "storage_bytes"`, `limit`/`used` and
-    /// `limit_bytes`/`used_bytes`: the workspace's LeanCTX Cloud storage is
+    /// `limit_bytes`/`used_bytes`: the workspace's Cloud storage is
     /// full. Nothing frees by waiting; a person frees storage or upgrades.
     StorageQuotaExceeded,
     /// 429 with `limit_bytes_per_hour`, `retry_after_s` and `Retry-After`:

@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: Apache-2.0
-use std::fs::File;
 use std::path::{Path, PathBuf};
 
 use fs2::FileExt;
@@ -15,13 +14,7 @@ use super::{
 };
 
 pub(super) struct UpdateLock {
-    file: File,
-}
-
-impl Drop for UpdateLock {
-    fn drop(&mut self) {
-        let _ = self.file.unlock();
-    }
+    _file: crate::core::file_lock::FlockGuard,
 }
 
 pub(super) fn acquire_update_lock() -> Result<UpdateLock, String> {
@@ -35,7 +28,9 @@ pub(super) fn acquire_update_lock() -> Result<UpdateLock, String> {
         .map_err(|e| format!("cannot open updater lock {}: {e}", path.display()))?;
     file.try_lock_exclusive()
         .map_err(|e| format!("another updater transaction is active ({e})"))?;
-    Ok(UpdateLock { file })
+    Ok(UpdateLock {
+        _file: crate::core::file_lock::FlockGuard::from_locked(file),
+    })
 }
 
 pub(super) fn write_update_receipt(path: &Path, receipt: &UpdateReceipt) -> Result<(), String> {

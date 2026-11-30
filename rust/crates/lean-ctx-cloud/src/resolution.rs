@@ -25,6 +25,7 @@ use lean_ctx_protocol::cloud::vault::{VaultRefV1, stable_identity};
 
 use super::CloudError;
 use super::link::read_link;
+use super::state::CloudStore;
 use super::vault::{VaultMap, VaultRecord, project_identity};
 
 /// Why a recorded resolution does not fit the checkout any more.
@@ -168,56 +169,53 @@ pub fn forget_all_stale(map: &mut VaultMap) -> Vec<Stale> {
         .collect()
 }
 
-/// The vault map at `data_dir` without stale resolutions; the file is
-/// rewritten when one was dropped. What every pass that sends (sync, task
-/// proposals) reads, so none sends into a vault the checkout left.
-pub fn load_current(data_dir: &Path) -> Result<(VaultMap, Vec<Stale>), CloudError> {
-    let mut map = VaultMap::load(data_dir);
-    let dropped = forget_all_stale(&mut map);
-    if !dropped.is_empty() {
-        map.save(data_dir)
-            .map_err(|e| CloudError::Local(format!("projects.json: {e}")))?;
-        for stale in &dropped {
-            tracing::info!(
-                "cloud: dropped a stale vault resolution: {}",
-                stale.describe()
-            );
-        }
+/// The vault map at `data_dir` without stale resolutions, as `scope` (the
+/// connected Cloud and account, [`crate::vault::vault_scope`]; `None` when
+/// not connected) sees it; the file is rewritten when one was dropped. What
+/// every pass that sends (sync, task proposals) reads, so none sends into a
+/// vault the checkout left, nor one of another Cloud or account (rc3-81,
+/// bd 39540: a pass during `cloud connect` elsewhere sends nothing).
+pub fn load_current(
+    data_dir: &Path,
+    scope: Option<&str>,
+) -> Result<(VaultMap, Vec<Stale>), CloudError> {
+    let (dropped, map) = super::vault::update_map(data_dir, forget_all_stale)?;
+    for stale in &dropped {
+        tracing::info!(
+            "cloud: dropped a stale vault resolution: {}",
+            stale.describe()
+        );
     }
-    Ok((map, dropped))
+    Ok((super::vault::in_scope(map, scope), dropped))
 }
 
 /// Drop the stale resolution of `root` in the map at `data_dir`.
 pub fn forget_stale_at(data_dir: &Path, root: &Path) -> Result<Option<Stale>, CloudError> {
-    let mut map = VaultMap::load(data_dir);
-    let Some(stale) = forget_stale(&mut map, root) else {
-        return Ok(None);
-    };
-    map.save(data_dir)
-        .map_err(|e| CloudError::Local(format!("projects.json: {e}")))?;
-    Ok(Some(stale))
+    super::vault::update_map(data_dir, |map| forget_stale(map, root)).map(|(stale, _)| stale)
 }
 
-/// The vault the checkout at `root` sends to, from the map at `data_dir`:
-/// `None` when it has none, refused (`vault_mismatch`) when its record is
-/// stale. The one lookup of every caller that writes to a vault (tasks, bus
+/// The vault the checkout at `root` sends to, from the map of `store` as
+/// the connected Cloud and account see it (rc3-81): `None` when it has none
+/// (or only one of another Cloud or account), refused (`vault_mismatch`)
+/// when its record is stale. The one lookup of every caller that writes to a vault (tasks, bus
 /// posts and leases, docs, the live bus), so a record the link file or the
 /// identity no longer backs is never written to, also before link, connect
 /// or sync dropped it (a `git pull` that changed the link file).
-pub fn vault_for_root(data_dir: &Path, root: &Path) -> Result<Option<VaultRecord>, CloudError> {
+pub fn vault_for_root(store: &CloudStore, root: &Path) -> Result<Option<VaultRecord>, CloudError> {
     // A folder the person stopped sharing (`cloud unlink`) has no vault,
     // also not through its main checkout or another checkout (rc4-6).
-    if crate::unlinked::contains(data_dir, root) {
+    if crate::unlinked::contains(store.data_dir(), root) {
         return Ok(None);
     }
-    vault_in(&VaultMap::load(data_dir), root).map(Option::<&VaultRecord>::cloned)
+    vault_in(&super::vault::connected_map(store), root).map(Option::<&VaultRecord>::cloned)
 }
 
-/// The map at `data_dir` without its stale records, the file unchanged:
-/// what the live bus subscribes and announces from, so it never joins a
-/// vault a checkout left.
-pub fn current_view(data_dir: &Path) -> VaultMap {
-    let mut map = VaultMap::load(data_dir);
+/// The map at `data_dir` without its stale records, the file unchanged, as
+/// `scope` sees it (see [`load_current`]): what the live bus subscribes and
+/// announces from, so it never joins a vault a checkout left, nor one of
+/// another Cloud or account.
+pub fn current_view(data_dir: &Path, scope: Option<&str>) -> VaultMap {
+    let mut map = super::vault::in_scope(VaultMap::load(data_dir), scope);
     forget_all_stale(&mut map);
     map
 }
@@ -233,10 +231,13 @@ pub fn vault_in<'a>(map: &'a VaultMap, root: &Path) -> Result<Option<&'a VaultRe
 /// Refused (`vault_mismatch`) when `record`, which a caller is about to
 /// sync for the checkout at `root`, is not what the checkout resolves to
 /// now: its link file names another vault, or the map's record of `root`
-/// at `data_dir` is stale. The guard of every vault sync (background pass
-/// and `cloud sync`), whatever map snapshot the caller planned from.
+/// at `data_dir` is stale, or the map there belongs to another Cloud or
+/// account than `scope` (the session's, [`crate::vault::vault_scope`]) now
+/// (rc3-81, bd 39540). The guard of every vault sync (background pass and
+/// `cloud sync`), whatever map snapshot the caller planned from.
 pub fn refuse_stale_record(
     data_dir: &Path,
+    scope: &str,
     record: &VaultRecord,
     root: &Path,
 ) -> Result<(), CloudError> {
@@ -251,7 +252,14 @@ pub fn refuse_stale_record(
             },
         }));
     }
-    match stale_for_root(&VaultMap::load(data_dir), root) {
+    let map = VaultMap::load(data_dir);
+    if !map.belongs_to(scope) {
+        return Err(CloudError::Local(
+            "this machine's vault records belong to another Cloud or account now; nothing was synced"
+                .into(),
+        ));
+    }
+    match stale_for_root(&map, root) {
         Some(stale) => Err(refuse_stale(&stale)),
         None => Ok(()),
     }
@@ -279,7 +287,7 @@ pub fn refuse_unlinked(root: &Path, answered: &VaultRefV1) -> Result<(), CloudEr
         return Ok(());
     }
     Err(CloudError::Refused(format!(
-        "vault_mismatch: LeanCTX Cloud keeps this repository in the vault {}/{} (bound there first, possibly by another Instance of the workspace), but {} names {}/{}. Nothing syncs for it until both agree: run `lean-ctx cloud link {}/{}` here, or move the repository to {}/{} in LeanCTX Cloud and run `lean-ctx cloud connect` again",
+        "vault_mismatch: the Cloud keeps this repository in the vault {}/{} (bound there first, possibly by another Instance of the workspace), but {} names {}/{}. Nothing syncs for it until both agree: run `lean-ctx cloud link {}/{}` here, or move the repository to {}/{} in the Cloud and run `lean-ctx cloud connect` again",
         answered.ns,
         answered.name,
         super::link::LINK_FILE,
@@ -327,6 +335,125 @@ mod tests {
         stable_identity(&project_identity(root).unwrap())
     }
 
+    /// The scope of the connected Cloud and account in these tests.
+    const HERE: &str = "https://cloud.example#org=org_a";
+
+    /// rc3-81 bd 39540 M1: a map stamped for another Cloud or account
+    /// (a `cloud connect` elsewhere while a pass runs) gives no sender a
+    /// vault: not the pass that sends (`load_current`), not the lookup of
+    /// tasks, bus and docs (`vault_for_root`), not the live bus
+    /// (`current_view`), not the guard of every vault sync.
+    #[test]
+    fn vault_origin_a_map_of_another_scope_gives_no_sender_a_vault() {
+        let base = tempfile::tempdir().unwrap();
+        let store = CloudStore::at(base.path().join("config"), base.path().join("data"));
+        std::fs::create_dir_all(store.data_dir()).unwrap();
+        let a = checkout(base.path(), "a", Some("https://github.com/acme/pay.git"));
+        let mut map = VaultMap::default();
+        record(&mut map, &stable(&a), "acme/pay", &[&a]);
+        map.origin = Some(crate::vault::vault_scope("https://cloud.example", "org_b"));
+        map.save(store.data_dir()).unwrap();
+        let planned = map.vaults.values().next().unwrap().clone();
+        let enroll = |org: &str| {
+            store
+                .write_config(
+                    crate::state::INSTANCE_FILE,
+                    &crate::state::InstanceRecord {
+                        instance_id: "inst_a".into(),
+                        org_id: org.into(),
+                        org_name: "Acme".into(),
+                        label: "mac".into(),
+                        url: "https://cloud.example".into(),
+                        org_salt_id: "salt".into(),
+                        enrolled_at: "2026-10-24T00:00:00Z".into(),
+                        web_url: None,
+                        org_kind: None,
+                        company_name: None,
+                    },
+                )
+                .unwrap();
+        };
+        enroll("org_a");
+        assert_eq!(crate::vault::connected_scope(&store).as_deref(), Some(HERE));
+        let data = store.data_dir();
+        let (current, _) = load_current(data, Some(HERE)).unwrap();
+        assert!(current.vaults.is_empty(), "the sending pass sees nothing");
+        assert_eq!(vault_for_root(&store, &a).unwrap(), None);
+        assert!(current_view(data, Some(HERE)).vaults.is_empty());
+        let refused = refuse_stale_record(data, HERE, &planned, &a).unwrap_err();
+        assert!(
+            refused.to_string().contains("another Cloud or account"),
+            "{refused}"
+        );
+        assert_eq!(
+            VaultMap::load(data).vaults.len(),
+            1,
+            "kept on disk for its own account"
+        );
+
+        // A switch to another account removes the local Cloud data of the
+        // one before (3.12.8 account scope): the map does not come back
+        // for the account it was stamped for (rc3-81's restore after the
+        // return no longer holds).
+        enroll("org_b");
+        let there = crate::vault::vault_scope("https://cloud.example", "org_b");
+        assert_eq!(crate::vault::connected_scope(&store), Some(there.clone()));
+        assert_eq!(vault_for_root(&store, &a).unwrap(), None);
+        assert!(
+            load_current(data, Some(&there))
+                .unwrap()
+                .0
+                .vaults
+                .is_empty()
+        );
+        assert!(
+            VaultMap::load(data).vaults.is_empty(),
+            "gone after the switch"
+        );
+    }
+
+    /// rc3-81 bd 39540 S-a, bd 39791 S1: a refused link puts back only the
+    /// records of its checkout, and only while the map still belongs to the
+    /// scope it was read for.
+    #[test]
+    fn vault_origin_restore_keeps_a_newer_map_of_another_scope() {
+        let data = tempfile::tempdir().unwrap();
+        let base = tempfile::tempdir().unwrap();
+        let (a, b) = (
+            checkout(base.path(), "a", None),
+            checkout(base.path(), "b", None),
+        );
+        let a_text = a.to_string_lossy().into_owned();
+        let mut snapshot = VaultMap::default();
+        record(&mut snapshot, "s1", "acme/pay", &[&a]);
+        record(&mut snapshot, "s2", "acme/old", &[&b]);
+
+        // Meanwhile: a was moved to another vault, b linked anew, map
+        // stamped. Only a's record comes back; b's newer state stays.
+        let mut changed = VaultMap {
+            origin: Some(HERE.into()),
+            ..Default::default()
+        };
+        record(&mut changed, "s9", "acme/new", &[&a]);
+        record(&mut changed, "s3", "acme/shop", &[&b]);
+        changed.save(data.path()).unwrap();
+        assert!(crate::vault::restore_root(data.path(), &snapshot, &a_text, HERE).unwrap());
+        let map = VaultMap::load(data.path());
+        assert_eq!(map.origin.as_deref(), Some(HERE));
+        assert_eq!(map.for_root(&a_text).map(|r| r.name.as_str()), Some("pay"));
+        assert!(!map.vaults.contains_key("s9"), "a's later record left");
+        assert!(map.vaults.contains_key("s3") && !map.vaults.contains_key("s2"));
+
+        // An enrollment elsewhere switched the map: it stays as it is.
+        let elsewhere = VaultMap {
+            origin: Some(crate::vault::vault_scope("https://cloud.example", "org_b")),
+            ..Default::default()
+        };
+        elsewhere.save(data.path()).unwrap();
+        assert!(!crate::vault::restore_root(data.path(), &snapshot, &a_text, HERE).unwrap());
+        assert_eq!(VaultMap::load(data.path()), elsewhere);
+    }
+
     /// The guard of `place::sync_vault`: a record planned from an older map
     /// is refused once the link file names another vault, also when the map
     /// on disk no longer has it.
@@ -345,13 +472,13 @@ mod tests {
         map.save(&data).unwrap();
         let planned = map.vaults.values().next().unwrap().clone();
         crate::link::link(&a, "yves/cloud").unwrap();
-        assert!(refuse_stale_record(&data, &planned, &a).is_ok());
+        assert!(refuse_stale_record(&data, HERE, &planned, &a).is_ok());
 
         crate::link::link(&a, "yves/leanctx-cloud").unwrap();
-        let refused = refuse_stale_record(&data, &planned, &a).unwrap_err();
+        let refused = refuse_stale_record(&data, HERE, &planned, &a).unwrap_err();
         assert!(refused.to_string().contains("vault_mismatch"), "{refused}");
         VaultMap::default().save(&data).unwrap();
-        assert!(refuse_stale_record(&data, &planned, &a).is_err());
+        assert!(refuse_stale_record(&data, HERE, &planned, &a).is_err());
     }
 
     #[test]
@@ -414,11 +541,11 @@ mod tests {
         record(&mut map, &stable(&a), "acme/old", &[&a]);
         map.save(&data).unwrap();
         super::super::link::link(&a, "acme/pay").unwrap();
-        let (map, dropped) = load_current(&data).unwrap();
+        let (map, dropped) = load_current(&data, None).unwrap();
         assert_eq!(dropped.len(), 1);
         assert!(map.vaults.is_empty());
         assert!(VaultMap::load(&data).vaults.is_empty(), "saved");
-        assert!(load_current(&data).unwrap().1.is_empty());
+        assert!(load_current(&data, None).unwrap().1.is_empty());
     }
 
     #[test]
@@ -431,7 +558,7 @@ mod tests {
         };
         assert!(
             refuse_unlinked(&a, &answered).is_ok(),
-            "no link: LeanCTX Cloud decides"
+            "no link: the Cloud decides"
         );
         super::super::link::link(&a, "acme/pay").unwrap();
         let refused = refuse_unlinked(&a, &answered).unwrap_err().to_string();

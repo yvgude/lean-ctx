@@ -34,8 +34,8 @@
 use std::fs;
 use std::path::Path;
 
-use lean_ctx::core::anchor::{annotate, line_hash};
 use lean_ctx::core::tokens::count_tokens;
+use lean_ctx_ext::core::anchor::{annotate, line_hash};
 use lean_ctx_server::tools::ctx_edit::{self, CacheEffect, EditParams};
 use lean_ctx_server::tools::ctx_patch::{self, AnchorOp, PatchParams};
 

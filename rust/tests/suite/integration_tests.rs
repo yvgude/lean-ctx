@@ -337,6 +337,7 @@ fn forced_compress_bin() -> Command {
         .env_remove("LEAN_CTX_DISABLED")
         .env_remove("LEAN_CTX_ACTIVE")
         .env_remove("LEAN_CTX_WRAPPED")
+        .env_remove("LEAN_CTX_COMPRESS_FILE_STDOUT")
         .env("LEAN_CTX_COMPRESS", "1")
         .env("__LEAN_CTX_SKIP_EVENTS", "1")
         // Allowlist enforcement (non-TTY stderr ⇒ block) is out of scope here;
@@ -407,6 +408,84 @@ fn force_compress_pipe_still_compresses() {
     assert_ne!(
         piped_stdout, raw_stdout,
         "piped stdout under LEAN_CTX_COMPRESS should be compressed (changed) — proves the redirect guard is meaningful"
+    );
+}
+
+/// gh-2275: an agent whose tool captures output into a file (Claude Code's
+/// Bash tool) opts in with `LEAN_CTX_COMPRESS_FILE_STDOUT=1` and then gets the
+/// same compressed output in the file that a pipe gets.
+#[test]
+fn file_stdout_opt_in_compresses_into_the_file_like_a_pipe() {
+    if cfg!(windows) {
+        return;
+    }
+    let raw = Command::new("sh")
+        .args(["-c", redirect_fidelity_command()])
+        .output()
+        .expect("failed to run raw command");
+    let raw_stdout = String::from_utf8_lossy(&raw.stdout).to_string();
+
+    let piped = forced_compress_bin()
+        .args(["-c", redirect_fidelity_command()])
+        .output()
+        .expect("failed to run lean-ctx -c with piped stdout");
+    let piped_stdout = String::from_utf8_lossy(&piped.stdout).to_string();
+
+    let tmp = tempfile::NamedTempFile::new().expect("create temp file");
+    let file = tmp.reopen().expect("reopen temp file");
+    let status = forced_compress_bin()
+        .args(["-c", redirect_fidelity_command()])
+        .env("LEAN_CTX_COMPRESS_FILE_STDOUT", "1")
+        .stdout(std::process::Stdio::from(file))
+        .status()
+        .expect("failed to run lean-ctx -c with the opt-in");
+    assert!(status.success(), "lean-ctx -c should exit cleanly");
+    let file_content = std::fs::read_to_string(tmp.path()).expect("read temp file");
+
+    assert_ne!(
+        file_content, raw_stdout,
+        "the opt-in must compress file output"
+    );
+    assert_eq!(
+        file_content, piped_stdout,
+        "the file must hold what a pipe gets"
+    );
+}
+
+/// gh-2275 (bd review): the opt-in only lifts the guard for lean-ctx's own
+/// stdout. A redirect inside the command string (#1303) still writes the raw
+/// bytes into its file, even with the opt-in set and stdout a regular file.
+#[test]
+fn file_stdout_opt_in_keeps_an_in_command_redirect_verbatim() {
+    if cfg!(windows) {
+        return;
+    }
+    let raw = Command::new("sh")
+        .args(["-c", redirect_fidelity_command()])
+        .output()
+        .expect("failed to run raw command");
+    let raw_stdout = String::from_utf8_lossy(&raw.stdout).to_string();
+
+    let target = tempfile::NamedTempFile::new().expect("create redirect target");
+    let cmd = format!(
+        "( {} ) > '{}'",
+        redirect_fidelity_command(),
+        target.path().display()
+    );
+    let outer = tempfile::NamedTempFile::new().expect("create stdout file");
+    let file = outer.reopen().expect("reopen stdout file");
+    let status = forced_compress_bin()
+        .args(["-c", &cmd])
+        .env("LEAN_CTX_COMPRESS_FILE_STDOUT", "1")
+        .stdout(std::process::Stdio::from(file))
+        .status()
+        .expect("failed to run lean-ctx -c with an in-command redirect");
+    assert!(status.success(), "lean-ctx -c should exit cleanly");
+
+    let redirected = std::fs::read_to_string(target.path()).expect("read redirect target");
+    assert_eq!(
+        redirected, raw_stdout,
+        "an in-command redirect must stay byte-faithful under the opt-in"
     );
 }
 

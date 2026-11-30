@@ -422,13 +422,21 @@ pub(crate) fn share_now(
         );
     }
     let config = lean_ctx::core::config::Config::load().cloud.clone();
-    let mut map = VaultMap::load(store.data_dir());
-    let before = map.clone();
-    if forget_other_vault(&mut map, &root.to_string_lossy(), address)
-        && let Err(e) = map.save(store.data_dir())
-    {
-        return cloud_state(&CloudError::Local(e.to_string()));
-    }
+    // Under the map's lock (rc3-81, bd 39540 S-a): `before` is the map
+    // this change was made to, restored below only for the same scope. A
+    // map of another Cloud or account is not changed (bd 39791 S4).
+    let scope = instance.vault_scope();
+    let root_text = root.to_string_lossy();
+    let before = match lean_ctx_cloud::vault::update_map(store.data_dir(), |map| {
+        let before = map.clone();
+        if map.claim(&scope) {
+            forget_other_vault(map, &root_text, address);
+        }
+        before
+    }) {
+        Ok((before, _)) => before,
+        Err(e) => return cloud_state(&e),
+    };
     let session = lean_ctx_cloud::root_cert::trust_root(store, &config, &instance.url)
         .and_then(|cert| lean_ctx_cloud::auth::Session::load(store.clone(), cert));
     let share = match session {
@@ -445,11 +453,16 @@ pub(crate) fn share_now(
         }
         Err(error) => cloud_state(&error),
     };
-    // A refused link leaves this machine's vault records as they were too.
-    if share.unlinks()
-        && let Err(e) = before.save(store.data_dir())
-    {
-        tracing::warn!("cloud link: vault records not restored: {e}");
+    // A refused link leaves this machine's vault records as they were too,
+    // unless an enrollment elsewhere replaced them meanwhile.
+    if share.unlinks() {
+        match lean_ctx_cloud::vault::restore_root(store.data_dir(), &before, &root_text, &scope) {
+            Ok(true) => {}
+            Ok(false) => tracing::info!(
+                "cloud link: vault records not restored: they belong to another Cloud or account now"
+            ),
+            Err(e) => tracing::warn!("cloud link: vault records not restored: {e}"),
+        }
     }
     share
 }
@@ -472,7 +485,11 @@ fn build(args: &[String]) -> Result<LinkDoc, Failure> {
         let root = super::project_root(args)?;
         let store = CloudStore::open().map_err(Failure::from)?;
         let instance = store.instance().map_err(Failure::from)?;
-        let map = VaultMap::load(store.data_dir());
+        // The vault named and the one this checkout had are looked up as the
+        // connected Cloud and account see them (rc4-266, bd 40825): a record
+        // left over from another account never resolves `--vault api` to its
+        // workspace. The undo snapshot in `share_now` stays the raw file.
+        let map = lean_ctx_cloud::vault::connected_map(&store);
         let address = target(value, &map, instance.as_ref())?;
         let dry_run = args.iter().any(|a| a == "--dry-run");
         let root = Path::new(&root);
@@ -521,6 +538,51 @@ mod tests {
 
     fn address(text: &str) -> VaultAddress {
         VaultAddress::parse(text).unwrap()
+    }
+
+    /// rc4-266 (bd 40825): `--vault api` resolves in the map as the connected
+    /// Cloud and account see it; a record left over from another account
+    /// names no vault here, so its workspace is never linked on this one.
+    #[test]
+    fn a_vault_name_of_another_accounts_record_resolves_to_nothing() {
+        let base = tempfile::tempdir().unwrap();
+        let store = CloudStore::at(base.path().join("c"), base.path().join("d"));
+        let own = instance("https://cloud.example");
+        std::fs::create_dir_all(store.config_dir()).unwrap();
+        std::fs::write(
+            store.config_dir().join("instance.json"),
+            serde_json::to_vec(&own).unwrap(),
+        )
+        .unwrap();
+        let save = |org: &str| {
+            let mut known = map(&[("s1", "vlt_api", "api", &["/code/api"])]);
+            known.origin = Some(
+                InstanceRecord {
+                    org_id: org.into(),
+                    ..own.clone()
+                }
+                .vault_scope(),
+            );
+            known.save(store.data_dir()).unwrap();
+        };
+        let resolved = || {
+            target(
+                "api",
+                &lean_ctx_cloud::vault::connected_map(&store),
+                Some(&own),
+            )
+        };
+        save("org_b");
+        assert!(
+            resolved().is_err(),
+            "another account's record names no vault"
+        );
+        save("org_a");
+        let address = resolved().expect("this account's record names the vault");
+        assert_eq!(
+            (address.ws.as_str(), address.vault.as_str()),
+            ("platform", "api")
+        );
     }
 
     #[test]

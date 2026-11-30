@@ -235,14 +235,14 @@ fn connected_with(
     project_root: &Path,
 ) -> Result<Connected, String> {
     if config.bus == CloudBusMode::Off || config.enabled == Some(false) {
-        return Err("the LeanCTX Cloud bus is off".into());
+        return Err("the Cloud bus is off".into());
     }
     let instance = store
         .instance()
         .ok()
         .flatten()
-        .ok_or_else(|| "this machine is not connected to LeanCTX Cloud".to_string())?;
-    let vault_id = crate::resolution::vault_for_root(store.data_dir(), project_root)
+        .ok_or_else(|| "this machine is not connected to the Cloud".to_string())?;
+    let vault_id = crate::resolution::vault_for_root(&store, project_root)
         .map_err(|e| e.to_string())?
         .map(|p| p.vault_id)
         .ok_or_else(|| "this repository is not linked to a vault".to_string())?;
@@ -254,10 +254,10 @@ fn connected_with(
         session.lease.state_at(lean_ctx_time::UtcDateTime::now()),
         LeaseState::Valid | LeaseState::Grace
     ) {
-        return Err("the LeanCTX Cloud lease has lapsed".into());
+        return Err("the Cloud lease has lapsed".into());
     }
     if !session.lease.lease.grants(CloudRight::BusRelay) {
-        return Err("the LeanCTX Cloud lease does not include the bus".into());
+        return Err("the Cloud lease does not include the bus".into());
     }
     Ok(Connected {
         store,
@@ -296,11 +296,11 @@ fn outcome(answer: Result<BusLeaseV1, CloudError>) -> Outcome {
             instance_id: holder.instance_id,
             expires_at: holder.expires_at.as_str().to_string(),
         },
-        Ok(_) => Outcome::Local("LeanCTX Cloud sent an incomplete lease".into()),
+        Ok(_) => Outcome::Local("the Cloud sent an incomplete lease".into()),
         Err(CloudError::Vetoed) => Outcome::Vetoed,
         Err(CloudError::NotFound) => Outcome::Superseded,
         Err(CloudError::Offline(why)) => {
-            Outcome::Local(format!("LeanCTX Cloud unreachable ({why})"))
+            Outcome::Local(format!("the Cloud is not reachable ({why})"))
         }
         Err(error) => Outcome::Local(error.to_string()),
     }
@@ -385,7 +385,7 @@ fn acquire_with(
         }) {
             // Unrecorded, the lease would never be renewed or released by us;
             // the service lets it expire.
-            return Outcome::Local(format!("could not record the LeanCTX Cloud lease: {error}"));
+            return Outcome::Local(format!("could not record the Cloud lease: {error}"));
         }
     }
     result
@@ -403,7 +403,7 @@ pub fn renew(
     settle: impl FnOnce(Outcome) -> Option<String> + Send + 'static,
 ) -> Outcome {
     let Ok(store) = CloudStore::open() else {
-        return Outcome::Local("no LeanCTX Cloud state".into());
+        return Outcome::Local("no Cloud state".into());
     };
     let bound = Bindings::load(store.data_dir())
         .leases
@@ -425,7 +425,7 @@ pub fn renew(
 fn renew_with(c: &Connected, local_ref: &str, duration_ms: u64) -> Outcome {
     let data = c.store.data_dir();
     let Some(binding) = Bindings::load(data).leases.get(local_ref).cloned() else {
-        return Outcome::Local("LeanCTX Cloud did not grant this lease".into());
+        return Outcome::Local("the Cloud did not grant this lease".into());
     };
     let deadline = Instant::now() + BUDGET;
     let body = json!({
@@ -548,11 +548,9 @@ pub fn scope_line(outcome: &Outcome) -> String {
         Outcome::Local(why) => {
             format!("scope=local ({why}; other machines are not excluded)")
         }
-        Outcome::Pending => {
-            "scope=pending (LeanCTX Cloud is asked off this call; until it grants, \
+        Outcome::Pending => "scope=pending (the Cloud is asked off this call; until it grants, \
              other machines are not excluded; its answer comes with your next ctx_agent call)"
-                .into()
-        }
+            .into(),
     }
 }
 
@@ -645,7 +643,7 @@ mod tests {
         assert_eq!(outcome(Err(CloudError::NotFound)), Outcome::Superseded);
         let offline = outcome(Err(CloudError::Offline("timeout".into())));
         assert!(
-            scope_line(&offline).starts_with("scope=local (LeanCTX Cloud unreachable (timeout)")
+            scope_line(&offline).starts_with("scope=local (the Cloud is not reachable (timeout)")
         );
         assert!(scope_line(&offline).ends_with("other machines are not excluded)"));
         let pending = scope_line(&Outcome::Pending);
@@ -659,14 +657,14 @@ mod tests {
         let err = connected_with(&CloudConfig::default(), store.clone(), dir.path())
             .err()
             .unwrap();
-        assert_eq!(err, "this machine is not connected to LeanCTX Cloud");
+        assert_eq!(err, "this machine is not connected to the Cloud");
         let off = CloudConfig {
             bus: CloudBusMode::Off,
             ..CloudConfig::default()
         };
         assert_eq!(
             connected_with(&off, store, dir.path()).err().unwrap(),
-            "the LeanCTX Cloud bus is off"
+            "the Cloud bus is off"
         );
     }
 

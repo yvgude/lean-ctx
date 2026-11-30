@@ -55,9 +55,10 @@ impl McpTool for CtxRadarTool {
             .as_ref()
             .and_then(|cn| tokio::task::block_in_place(|| cn.blocking_read().clone()).into())
             .unwrap_or_else(|| "cursor".to_string());
-        let window_size = lean_ctx::core::context_radar::default_window_for_client(&client_name);
+        let window_size =
+            lean_ctx_ext::core::context_radar::default_window_for_client(&client_name);
 
-        let radar = lean_ctx::core::context_radar::ContextRadar::load(&data_dir, window_size);
+        let radar = lean_ctx_ext::core::context_radar::ContextRadar::load(&data_dir, window_size);
 
         let output = match format {
             "json" => {

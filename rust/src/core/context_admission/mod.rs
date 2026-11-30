@@ -18,7 +18,9 @@
 pub mod capture;
 pub mod carrier;
 mod clean;
-pub(crate) mod cross_line;
+// pub only for lean-ctx-engine-ext; not public API
+#[doc(hidden)]
+pub mod cross_line;
 mod detectors;
 pub mod egress;
 pub mod hud;

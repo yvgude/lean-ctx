@@ -60,7 +60,7 @@ fn bus_deliveries_through_cloud_are_wrapped() {
         .iter()
         .map(|entry| entry.served_message(Some(&root)) + "\n")
         .collect();
-    assert_guarded("ctx_agent read (LeanCTX Cloud delivery)", &served);
+    assert_guarded("ctx_agent read (LeanCTX delivery)", &served);
     assert!(!every_occurrence_wrapped(&served, LOCAL), "{served}");
 }
 
@@ -161,11 +161,11 @@ fn pulled_facts_never_become_rules_agents_md_or_skills() {
     // knowledge in its own marked section, with repo and revision.
     let with_cloud = lean_ctx::core::knowledge::agents_md::render_with_cloud(&knowledge, true);
     let section = with_cloud
-        .split("### Team knowledge from LeanCTX Cloud (reviewed)")
+        .split("### Team knowledge from LeanCTX (reviewed)")
         .nth(1)
-        .unwrap_or_else(|| panic!("no LeanCTX Cloud section:\n{with_cloud}"));
+        .unwrap_or_else(|| panic!("no LeanCTX section:\n{with_cloud}"));
     assert!(
-        section.contains(&format!("- {INJECTION} (LeanCTX Cloud @acme/billing r4)")),
+        section.contains(&format!("- {INJECTION} (LeanCTX @acme/billing r4)")),
         "{with_cloud}"
     );
     assert!(

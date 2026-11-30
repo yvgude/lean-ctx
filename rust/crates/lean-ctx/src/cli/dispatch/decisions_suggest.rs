@@ -12,7 +12,7 @@
 //! `suggest` and `confirm` subcommands here. Text from the history is printed
 //! through [`tty`], never raw.
 
-use lean_ctx::core::git::decision_history::{self as dh, Options, Trust};
+use lean_ctx_ext::core::decision_history::{self as dh, Options, Trust};
 
 const USAGE: &str = "Usage: lean-ctx decisions suggest [--since <ref>] [--json] [--max-commits N]
        lean-ctx decisions confirm <draft-id> [--id <slug>] [--decided-by owner|team|review]
@@ -225,7 +225,7 @@ pub(crate) fn run_confirm(args: &[String]) -> i32 {
 /// Commit text for a terminal: control characters (C0, DEL, C1, so no
 /// escape sequences) and bidi controls become `?`.
 fn tty(s: &str) -> String {
-    lean_ctx::core::decisions::terminal_safe(s)
+    lean_ctx_ext::core::decisions::terminal_safe(s)
 }
 
 /// Usage errors exit 2.

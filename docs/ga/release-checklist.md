@@ -101,6 +101,15 @@ release assets, and verification commands.
   python3 -I scripts/changelog-fragments.py --write --release X.Y.Z --date YYYY-MM-DD
   ```
 - [ ] `Cargo.toml` contains the intended version.
+- [ ] Every crates.io crate whose packaged files changed since the previous
+  release tag carries a new version (rc4-320: an unbumped crate is skipped as
+  "already published" or breaks every crate built on it). Run before tagging;
+  the tag's release gate runs it again and stops the release.
+
+  ```bash
+  python3 scripts/check-crate-version-bumps.py --tag vX.Y.Z
+  ```
+
 - [ ] The security audit is clean.
 
   ```bash

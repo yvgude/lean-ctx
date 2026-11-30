@@ -198,7 +198,7 @@ pub fn read_daemon_pid() -> Option<u32> {
 /// open fd, so it is released automatically if a holder crashes; the bounded
 /// wait keeps a wedged holder from blocking startup forever (the
 /// `is_daemon_running()` re-check remains the last line of defense).
-fn acquire_start_lock() -> Option<fs::File> {
+fn acquire_start_lock() -> Option<crate::core::file_lock::FlockGuard> {
     use fs2::FileExt;
     let lock_path = data_dir().join("daemon.start.lock");
     if let Some(parent) = lock_path.parent() {
@@ -213,7 +213,7 @@ fn acquire_start_lock() -> Option<fs::File> {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     loop {
         match file.try_lock_exclusive() {
-            Ok(()) => return Some(file),
+            Ok(()) => return Some(crate::core::file_lock::FlockGuard::from_locked(file)),
             Err(_) if std::time::Instant::now() < deadline => {
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }

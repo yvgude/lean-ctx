@@ -22,7 +22,7 @@ pub(crate) fn recall_section(
     query: Option<&str>,
     limit: usize,
 ) -> Option<String> {
-    let (link, checkouts) = lean_ctx::core::project_link::linked_checkouts(reader_root)?;
+    let (link, checkouts) = lean_ctx_ext::core::project_link::linked_checkouts(reader_root)?;
     let terms: Vec<String> = query
         .map(str::to_lowercase)
         .unwrap_or_default()

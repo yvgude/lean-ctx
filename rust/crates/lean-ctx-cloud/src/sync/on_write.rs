@@ -253,7 +253,7 @@ fn bound_record(store: &CloudStore, root: &Path) -> Option<VaultRecord> {
     }
     let stable =
         lean_ctx_protocol::cloud::vault::stable_identity(&crate::vault::project_identity(root)?);
-    crate::vault::VaultMap::load(store.data_dir())
+    crate::vault::connected_map(store)
         .vaults
         .get(&stable)
         .cloned()

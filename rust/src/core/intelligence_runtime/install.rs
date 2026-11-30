@@ -17,6 +17,7 @@ use super::manifest::{
 #[cfg(not(windows))]
 use super::read_regular as read_input;
 use super::{InstallError, Result, VerifiedPackage, is_digest, sha256, verify};
+use crate::core::file_lock::FlockGuard;
 #[cfg(windows)]
 use crate::core::windows_private::{Directory, Privacy};
 
@@ -40,16 +41,16 @@ struct Selection {
 
 struct Store {
     root: PathBuf,
-    _lock: File,
+    _lock: FlockGuard,
     #[cfg(windows)]
     authority: Directory,
     #[cfg(windows)]
     _packages_authority: Directory,
 }
 
-/// `Busy` only after a short bounded wait. A child forked by another thread
-/// shares the open lock until it execs, so a lock this process just released
-/// can still read as held for a moment (seen in the parallel test suite).
+/// `Busy` only after a short bounded wait. Our own locks are released
+/// explicitly ([`FlockGuard`]), but a holder that only closes its file stays
+/// locked while a child forked by another thread shares it until it execs.
 pub(super) fn lock_exclusive_bounded(lock: &File) -> Result<()> {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
     loop {
@@ -64,7 +65,7 @@ pub(super) fn lock_exclusive_bounded(lock: &File) -> Result<()> {
 }
 
 #[cfg(not(windows))]
-fn lock_file(path: &Path) -> Result<File> {
+fn lock_file(path: &Path) -> Result<FlockGuard> {
     let mut options = OpenOptions::new();
     options.create(true).truncate(false).read(true).write(true);
     #[cfg(unix)]
@@ -79,22 +80,22 @@ fn lock_file(path: &Path) -> Result<File> {
         return Err(InstallError::Input);
     }
     lock_exclusive_bounded(&lock)?;
-    Ok(lock)
+    Ok(FlockGuard::from_locked(lock))
 }
 
 #[cfg(windows)]
-fn lock_file(path: &Path) -> Result<File> {
+fn lock_file(path: &Path) -> Result<FlockGuard> {
     let directory = Directory::open(
         path.parent().ok_or(InstallError::Directory)?,
         Privacy::Private,
     )?;
     let lock = directory.open_lock(file_name(path)?)?;
     lock_exclusive_bounded(&lock)?;
-    Ok(lock)
+    Ok(FlockGuard::from_locked(lock))
 }
 
 pub(super) struct ConfigurationGuard {
-    _lock: File,
+    _lock: FlockGuard,
     #[cfg(windows)]
     _directory: Directory,
 }
@@ -907,7 +908,7 @@ fn publish_companions(
 
 /// Held by `setup runtime load-companions` for its whole run, so a second
 /// background load never downloads the same set again.
-pub(super) fn companions_guard(root: &Path) -> Result<File> {
+pub(super) fn companions_guard(root: &Path) -> Result<FlockGuard> {
     prepare_root(root)?;
     lock_file(&root.join("companions.lock"))
 }

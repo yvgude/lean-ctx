@@ -665,7 +665,7 @@ fn open_checked(path: &Path) -> Result<(std::fs::File, std::fs::Metadata), Strin
 
 /// Exclusive lock beside the Workspace file, held for one mutation.
 struct MutationLock {
-    _file: std::fs::File,
+    _file: crate::core::file_lock::FlockGuard,
 }
 
 fn lock_path(location: &Path) -> PathBuf {
@@ -675,7 +675,6 @@ fn lock_path(location: &Path) -> PathBuf {
 }
 
 fn acquire_lock(location: &Path) -> Result<MutationLock, String> {
-    use fs2::FileExt as _;
     let path = lock_path(location);
     let mut options = std::fs::OpenOptions::new();
     options.read(true).write(true).create(true).truncate(false);
@@ -697,7 +696,7 @@ fn acquire_lock(location: &Path) -> Result<MutationLock, String> {
         check_file_owner_mode(meta.uid(), meta.mode(), euid())
             .map_err(|reason| format!("lock {} {reason}", path.display()))?;
     }
-    file.lock_exclusive()
+    let file = crate::core::file_lock::FlockGuard::exclusive(file)
         .map_err(|error| format!("cannot lock {}: {error}", path.display()))?;
     Ok(MutationLock { _file: file })
 }

@@ -133,6 +133,38 @@ pub(super) const HEATMAP: CommandNode = CommandNode {
     hidden: false,
 };
 
+pub(super) const HOTSPOTS: CommandNode = CommandNode {
+    name: "hotspots",
+    aliases: &[],
+    description: "Show hotspot files and a refactor plan",
+    subcommands: &[],
+    flags: &[
+        FlagSpec {
+            long: "--limit",
+            short: None,
+            description: "Files to list (1-200)",
+            takes_value: true,
+            value_kind: None,
+        },
+        FlagSpec {
+            long: "--project-root",
+            short: None,
+            description: "Project root",
+            takes_value: true,
+            value_kind: None,
+        },
+        FlagSpec {
+            long: "--json",
+            short: None,
+            description: "Local Read document",
+            takes_value: false,
+            value_kind: None,
+        },
+    ],
+    positional: None,
+    hidden: false,
+};
+
 pub(super) const GRAPH: CommandNode = CommandNode {
     name: "graph",
     aliases: &[],

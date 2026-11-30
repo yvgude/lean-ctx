@@ -101,6 +101,24 @@ pub(crate) enum Outcome {
     Refused(String),
 }
 
+/// Two settled parts of one call: a refusal of either refuses it, grants
+/// add up.
+fn combine(first: Outcome, second: Outcome) -> Outcome {
+    match (first, second) {
+        (Outcome::Refused(message), _) | (_, Outcome::Refused(message)) => {
+            Outcome::Refused(message)
+        }
+        (Outcome::Granted(mut a), Outcome::Granted(b)) => {
+            a.extend(b);
+            Outcome::Granted(a)
+        }
+        (Outcome::Granted(a), Outcome::NotNeeded) | (Outcome::NotNeeded, Outcome::Granted(a)) => {
+            Outcome::Granted(a)
+        }
+        (Outcome::NotNeeded, Outcome::NotNeeded) => Outcome::NotNeeded,
+    }
+}
+
 /// Approval state of one MCP session.
 #[derive(Debug, Default)]
 pub(crate) struct ShellApprovalState {
@@ -490,6 +508,28 @@ impl LeanCtxServer {
         .await
     }
 
+    /// Settles a `ctx_shell` call as its handler will run it. An interpreter
+    /// heredoc runs through `ctx_execute`'s gates (GHSA-hqgc-cjh7-q3w4), so it
+    /// is asked about as that `ctx_execute` code, and its shell remainder as a
+    /// `ctx_shell` command; the two grants are combined. Any other command is
+    /// asked about as before.
+    pub(crate) async fn ctx_shell_approval(&self, command: &str) -> Outcome {
+        let Some((language, code, remainder)) =
+            crate::tools::registered::ctx_shell::detect_heredoc_reroute(command)
+        else {
+            return self.shell_approval(command).await;
+        };
+        let code_outcome = self.execute_approval(&[(language, code)]).await;
+        if matches!(code_outcome, Outcome::Refused(_)) {
+            return code_outcome;
+        }
+        let rest_outcome = match remainder {
+            Some(rest) => self.shell_approval(&rest).await,
+            None => Outcome::NotNeeded,
+        };
+        combine(code_outcome, rest_outcome)
+    }
+
     /// Settles whether the `ctx_execute` code `items` (language, code) about
     /// to be dispatched run with an approval, are refused by the user, or
     /// need none here (the handler then refuses any language that needs one).
@@ -507,7 +547,9 @@ impl LeanCtxServer {
         for language in languages {
             let code = items
                 .iter()
-                .filter(|(l, _)| lean_ctx::core::sandbox::canonical_language(l) == Some(language))
+                .filter(|(l, _)| {
+                    lean_ctx_ext::core::sandbox::canonical_language(l) == Some(language)
+                })
                 .map(|(_, code)| code.as_str())
                 .collect::<Vec<_>>()
                 .join("\n");

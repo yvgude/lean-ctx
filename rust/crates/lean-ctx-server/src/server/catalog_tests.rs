@@ -155,7 +155,7 @@ fn tool_health_counts_advertised_tools() {
     // data dir and serialize on the shared test-env lock (#945).
     let _iso = lean_ctx::core::data_dir::isolated_data_dir();
     let tmp = tempfile::tempdir().unwrap();
-    let report = lean_ctx::core::tool_health::compute(tmp.path(), tmp.path());
+    let report = lean_ctx_ext::core::tool_health::compute(tmp.path(), tmp.path());
     let expected = lean_ctx::core::tool_visibility::advertised_tool_defs_default().len();
     assert_eq!(report.advertised_tools, expected);
     assert!(report.tool_schema_tokens > 0);

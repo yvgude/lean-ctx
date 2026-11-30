@@ -51,7 +51,7 @@ fn a_monthly_quota_holds_sync_for_retry_after_and_says_why() {
         check(&store, Scope::Sync, now)
             .unwrap_err()
             .to_string()
-            .starts_with("waiting for LeanCTX Cloud until 2026-11-01T00:00:00Z: this workspace has used all its monthly transfer")
+            .starts_with("waiting for the Cloud until 2026-11-01T00:00:00Z: this workspace has used all its monthly transfer")
     );
     // A bus publish that meets transfer too holds both.
     let _ = note(&store, Scope::Bus, error.clone(), now);
@@ -166,8 +166,8 @@ fn a_policy_refusal_holds_its_path_for_a_while_and_a_success_ends_it() {
     assert!(!error.is_transient());
     assert_eq!(
         error.to_string(),
-        "LeanCTX Cloud policy refuses this (sharing.task_claim_min_role, set at the workspace level); \
-         it is not retried until an admin changes the policy in LeanCTX Cloud"
+        "Cloud policy refuses this (sharing.task_claim_min_role, set at the workspace level); \
+         it is not retried until an admin changes the policy in the Cloud"
     );
     let _ = note(&store, Scope::Tasks, error, now);
     assert_eq!(
@@ -188,8 +188,8 @@ fn a_policy_refusal_holds_its_path_for_a_while_and_a_success_ends_it() {
     );
     assert_eq!(
         consent.to_string(),
-        "LeanCTX Cloud policy refuses this (sharing.consent_required_for, set at the org level); \
-         a person does this on the LeanCTX Cloud web (trust boundary)"
+        "Cloud policy refuses this (sharing.consent_required_for, set at the org level); \
+         a person does this on the Cloud website (trust boundary)"
     );
     // Values that are no wire tokens never reach a terminal.
     let odd = CloudError::from_response(
@@ -198,7 +198,7 @@ fn a_policy_refusal_holds_its_path_for_a_while_and_a_success_ends_it() {
     );
     assert_eq!(
         odd.to_string(),
-        "LeanCTX Cloud policy refuses this; it is not retried until an admin changes the policy in LeanCTX Cloud"
+        "Cloud policy refuses this; it is not retried until an admin changes the policy in the Cloud"
     );
 }
 

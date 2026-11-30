@@ -531,7 +531,7 @@ pub fn require_docs_protocol(store: &crate::CloudStore) -> Result<(), CloudError
         |minor| format!("2.{minor}"),
     );
     Err(CloudError::Refused(format!(
-        "doc pages need Cloud-Protocol 2.2 and this LeanCTX Cloud server answered {answered}; the instance records it at start (restart it after a LeanCTX Cloud server upgrade)"
+        "doc pages need Cloud-Protocol 2.2 and this Cloud server answered {answered}; the instance records it at start (restart it after a Cloud server upgrade)"
     )))
 }
 
@@ -544,10 +544,10 @@ pub fn with_vault<R>(
     use crate::sync::{place, writer};
     let store = crate::CloudStore::open()?;
     let instance = store.instance()?.ok_or(CloudError::NotConnected)?;
-    let record = crate::resolution::vault_for_root(store.data_dir(), std::path::Path::new(root))?
+    let record = crate::resolution::vault_for_root(&store, std::path::Path::new(root))?
         .ok_or_else(|| {
             CloudError::Config(
-                "this checkout is not linked to a LeanCTX Cloud vault (`lean-ctx cloud link <workspace>/<vault>`)"
+                "this checkout is not linked to a Cloud vault (`lean-ctx cloud link <workspace>/<vault>`)"
                     .into(),
             )
         })?;
@@ -583,10 +583,8 @@ pub fn push_queued(root: &str) -> Result<String, CloudError> {
     use crate::sync::{driver, place, writer};
     let store = crate::CloudStore::open()?;
     let instance = store.instance()?.ok_or(CloudError::NotConnected)?;
-    let record = crate::resolution::vault_for_root(store.data_dir(), std::path::Path::new(root))?
-        .ok_or_else(|| {
-        CloudError::Config("this checkout is not linked to a LeanCTX Cloud vault".into())
-    })?;
+    let record = crate::resolution::vault_for_root(&store, std::path::Path::new(root))?
+        .ok_or_else(|| CloudError::Config("this checkout is not linked to a Cloud vault".into()))?;
     let config = lean_ctx::core::config::Config::load().cloud.clone();
     let trust = crate::root_cert::trust_root(&store, &config, &instance.url)?;
     let session = crate::auth::Session::load(store.clone(), trust)?;

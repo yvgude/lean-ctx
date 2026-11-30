@@ -7,15 +7,15 @@ use crate::doctor::common::*;
 use crate::doctor::{BOLD, DIM, GREEN, Outcome, RED, RST, YELLOW};
 
 pub(crate) fn cache_safety_outcome() -> Outcome {
-    use lean_ctx::core::provider_cache::ProviderCacheState;
+    use lean_ctx_ext::core::provider_cache::ProviderCacheState;
 
     let mut issues = Vec::new();
 
     let mut state = ProviderCacheState::new();
-    let section = lean_ctx::core::provider_cache::CacheableSection::new(
+    let section = lean_ctx_ext::core::provider_cache::CacheableSection::new(
         "doctor_test",
         "test content".into(),
-        lean_ctx::core::provider_cache::SectionPriority::System,
+        lean_ctx_ext::core::provider_cache::SectionPriority::System,
         true,
     );
     state.mark_sent(&section);
