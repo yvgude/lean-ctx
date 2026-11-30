@@ -1063,12 +1063,10 @@ pub(crate) fn person_prepare_answer(args: &[String]) -> local_read::Answer {
             // Signed as the Cloud checks them (bd S1). Ids of another form
             // are refused, never answered unsigned: the app could then send
             // the person's proposal as an agent's.
-            let Some((instance_id, vault_id)) =
-                lean_ctx_cloud::consent::task_key::canonical_person_ids(
-                    &connected.session.instance.instance_id,
-                    &connected.project.vault_id,
-                )
-            else {
+            let Some((instance_id, vault_id)) = person_ids(
+                &connected.session.instance.instance_id,
+                &connected.project.vault_id,
+            ) else {
                 return Err(Failure::new(Code::InvalidState, IDS_UNEXPECTED_TEXT)
                     .with_reason("ids_unexpected"));
             };
@@ -1874,11 +1872,40 @@ mod tests {
     }
 }
 
+/// The instance and vault ids a person's proposal is signed with, as the
+/// Cloud checks them. A 1.x enrolment stores `inst_<32 hex>`: it is signed
+/// as the dashed lowercase UUID the Cloud verifies with (rc4-82), not
+/// refused as `ids_unexpected`.
+fn person_ids(stored_instance_id: &str, vault_id: &str) -> Option<(String, String)> {
+    lean_ctx_cloud::consent::task_key::canonical_person_ids(
+        &lean_ctx_cloud::workers::canonical_instance_id(stored_instance_id),
+        vault_id,
+    )
+}
+
 #[cfg(test)]
 mod fields_tests {
     use serde_json::{Value, json};
 
     use super::*;
+
+    #[test]
+    fn a_1x_enrolment_proposes_with_the_dashed_instance_uuid() {
+        let vault = "0f3c2b6a8d4e4a7b9c105e2f6a7b8c01";
+        let want = Some((
+            "3f1c2b6a-8d4e-4a7b-9c10-5e2f6a7b8c09".to_owned(),
+            vault.to_owned(),
+        ));
+        assert_eq!(
+            person_ids("inst_3F1C2B6A8D4E4A7B9C105E2F6A7B8C09", vault),
+            want
+        );
+        assert_eq!(
+            person_ids("3f1c2b6a-8d4e-4a7b-9c10-5e2f6a7b8c09", vault),
+            want
+        );
+        assert_eq!(person_ids("inst_short", vault), None);
+    }
 
     fn args(list: &[&str]) -> Vec<String> {
         list.iter().map(|a| (*a).to_owned()).collect()

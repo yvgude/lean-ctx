@@ -94,7 +94,7 @@
       "version": "0.2.1"
     },
     {
-      "bom-ref": "path+file://./rust/crates/lean-ctx-ocla#8.0.0",
+      "bom-ref": "path+file://./rust/crates/lean-ctx-ocla#10.0.0",
       "description": "Open Context & Token Lifecycle Architecture \u2014 the provider-neutral contract boundary (capability traits, canonical types, token envelopes) shared between lean-ctx-core (OSS) and lean-ctx-enterprise (proprietary).",
       "externalReferences": [
         {
@@ -108,10 +108,10 @@
         }
       ],
       "name": "lean-ctx-ocla",
-      "purl": "pkg:cargo/lean-ctx-ocla@8.0.0?download_url=file://crates/lean-ctx-ocla",
+      "purl": "pkg:cargo/lean-ctx-ocla@10.0.0?download_url=file://crates/lean-ctx-ocla",
       "scope": "required",
       "type": "library",
-      "version": "8.0.0"
+      "version": "10.0.0"
     },
     {
       "bom-ref": "path+file://./rust/crates/lean-ctx-patterns#0.1.0",
@@ -138,7 +138,7 @@
       "version": "0.1.0"
     },
     {
-      "bom-ref": "path+file://./rust/crates/lean-ctx-protocol#0.8.0",
+      "bom-ref": "path+file://./rust/crates/lean-ctx-protocol#0.10.0",
       "description": "Open wire contracts for lean-ctx: events, observations, assignments, evidence gaps.",
       "externalReferences": [
         {
@@ -152,10 +152,10 @@
         }
       ],
       "name": "lean-ctx-protocol",
-      "purl": "pkg:cargo/lean-ctx-protocol@0.8.0?download_url=file://crates/lean-ctx-protocol",
+      "purl": "pkg:cargo/lean-ctx-protocol@0.10.0?download_url=file://crates/lean-ctx-protocol",
       "scope": "required",
       "type": "library",
-      "version": "0.8.0"
+      "version": "0.10.0"
     },
     {
       "bom-ref": "path+file://./rust/crates/lean-ctx-syntax#0.1.1",
@@ -202,7 +202,7 @@
       "version": "0.1.0"
     },
     {
-      "bom-ref": "path+file://./rust/crates/lean-ctx-workgraph#0.4.0",
+      "bom-ref": "path+file://./rust/crates/lean-ctx-workgraph#0.6.0",
       "description": "Bounded multi-agent work graph, budget cascade and outcome evaluation model for LeanCTX | OSS.",
       "externalReferences": [
         {
@@ -220,10 +220,10 @@
         }
       ],
       "name": "lean-ctx-workgraph",
-      "purl": "pkg:cargo/lean-ctx-workgraph@0.4.0?download_url=file://crates/lean-ctx-workgraph",
+      "purl": "pkg:cargo/lean-ctx-workgraph@0.6.0?download_url=file://crates/lean-ctx-workgraph",
       "scope": "required",
       "type": "library",
-      "version": "0.4.0"
+      "version": "0.6.0"
     },
     {
       "bom-ref": "path+file://./rust/crates/leanctx-native-storage#0.1.1",
@@ -16977,12 +16977,12 @@
         "path+file://./rust/crates/lean-ctx-compress#0.1.0",
         "path+file://./rust/crates/lean-ctx-doc#0.2.1",
         "path+file://./rust/crates/lean-ctx-fs#0.2.1",
-        "path+file://./rust/crates/lean-ctx-ocla#8.0.0",
+        "path+file://./rust/crates/lean-ctx-ocla#10.0.0",
         "path+file://./rust/crates/lean-ctx-patterns#0.1.0",
-        "path+file://./rust/crates/lean-ctx-protocol#0.8.0",
+        "path+file://./rust/crates/lean-ctx-protocol#0.10.0",
         "path+file://./rust/crates/lean-ctx-syntax#0.1.1",
         "path+file://./rust/crates/lean-ctx-time#0.1.0",
-        "path+file://./rust/crates/lean-ctx-workgraph#0.4.0",
+        "path+file://./rust/crates/lean-ctx-workgraph#0.6.0",
         "path+file://./rust/crates/leanctx-native-storage#0.1.1",
         "registry+https://github.com/rust-lang/crates.io-index#libc@0.2.189",
         "registry+https://github.com/rust-lang/crates.io-index#libloading@0.8.9",
@@ -17039,7 +17039,7 @@
         "registry+https://github.com/rust-lang/crates.io-index#zip@9.0.5",
         "registry+https://github.com/rust-lang/crates.io-index#zstd@0.14.3"
       ],
-      "ref": "path+file://./rust#lean-ctx-engine@3.12.8"
+      "ref": "path+file://./rust#lean-ctx-engine@3.12.9"
     },
     {
       "dependsOn": [
@@ -17089,14 +17089,14 @@
         "registry+https://github.com/rust-lang/crates.io-index#blake3@1.8.6",
         "registry+https://github.com/rust-lang/crates.io-index#ed25519-dalek@2.2.0",
         "registry+https://github.com/rust-lang/crates.io-index#getrandom@0.4.3",
-        "path+file://./rust/crates/lean-ctx-protocol#0.8.0",
+        "path+file://./rust/crates/lean-ctx-protocol#0.10.0",
         "registry+https://github.com/rust-lang/crates.io-index#semver@1.0.28",
         "registry+https://github.com/rust-lang/crates.io-index#serde@1.0.229",
         "registry+https://github.com/rust-lang/crates.io-index#serde_json@1.0.151",
         "registry+https://github.com/rust-lang/crates.io-index#sha2@0.11.0",
         "registry+https://github.com/rust-lang/crates.io-index#thiserror@2.0.20"
       ],
-      "ref": "path+file://./rust/crates/lean-ctx-ocla#8.0.0"
+      "ref": "path+file://./rust/crates/lean-ctx-ocla#10.0.0"
     },
     {
       "dependsOn": [
@@ -17120,7 +17120,7 @@
         "registry+https://github.com/rust-lang/crates.io-index#serde_json@1.0.151",
         "registry+https://github.com/rust-lang/crates.io-index#sha2@0.11.0"
       ],
-      "ref": "path+file://./rust/crates/lean-ctx-protocol#0.8.0"
+      "ref": "path+file://./rust/crates/lean-ctx-protocol#0.10.0"
     },
     {
       "dependsOn": [
@@ -17165,13 +17165,13 @@
     {
       "dependsOn": [
         "registry+https://github.com/rust-lang/crates.io-index#blake3@1.8.6",
-        "path+file://./rust/crates/lean-ctx-protocol#0.8.0",
+        "path+file://./rust/crates/lean-ctx-protocol#0.10.0",
         "registry+https://github.com/rust-lang/crates.io-index#serde@1.0.229",
         "registry+https://github.com/rust-lang/crates.io-index#serde_json@1.0.151",
         "registry+https://github.com/rust-lang/crates.io-index#sha2@0.11.0",
         "registry+https://github.com/rust-lang/crates.io-index#thiserror@2.0.20"
       ],
-      "ref": "path+file://./rust/crates/lean-ctx-workgraph#0.4.0"
+      "ref": "path+file://./rust/crates/lean-ctx-workgraph#0.6.0"
     },
     {
       "dependsOn": [
@@ -20944,14 +20944,14 @@
   ],
   "metadata": {
     "component": {
-      "bom-ref": "path+file://./rust#lean-ctx-engine@3.12.8",
+      "bom-ref": "path+file://./rust#lean-ctx-engine@3.12.9",
       "components": [
         {
-          "bom-ref": "path+file://./rust#lean-ctx-engine@3.12.8 bin-target-0",
+          "bom-ref": "path+file://./rust#lean-ctx-engine@3.12.9 bin-target-0",
           "name": "lean_ctx",
-          "purl": "pkg:cargo/lean-ctx-engine@3.12.8?download_url=file://.#src/lib.rs",
+          "purl": "pkg:cargo/lean-ctx-engine@3.12.9?download_url=file://.#src/lib.rs",
           "type": "library",
-          "version": "3.12.8"
+          "version": "3.12.9"
         }
       ],
       "description": "LeanCTX | OSS library: the open-source runtime for the Context Gateway for AI agents behind the lean-ctx CLI, MCP server and proxy integrations.",
@@ -20971,10 +20971,10 @@
         }
       ],
       "name": "lean-ctx-engine",
-      "purl": "pkg:cargo/lean-ctx-engine@3.12.8?download_url=file://.",
+      "purl": "pkg:cargo/lean-ctx-engine@3.12.9?download_url=file://.",
       "scope": "required",
       "type": "library",
-      "version": "3.12.8"
+      "version": "3.12.9"
     },
     "properties": [
       {
@@ -20983,7 +20983,7 @@
       },
       {
         "name": "leanctx:cargo-lock-sha256",
-        "value": "a6e3898572347bd59561f42ab1c79d1e1d7284420102d0ef5f06ee2c40882c64"
+        "value": "8de124c438bc06d0eeaafc3ab73ee529ef0803f066a5cc42d2e91d283d5aacd7"
       }
     ],
     "tools": [

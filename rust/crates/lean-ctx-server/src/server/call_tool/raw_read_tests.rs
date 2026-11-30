@@ -75,3 +75,39 @@ async fn a_raw_read_is_the_file_and_nothing_else() {
         &json!({"path": path, "mode": "full"})
     ));
 }
+
+/// rc7-13: a caller that never named itself (the app over `/v1/tools/call`)
+/// parses the answer. The "run lean-ctx setup" tip is for agent hosts only;
+/// in a `ctx_tree` listing it showed as a file in the Code tab.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_caller_without_a_client_name_never_gets_the_setup_tip() {
+    let _data = lean_ctx::core::data_dir::isolated_data_dir();
+    let dir = tempfile::tempdir().unwrap();
+    let root = lean_ctx::core::pathutil::safe_canonicalize(dir.path()).unwrap();
+    let root = root.to_string_lossy().into_owned();
+    let server = crate::tools::LeanCtxServer::new_with_project_root(Some(&root));
+    assert!(server.client_name.read().await.is_empty());
+    let args = json!({"path": root, "depth": 1});
+    let result = super::dispatch_and_post_process(
+        &server,
+        "ctx_tree",
+        args.as_object(),
+        false,
+        lean_ctx::core::config::Config::load_arc(),
+        false,
+        None,
+        None,
+        "tree-no-client".to_string(),
+        None,
+    )
+    .await
+    .expect("a tree listing is a tool result");
+    assert!(
+        !text(&result).contains("--- tip:"),
+        "no setup tip for an unnamed caller: {}",
+        text(&result)
+    );
+    // Both slots stay for an agent host that names itself later.
+    assert!(!server.rules_stale_checked.load(Ordering::Relaxed));
+    assert!(!server.rules_tip_shown.load(Ordering::Relaxed));
+}

@@ -433,7 +433,7 @@ fn status(config: &CloudConfig, args: &[String]) -> Result<(), CloudError> {
         // Local Read v1 only on explicit opt-in: plain `--json` stays the
         // cockpit shape, which its readers decode strictly.
         if super::local_read::status::opted_in(args) {
-            super::local_read::status::print(&current, store.data_dir(), config.auto_capture, args);
+            super::local_read::status::print(&current, &store, config, args);
             return Ok(());
         }
         let mut status = current.cli_status();
@@ -1977,7 +1977,9 @@ fn worker(config: &CloudConfig, args: &[String]) -> Result<(), CloudError> {
                 let doc = with_worker_on(
                     worker_status_json(state, local.paused, &optin),
                     key.is_some(),
-                    &session.instance.instance_id,
+                    &super::local_read::chat_sign::signed_instance_id(
+                        &session.instance.instance_id,
+                    ),
                     &optin,
                     super::local_read::pickup_part::current_folder()
                         .ok()

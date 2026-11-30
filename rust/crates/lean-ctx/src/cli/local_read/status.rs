@@ -218,8 +218,8 @@ pub(crate) fn of_report(report: &CloudStatusReport, facts: LocalFacts) -> LocalR
 /// Prints the Local Read status of `report` for the project of `args`.
 pub(crate) fn print(
     report: &CloudStatusReport,
-    data_dir: &std::path::Path,
-    auto_capture: bool,
+    store: &lean_ctx_cloud::CloudStore,
+    config: &lean_ctx_cloud::CloudConfig,
     args: &[String],
 ) {
     let root = super::super::common::detect_project_root(args);
@@ -227,17 +227,20 @@ pub(crate) fn print(
     let project_root = (project.is_dir()
         && !lean_ctx::core::pathutil::is_broad_or_unsafe_root(project))
     .then_some(root);
-    super::print(&of_state(report, data_dir, auto_capture, project_root));
+    super::print(&of_state(report, store, config, project_root));
 }
 
 /// The Local Read status document of `report` for `project_root` (`None`:
-/// the folder-less document).
+/// the folder-less document). The team stop, `role` and
+/// `org_slug` come from the kept team-stop answer exactly as in plain
+/// `cloud status --json` (rc4-87: LeanCTX Code reads its stop banner here).
 pub(crate) fn of_state(
     report: &CloudStatusReport,
-    data_dir: &std::path::Path,
-    auto_capture: bool,
+    store: &lean_ctx_cloud::CloudStore,
+    config: &lean_ctx_cloud::CloudConfig,
     project_root: Option<String>,
 ) -> super::Answer {
+    let data_dir = store.data_dir();
     let linked_vault = project_root.as_deref().and_then(|root| {
         let map = lean_ctx_cloud::vault::VaultMap::load(data_dir);
         lean_ctx_cloud::unlinked::shared_record(data_dir, &map, root)
@@ -247,10 +250,12 @@ pub(crate) fn of_state(
         capture: capture_counts(&lean_ctx_cloud::capture::load_counts(data_dir)),
         project_root,
         linked_vault,
-        auto_capture,
+        auto_capture: config.auto_capture,
         sharing_problem: lean_ctx_cloud::unlinked::damage(data_dir),
     };
-    match serde_json::to_string(&of_report(report, facts)) {
+    let mut doc = of_report(report, facts);
+    super::team_stop_part::fill_status(&mut doc.cockpit, store, config);
+    match serde_json::to_string(&doc) {
         Ok(text) => super::Answer {
             text,
             failed: None,
@@ -281,5 +286,5 @@ pub(crate) fn answer(args: &[String]) -> super::Answer {
     };
     let config = lean_ctx::core::config::Config::load().cloud.clone();
     let report = lean_ctx_cloud::status::report(&store, &config, lean_ctx_time::UtcDateTime::now());
-    of_state(&report, store.data_dir(), config.auto_capture, project_root)
+    of_state(&report, &store, &config, project_root)
 }

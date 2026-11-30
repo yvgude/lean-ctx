@@ -6,6 +6,39 @@ Current positioning: [LeanCTX Engine — Context Gateway for AI Systems](docs/PO
 
 ## [Unreleased]
 
+## [3.12.9] — 2026-11-30
+
+### Upgrade notes
+
+- **Library crates for the new `cloud status` member.** `lean-ctx-protocol` 0.10.0
+  adds `user` to `CloudCliStatusV1` (a new public field, so code that builds the
+  struct itself adds `user: None`). `lean-ctx-ocla` 10.0.0, `lean-ctx-workgraph`
+  0.6.0 and `lean-ctx-tasks` 0.5.0 follow because they depend on it.
+
+### Added
+- **`cloud status --json` names the linked account (rc3-9).** A new `user: {email}`
+  member carries the sign-in address the Cloud's instance card names, so LeanCTX Code
+  shows "Signed in as …" without asking the Cloud again. It is read from the account
+  record the engine keeps and is absent when not connected or when the Cloud does not
+  name it.
+
+### Fixed
+- **Chat posts, task proposals and pickup work on machines enrolled with 1.x (rc4-82).**
+  Such a machine stores its instance id as `inst_<32 hex>`, while LeanCTX Cloud checks
+  person signatures against the dashed UUID, so it refused every chat post, task
+  proposal and pickup turn-on. Chat, pickup, `cloud worker on` and task proposals now
+  sign and check the canonical id.
+- **The Local Read status carries the team stop (rc4-87).** The status document now
+  includes the kept `team_stop`, `role` and `org_slug` exactly as `cloud status --json`
+  does, so LeanCTX Code shows its stop banner from the read it already makes.
+- **No setup tip for callers that did not name themselves (rc7-13).** The once-per-session
+  "run `lean-ctx setup`" tip was appended to tool results for callers without an MCP
+  client name, and LeanCTX Code showed it as a file in its file tree. The tip and the
+  rules slot now wait for an agent host that names itself in `initialize`.
+- **Advisory RUSTSEC-2026-0620 is ignored with a reason.** The affected curve25519-dalek
+  AVX-512 backend is compiled only on nightly with an explicit backend setting, which
+  the engine never uses.
+
 ## [3.12.8] — 2026-11-27
 
 ### Upgrade notes

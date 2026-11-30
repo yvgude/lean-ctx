@@ -102,6 +102,8 @@ pub struct Trust {
 #[derive(Deserialize)]
 struct AccountRecord {
     user_id: String,
+    #[serde(default)]
+    email: Option<String>,
 }
 
 /// `account.user_id` of the account this instance is linked to, as its
@@ -113,6 +115,18 @@ pub fn linked_user_id(store: &CloudStore) -> Option<String> {
         .flatten()
         .map(|a| a.user_id)
         .filter(|id| !id.is_empty())
+}
+
+/// rc3-9: the sign-in address of the linked account, as its card last named
+/// it; `None` before the first card, from an older Cloud or when unreadable.
+pub fn linked_email(store: &CloudStore) -> Option<String> {
+    store
+        .read_config::<AccountRecord>(ACCOUNT_FILE)
+        .ok()
+        .flatten()
+        .and_then(|a| a.email)
+        .map(|e| e.trim().to_string())
+        .filter(|e| e.contains('@'))
 }
 
 /// The bound presence key, when its file is consistent.

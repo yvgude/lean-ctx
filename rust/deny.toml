@@ -15,6 +15,13 @@ ignore = [
     "RUSTSEC-2023-0089", # atomic-polyfill (transitive via hash32/heapless)
     "RUSTSEC-2024-0436", # paste (transitive, awaiting upstream migration)
     "RUSTSEC-2026-0192", # ttf-parser (transitive via pdf-extract→lopdf, no safe upgrade)
+    # curve25519-dalek 4.1.3 AVX-512 scalar multiplication bug (29 Nov 2026). In 4.1.x
+    # that backend is compiled only with cfg(nightly) (its build.rs, nightly rustc) AND
+    # --cfg curve25519_dalek_backend="simd". Engine CI, release builds and Homebrew bottles
+    # are stable and set no such cfg (nightly is used only by rust/fuzz, which is not shipped).
+    # The fix is 5.1, which needs ed25519-dalek 3: drop this entry with that upgrade, and
+    # never ship a nightly build or that cfg while it stands.
+    "RUSTSEC-2026-0620", # curve25519-dalek AVX-512 backend, not compiled (stable, no backend cfg)
 
 ]
 

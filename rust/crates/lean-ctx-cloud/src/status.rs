@@ -46,6 +46,8 @@ pub struct CloudStatusReport {
     /// Durable workers in the book (Cloud allows
     /// [`WORKER_CAP`](super::workers::attach::WORKER_CAP) per instance).
     pub workers: usize,
+    /// rc3-9: the linked account's sign-in address (E44 `account.email`).
+    pub account_email: Option<String>,
     /// Workers the book gave up that Cloud has not retired yet.
     pub workers_retiring: usize,
     /// The machine's managed configuration: each member and its carrier.
@@ -118,6 +120,10 @@ impl CloudStatusReport {
             org_slug: None,
             company: None,
             step_up_url: None,
+            user: self
+                .account_email
+                .clone()
+                .map(|email| lean_ctx_protocol::cloud::status::CloudStatusUserV1 { email }),
         }
     }
 }
@@ -154,6 +160,7 @@ pub fn report(
         bus_controls_inactive: None,
         unvouched_root: super::root_cert::unvouched(store, config),
         workers: 0,
+        account_email: None,
         workers_retiring: 0,
         managed: lean_ctx::core::config::managed::current().map(|managed| managed.wire()),
     };
@@ -161,6 +168,7 @@ pub fn report(
         let id = &instance.instance_id;
         report.workers = super::workers::attach::list(store, id).map_or(0, |w| w.len());
         report.workers_retiring = super::workers::attach::retired(store, id).map_or(0, |r| r.len());
+        report.account_email = super::consent::broker::linked_email(store);
     }
     (report.drafts_pending, report.drafts_failed) =
         super::knowledge::pull::draft_listing(store.data_dir());
@@ -255,6 +263,45 @@ mod tests {
         assert_eq!(
             serde_json::to_value(report.cli_status()).unwrap(),
             serde_json::to_value(CloudCliStatusV1::not_connected(None)).unwrap()
+        );
+    }
+
+    /// rc3-9: the card's `account.email` is kept with the account record and
+    /// printed as `user.email`; an older record without it prints no `user`.
+    #[test]
+    fn the_card_email_reaches_the_status_document() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = CloudStore::at(dir.path().join("c"), dir.path().join("d"));
+        let account = |email: Option<&str>| crate::workers::register::Account {
+            user_id: "u1".into(),
+            handle: None,
+            email: email.map(str::to_string),
+        };
+        let file = crate::consent::broker::ACCOUNT_FILE;
+        store.write_config(file, &account(None)).unwrap();
+        assert_eq!(crate::consent::broker::linked_email(&store), None);
+        store
+            .write_config(file, &account(Some(" dana@example.test ")))
+            .unwrap();
+        assert_eq!(
+            crate::consent::broker::linked_email(&store).as_deref(),
+            Some("dana@example.test")
+        );
+        assert_eq!(
+            crate::consent::broker::linked_user_id(&store).as_deref(),
+            Some("u1")
+        );
+        let mut report = report(&store, &CloudConfig::default(), UtcDateTime::now());
+        assert!(
+            serde_json::to_value(report.cli_status())
+                .unwrap()
+                .get("user")
+                .is_none()
+        );
+        report.account_email = crate::consent::broker::linked_email(&store);
+        assert_eq!(
+            serde_json::to_value(report.cli_status()).unwrap()["user"]["email"],
+            "dana@example.test"
         );
     }
 }

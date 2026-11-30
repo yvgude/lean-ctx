@@ -1,5 +1,5 @@
 schema = "leanctx.third-party-notices-approval/v1"
-approved_content_sha256 = "cef08eb89919a194409ec035223f550fcea0c290cc0474c1586bec311db80408"
+approved_content_sha256 = "849e7187561648fabf3a7af0f301c13735548fa8e274fc7a71570d2d895c88c8"
 approving_owner = "Yves Gugger"
-approval_evidence = "Copyright owner approval of the generated THIRD_PARTY_NOTICES (GENERATED AND APPROVED variant of scripts/generate-third-party-notices.py) for release 3.12.8 after the dependency patch update cookie 0.18.2 -> 0.18.3 (RUSTSEC-2026-0594); no third-party package added or removed, no license changed. Pending variant file sha256 5ecd5f7e83cd314668e1cd17a17c263f38f975f7a072f9514f48de14e551bb67 (Content-Digest sha256:ccf515b8495ff2466633be6c3939eb718c2f7441c459289cb9e7121a94c2c4df), approved variant file sha256 cef08eb89919a194409ec035223f550fcea0c290cc0474c1586bec311db80408. Owner approval in the release session on 2026-11-23 (answer \"Freigeben\")."
-approved_at = "2026-11-23"
+approval_evidence = "Copyright owner approval of the generated THIRD_PARTY_NOTICES (GENERATED AND APPROVED variant of scripts/generate-third-party-notices.py) for release 3.12.9 after the library crate version bump (lean-ctx-protocol 0.10.0, lean-ctx-ocla 10.0.0, lean-ctx-workgraph 0.6.0, lean-ctx-tasks 0.5.0) for the crates.io publish; no third-party package added or removed, no license changed; only the Cargo.lock, SBOM and asset manifest digests changed. Pending variant file sha256 b9d58c6e4aa5bf0c32ca29320b0a60564203dda6410d162e0eb5d44301072222, approved variant file sha256 849e7187561648fabf3a7af0f301c13735548fa8e274fc7a71570d2d895c88c8. Owner approval in the release session on 2026-11-30 (answer \"Notices + Tag-Go\")."
+approved_at = "2026-11-30"

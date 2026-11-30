@@ -631,6 +631,12 @@
                   "type": "null"
                 }
               ]
+            },
+            "email": {
+              "description": "rc3-9: the account owner's sign-in address, returned only to the instance itself; absent from older Clouds",
+              "type": "string",
+              "minLength": 3,
+              "maxLength": 320
             }
           }
         },
