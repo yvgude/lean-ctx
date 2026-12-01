@@ -28016,11 +28016,11 @@
    "size": 5182
   },
   {
-   "blob": "b49f6584872be224bc1790c9fb71ca164ee4df18",
+   "blob": "a950f20d3e36e577f85d89bff4b94e6a52fb5df5",
    "mode": "100644",
    "path": "rust/src/core/config/schema/drift_tests.rs",
-   "sha256": "5ac4dd0f571eac507c1b70b5fb13373ad72829d971cf0ade38e4cfe1783b413d",
-   "size": 7480
+   "sha256": "27fe6cded7d060b83284615e0ac34f213883f5197498e4b33b4c95a89c1fd86e",
+   "size": 7519
   },
   {
    "blob": "92d0f9f4f1693be36419ea061e08c8b2fdaa8230",
@@ -39557,7 +39557,7 @@
  ],
  "manifest_sha256": "7a9468bf6e562fc9ef4f10f11401e97136b976ae63a19daf31b6e5d8f01c0d23",
  "schema": 1,
- "source_commit": "5a6d4e488d90931044b4119ed72ac7c2f9fbdd03",
+ "source_commit": "b7bb059b743705f29ea7b36d2d3c40c467e7b998",
  "tool_sha256": "86ea08dc440cce975409b9f805c74bf5beb402284f3200800381def3714c8f3c",
- "tree_sha256": "b2581ffe93c13f59dbfbe6ddfddd8e43151447b89ea4f47a3c9ee1fb498308fb"
+ "tree_sha256": "df114f163953c2916650c801b747df39b50ef66131b43649ac30ddd8214cd5d7"
 }

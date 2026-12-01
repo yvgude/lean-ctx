@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! gh-2283: the hand-written schema is the source of `config-keys.md`,
 //! `config set`, `config validate` and the comments of `config init --full`.
 //! It had drifted from the code: `response_verbosity` documented variants the
