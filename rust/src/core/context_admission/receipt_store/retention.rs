@@ -439,24 +439,38 @@ pub fn log(outcome: &Result<Maintenance, String>) {
     }
 }
 
-/// One pass over `dir` at `now` under `policy`.
-pub fn maintain_in(dir: &Path, now: SystemTime, policy: Policy) -> Result<Maintenance, String> {
-    use fs2::FileExt;
-    if !dir.is_dir() {
-        return Ok(Maintenance::default());
-    }
-    let lock = std::fs::OpenOptions::new()
+/// The store's maintenance lock, held while a pass runs.
+///
+/// Released explicitly when the pass ends, also when it unwinds (see
+/// [`crate::core::file_lock::FlockGuard`]): closing the file alone would leave
+/// the store locked while a child process another thread spawns still holds a
+/// copy of it, and the next pass would be skipped although none is running.
+///
+/// `Ok(None)`: another pass holds the lock.
+fn try_take_pass_lock(dir: &Path) -> Result<Option<crate::core::file_lock::FlockGuard>, String> {
+    let file = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
         .open(dir.join(LOCK))
         .map_err(|e| e.to_string())?;
-    if lock.try_lock_exclusive().is_err() {
+    // Any failure to lock reads as "held", as before.
+    Ok(crate::core::file_lock::FlockGuard::try_exclusive(file)
+        .ok()
+        .flatten())
+}
+
+/// One pass over `dir` at `now` under `policy`.
+pub fn maintain_in(dir: &Path, now: SystemTime, policy: Policy) -> Result<Maintenance, String> {
+    if !dir.is_dir() {
+        return Ok(Maintenance::default());
+    }
+    let Some(_lock) = try_take_pass_lock(dir)? else {
         return Ok(Maintenance {
             skipped: true,
             ..Maintenance::default()
         });
-    }
+    };
     let store = identity(dir);
     // Recorded before the walk: a pass this process cannot finish still
     // counts as an attempt (see [`pass_due`]).

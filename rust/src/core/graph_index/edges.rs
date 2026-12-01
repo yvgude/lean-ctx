@@ -17,26 +17,28 @@ pub(crate) fn build_edges_cached(
     // repo state, so overlapping it does not change the result (#934).
     let cochange_git = spawn_cochange_git(&index.project_root);
 
-    build_edges_with_cache(index, content_cache, deadline);
+    let rust_mapped = build_edges_with_cache(index, content_cache, deadline);
     if std::time::Instant::now() > deadline {
         tracing::warn!("[graph_index: edge-building deadline exceeded — skipping implicit edges]");
         return;
     }
-    build_implicit_edges_with_cache(index, content_cache);
+    build_implicit_edges_with_cache(index, content_cache, &rust_mapped);
     build_cochange_edges(index, cochange_git);
     build_sibling_edges(index);
 }
 
+/// Builds the import layer; returns the `.rs` files whose imports and `mod`
+/// declarations were resolved structurally (see [`rust_modules`]).
 fn build_edges_with_cache(
     index: &mut ProjectIndex,
     content_cache: &HashMap<String, String>,
     deadline: std::time::Instant,
-) {
+) -> std::collections::HashSet<String> {
     index.edges.clear();
 
     if crate::core::memory_guard::abort_requested() {
         tracing::warn!("[graph_index: skipping edge-building due to memory pressure]");
-        return;
+        return std::collections::HashSet::new();
     }
 
     let root = normalize_project_root(&index.project_root);
@@ -44,6 +46,12 @@ fn build_edges_with_cache(
 
     let mut file_paths: Vec<String> = index.files.keys().cloned().collect();
     file_paths.sort();
+
+    // Rust files inside a Cargo target's module tree get structural edges
+    // (gh-2269); the per-file string resolver below only handles the rest.
+    let rust_graph = rust_modules::resolve_workspace(root_path, &file_paths, content_cache);
+    index.edges.extend(rust_graph.index_edges());
+    let rust_mapped = rust_graph.mapped;
 
     let resolver_ctx =
         import_resolver::ResolverContext::new(root_path, file_paths.clone(), content_cache);
@@ -104,6 +112,7 @@ fn build_edges_with_cache(
         let batch_end = (files_done + batch_size).min(file_paths.len());
         let batch_results: Vec<FileEdges> = file_paths[files_done..batch_end]
             .par_iter()
+            .filter(|rel_path| !rust_mapped.contains(rel_path.as_str()))
             .map(|rel_path| resolve_file_edges(rel_path, content_cache, &resolver_ctx, root_path))
             .collect();
         flush_batch(batch_results, index, &mut type_inputs);
@@ -143,6 +152,7 @@ fn build_edges_with_cache(
     index
         .edges
         .dedup_by(|a, b| a.from == b.from && a.to == b.to && a.kind == b.kind);
+    rust_mapped
 }
 
 /// One file's edge contribution from the import pass, plus the full analysis kept
@@ -267,6 +277,7 @@ fn resolve_file_edges(
 fn build_implicit_edges_with_cache(
     index: &mut ProjectIndex,
     content_cache: &HashMap<String, String>,
+    rust_mapped: &std::collections::HashSet<String>,
 ) {
     let mut file_paths: Vec<String> = index.files.keys().cloned().collect();
     file_paths.sort();
@@ -281,7 +292,8 @@ fn build_implicit_edges_with_cache(
             .unwrap_or("");
 
         match ext {
-            "rs" => {
+            // Structurally mapped files already carry their `module` edges.
+            "rs" if !rust_mapped.contains(file.as_str()) => {
                 collect_rust_mod_edges_cached(
                     file,
                     &file_set,

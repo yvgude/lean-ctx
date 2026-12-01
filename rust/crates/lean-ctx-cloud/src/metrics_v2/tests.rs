@@ -1417,3 +1417,41 @@ fn a_confirmation_that_is_not_required_is_nothing_to_do() {
         gate::plan_state(CloudPlan::Personal)
     );
 }
+
+/// rc3-81 bd 39791 M2: the hourly upload attributes to the vault map of
+/// its session's Cloud and account. A map stamped for another one (an
+/// enrollment elsewhere meanwhile) gives the pass no map at all, so no
+/// vault slice of the other Cloud is built or sent; its own session gets
+/// the vault slice as before.
+#[test]
+fn vault_origin_metrics_of_another_scope_are_not_uploaded() {
+    let dir = tempfile::tempdir().unwrap();
+    let (data, repo, hash) = machine(dir.path());
+    sample_stores(&data, &hash);
+    let cloud = dir.path().join("cloud");
+    let mut stamped = map(&repo);
+    stamped.origin = Some(crate::vault::vault_scope("https://cloud.example", "org_b"));
+    stamped.save(&cloud).unwrap();
+    let here = crate::vault::vault_scope("https://cloud.example", "org_a");
+    assert!(super::upload::vault_map_of(&cloud, &here).is_none());
+
+    let there = crate::vault::vault_scope("https://cloud.example", "org_b");
+    let own = super::upload::vault_map_of(&cloud, &there).expect("its own map");
+    let sources = Sources {
+        data: &data,
+        home: None,
+        cloud: None,
+    };
+    let scope = Scope::load(&data, &own, at(0, 0) - Duration::days(1));
+    let exact = collect::exact(&sources, &scope, at(16, 0), at(18, 0), at(18, 0));
+    let hour = HourStamp::new("2026-10-26T16:00:00Z").unwrap();
+    let team = collect::slices(
+        &scope,
+        &hour,
+        &exact,
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        false,
+    );
+    assert_eq!(team[0].vault.as_ref().map(VaultId::as_str), Some(VAULT));
+}

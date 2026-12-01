@@ -13,10 +13,10 @@ use lean_ctx_cloud::{CloudError, CloudStore};
 
 pub(super) const USAGE: &str = "\
   lean-ctx knowledge contradict <node> <other-node>
-    marks two claims of the linked LeanCTX Cloud vault as contradicting each other
+    marks two claims of the linked cloud vault as contradicting each other
     (both are then delivered as conflicting, never as truth)
   lean-ctx knowledge retract <node> --reason <text>
-    retracts a claim of the linked LeanCTX Cloud vault (it leaves delivery)";
+    retracts a claim of the linked cloud vault (it leaves delivery)";
 
 /// The positional arguments after the action, and `--reason`.
 fn parse(args: &[String]) -> (Vec<&str>, Option<String>) {
@@ -45,17 +45,17 @@ pub(super) fn run(action: &str, args: &[String], root: &str) -> Result<Vec<Strin
     }
     let store = CloudStore::open()?;
     let instance = store.instance()?.ok_or(CloudError::NotConnected)?;
-    let record = lean_ctx_cloud::resolution::vault_for_root(store.data_dir(), std::path::Path::new(root))?
+    let record = lean_ctx_cloud::resolution::vault_for_root(&store, std::path::Path::new(root))?
         .ok_or_else(|| {
             CloudError::Config(
-                "this checkout is not linked to a LeanCTX Cloud vault (`lean-ctx cloud link <workspace>/<vault>`)"
+                "this checkout is not linked to a Cloud vault (`lean-ctx cloud link <workspace>/<vault>`)"
                     .into(),
             )
         })?;
     let dir = lean_ctx_cloud::replica::store::place_dir(store.data_dir(), &record.vault_id);
     if !dir.join("replica.db").exists() {
         return Err(CloudError::Config(format!(
-            "@{}/{} has no C0 2.0 replica here: run `lean-ctx cloud sync` first (it needs a LeanCTX Cloud server that speaks C0 2.0)",
+            "@{}/{} has no C0 2.0 replica here: run `lean-ctx cloud sync` first (it needs a Cloud server that speaks C0 2.0)",
             record.ns, record.name
         )));
     }
@@ -97,7 +97,7 @@ pub(super) fn run(action: &str, args: &[String], root: &str) -> Result<Vec<Strin
         Ok(push) => {
             if push.held > 0 {
                 lines.push(format!(
-                    "{} event(s) held by LeanCTX Cloud for review (large retraction).",
+                    "{} event(s) held by the Cloud for review (large retraction).",
                     push.held
                 ));
             }
@@ -112,7 +112,7 @@ pub(super) fn run(action: &str, args: &[String], root: &str) -> Result<Vec<Strin
                         .join(", ")
                 ));
             } else if push.logged > 0 {
-                lines.push(format!("Sent {} event(s) to LeanCTX Cloud.", push.logged));
+                lines.push(format!("Sent {} event(s) to the Cloud.", push.logged));
             }
         }
         Err(error) if error.is_transient() => lines.push(format!(

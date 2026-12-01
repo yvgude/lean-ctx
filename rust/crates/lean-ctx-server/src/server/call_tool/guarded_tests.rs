@@ -9,7 +9,7 @@ use super::{
 #[test]
 fn loop_throttle_block_is_a_tool_error() {
     use lean_ctx::core::config::LoopDetectionConfig;
-    use lean_ctx::core::loop_detection::LoopDetector;
+    use lean_ctx_ext::core::loop_detection::LoopDetector;
     let cfg = LoopDetectionConfig {
         blocked_threshold: 2,
         ..Default::default()

@@ -15,7 +15,7 @@
 //! Only decision records leave the machine, never code: regular `.toml`
 //! files directly in that directory, inside the project (a symlinked file or
 //! directory is refused), at most [`MAX_FILES`] of at most 64 KiB
-//! ([`lean_ctx::core::decisions::MAX_DECISION_BYTES`]) each. A record in which the secret scanner finds a credential is kept
+//! ([`lean_ctx_ext::core::decisions::MAX_DECISION_BYTES`]) each. A record in which the secret scanner finds a credential is kept
 //! back and reported. Personal accounts keep their own memory: an instance
 //! enrolled in a personal account sends nothing.
 
@@ -25,10 +25,10 @@ use std::process::Command;
 use serde_json::{Value, json};
 
 /// Where a project keeps its decision records (the decision layer contract).
-pub(crate) use lean_ctx::core::decisions::DECISIONS_DIR;
+pub(crate) use lean_ctx_ext::core::decisions::DECISIONS_DIR;
 /// The shared record reader: no symlink followed, bounded by
-/// [`lean_ctx::core::decisions::MAX_DECISION_BYTES`] (the Cloud's limit too).
-pub(crate) use lean_ctx::core::decisions::read_record;
+/// [`lean_ctx_ext::core::decisions::MAX_DECISION_BYTES`] (the Cloud's limit too).
+pub(crate) use lean_ctx_ext::core::decisions::read_record;
 
 /// The Cloud's schema of a decisions sync.
 pub(crate) const SYNC_SCHEMA: &str = "leanctx.cloud.decisions-sync/v1";
@@ -43,8 +43,8 @@ const USAGE: &str = "Usage: lean-ctx cloud decisions list --json [--project-root
 
 Usage: lean-ctx cloud decisions push [--project-root P] [--dry-run] [--allow-empty] [--json]
   Share the project's decision records (.leanctx/decisions/*.toml) with your
-  team in LeanCTX Cloud. Only those records are sent, never code. Requires a
-  team account and a project linked to a Cloud vault.
+  team in the cloud. Only those records are sent, never code. Requires a
+  team account and a project linked to a cloud vault.
   A push replaces the vault's records with this set: it is refused when the
   directory is missing or empty (unless --allow-empty) and when any record is
   kept back. --dry-run runs the same account and vault checks, sends nothing.
@@ -164,12 +164,12 @@ fn revision(root: &Path) -> Option<String> {
 }
 
 /// Read the records under `root` that may leave the machine, through the
-/// decision layer's shared collector ([`lean_ctx::core::decisions::list_records`]):
+/// decision layer's shared collector ([`lean_ctx_ext::core::decisions::list_records`]):
 /// the local loader refuses exactly the same entries.
 pub(crate) fn collect(root: &Path) -> Result<Collected, String> {
     let root =
         std::fs::canonicalize(root).map_err(|e| format!("project root {}: {e}", root.display()))?;
-    let Some(entries) = lean_ctx::core::decisions::list_records(&root)? else {
+    let Some(entries) = lean_ctx_ext::core::decisions::list_records(&root)? else {
         return Ok(Collected {
             dir_missing: true,
             ..Collected::default()
@@ -320,13 +320,13 @@ fn preflight(root: &Path) -> Result<Target, String> {
     let instance = store
         .instance()
         .map_err(|e| cloud_text(&e))?
-        .ok_or("this device is not connected to LeanCTX Cloud (lean-ctx cloud connect)")?;
+        .ok_or("this device is not connected to the Cloud (lean-ctx cloud connect)")?;
     if let Some(why) = refuse_kind(instance.org_kind.as_deref()) {
         return Err(why.to_string());
     }
-    let record = lean_ctx_cloud::resolution::vault_for_root(store.data_dir(), root)
+    let record = lean_ctx_cloud::resolution::vault_for_root(&store, root)
         .map_err(|e| cloud_text(&e))?
-        .ok_or("this project is not linked to a LeanCTX Cloud vault")?;
+        .ok_or("this project is not linked to a Cloud vault")?;
     Ok(Target {
         vault_id: record.vault_id,
         store,
@@ -338,7 +338,7 @@ fn send(target: Target, body: &Value) -> Result<Value, String> {
         .store
         .instance()
         .map_err(|e| cloud_text(&e))?
-        .ok_or("this device is not connected to LeanCTX Cloud (lean-ctx cloud connect)")?;
+        .ok_or("this device is not connected to the Cloud (lean-ctx cloud connect)")?;
     let config = lean_ctx::core::config::Config::load().cloud.clone();
     let trust = lean_ctx_cloud::root_cert::trust_root(&target.store, &config, &instance.url)
         .map_err(|e| cloud_text(&e))?;
@@ -442,7 +442,7 @@ mod tests {
                 if preflight_ok {
                     Ok(())
                 } else {
-                    Err("this project is not linked to a LeanCTX Cloud vault".to_string())
+                    Err("this project is not linked to a Cloud vault".to_string())
                 }
             },
             |(), body| {

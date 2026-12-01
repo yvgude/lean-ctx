@@ -219,7 +219,7 @@ fn answer(
         Ok(_) => {
             answer["error"] = json!({
                 "code": "unavailable",
-                "message": "LeanCTX Cloud answered without instance Insights; it may predate this feature.",
+                "message": "The Cloud answered without instance Insights; it may predate this feature.",
             });
         }
         Err(error) => {
@@ -622,7 +622,7 @@ mod tests {
         assert_eq!(locked["error"]["locked"], true);
         assert_eq!(
             locked["error"]["message"],
-            "Your Personal trial has ended: this workspace is locked (read and export only). Choose a plan in LeanCTX Cloud to sync again."
+            "Your Personal trial has ended: this workspace is locked (read and export only). Choose a plan in the Cloud to sync again."
         );
         assert_eq!(locked["workspace"]["web_url"], "https://cloud.leanctx.com");
         let ended = answer(Some(&instance()), || Err(need("plan_ended")));

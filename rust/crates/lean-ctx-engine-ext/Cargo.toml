@@ -1,0 +1,86 @@
+# SPDX-License-Identifier: Apache-2.0
+# LeanCTX | Engine extensions: the engine modules above the core (crate split
+# cut 2, docs/internal/engine-core-split.md, rust/CRATE_MAP.md). Split upward
+# out of the Engine: it depends on the Engine library (package
+# lean-ctx-engine, lib `lean_ctx`), which never depends on it; the hooks,
+# shell policy, cloud, proxy, server and `lean-ctx` packages depend on it.
+# Published in lockstep with the Engine.
+[package]
+name = "lean-ctx-engine-ext"
+version = "3.12.10"
+edition = "2024"
+license = "Apache-2.0"
+description = "LeanCTX | Engine extensions: the engine modules above the core (setup, reports, graph analysis, knowledge routing, sandboxing)."
+repository = "https://github.com/yvgude/lean-ctx"
+homepage = "https://leanctx.com"
+readme = "../../README.md"
+keywords = ["lean-ctx", "llm", "mcp", "context"]
+categories = ["development-tools"]
+
+[lib]
+name = "lean_ctx_ext"
+path = "src/lib.rs"
+
+# The moved modules keep the Engine's feature gates; each feature forwards to
+# the Engine feature of the same name, so one switch covers both crates.
+[features]
+default = []
+tree-sitter = ["lean-ctx-engine/tree-sitter", "dep:tree-sitter"]
+embeddings = ["lean-ctx-engine/embeddings"]
+qdrant = ["embeddings", "lean-ctx-engine/qdrant"]
+pgvector = ["embeddings", "lean-ctx-engine/pgvector"]
+http-server = ["lean-ctx-engine/http-server", "dep:rustls"]
+no-jail = ["lean-ctx-engine/no-jail"]
+# Test helpers for crates above, dev-dependency only.
+test-support = ["lean-ctx-engine/test-support"]
+
+[dependencies]
+lean-ctx-engine = { path = "../..", version = "=3.12.10", default-features = false }
+lean-ctx-protocol = { path = "../lean-ctx-protocol", version = "0.10.1" }
+lean-ctx-time = { path = "../lean-ctx-time", version = "0.1.0" }
+anyhow = "1.0"
+blake3 = "1.8"
+bytecount = "0.6"
+dirs = "6.0"
+ed25519-dalek = { version = "2.2", features = ["rand_core"] }
+fs2 = "0.4"
+futures = "0.3"
+getrandom = "0.4"
+glob = "0.3"
+hex = "0.4"
+ignore = "0.4"
+libc = "0.2"
+md-5 = "0.11"
+regex = "1.12"
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "stream", "json", "cookies"] }
+rmcp = { version = "3", features = ["server", "transport-io", "transport-streamable-http-server"] }
+rpassword = "7.5"
+rusqlite = { version = "0.41", features = ["bundled"] }
+rustls = { version = "0.23.45", optional = true }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = { version = "1.0", features = ["float_roundtrip", "raw_value"] }
+sha2 = "0.11"
+similar = "3.1"
+tempfile = "3.27"
+thiserror = "2.0"
+tokio = { version = "1.52", features = ["rt", "rt-multi-thread", "macros", "io-std", "io-util", "net", "sync", "time", "signal", "process"] }
+tokio-util = { version = "0.7", features = ["codec"] }
+toml = "1.1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tree-sitter = { version = "0.26", optional = true }
+ureq = { version = "3.3", features = ["platform-verifier"] }
+walkdir = "2.5"
+zeroize = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_System_SystemInformation"] }
+
+[dev-dependencies]
+# The Engine's test helpers (test_env, the data sandbox; see core::data_dir
+# UNIT_TEST_HARNESSES) for the moved unit tests.
+lean-ctx-engine = { path = "../..", version = "=3.12.10", default-features = false, features = ["test-support"] }
+serial_test = "3.5"
+
+[lints]
+workspace = true

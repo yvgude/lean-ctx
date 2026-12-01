@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 use crate::server::tool_trait::ShellOutcome;
-use lean_ctx::core::sandbox::{self, SandboxResult};
 use lean_ctx::core::tokens::count_tokens;
+use lean_ctx_ext::core::sandbox::{self, SandboxResult};
 
 /// The grant key of an approval to run `language` code in `ctx_execute`. It
 /// cannot match a program a `ctx_shell` grant names (no `:` in those).

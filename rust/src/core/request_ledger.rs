@@ -117,6 +117,24 @@ pub struct RequestLedgerSnapshot {
     pub last_initialize: Option<CompletionRecord>,
     pub current_phase: Option<PhaseRecord>,
     pub observations: crate::core::events::DetachedObservationStats,
+    /// #2279: handler threads still running after their request stopped
+    /// waiting for them (watchdog fired, or the request was dropped). Such a
+    /// thread holds a blocking-pool slot that no pending request shows.
+    #[serde(default)]
+    pub orphaned_handlers: u64,
+    /// The longest-orphaned of those threads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oldest_orphaned_handler: Option<OrphanedHandler>,
+}
+
+/// A handler thread whose request no longer waits for it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrphanedHandler {
+    pub method: String,
+    /// When its handler started.
+    pub started_at_ms: u64,
+    /// When its request stopped waiting.
+    pub orphaned_at_ms: u64,
 }
 
 struct Tracked {
@@ -142,6 +160,9 @@ static COMPLETED: AtomicU64 = AtomicU64::new(0);
 static ERRORED: AtomicU64 = AtomicU64::new(0);
 static REFUSED: AtomicU64 = AtomicU64::new(0);
 static ABANDONED: AtomicU64 = AtomicU64::new(0);
+/// Orphaned handler threads by id (ids in orphaning order).
+static ORPHANS: Mutex<BTreeMap<u64, OrphanedHandler>> = Mutex::new(BTreeMap::new());
+static NEXT_ORPHAN_ID: AtomicU64 = AtomicU64::new(1);
 static STARTED_AT_MS: AtomicU64 = AtomicU64::new(0);
 static SERVING: AtomicBool = AtomicBool::new(false);
 static FINISHED: AtomicBool = AtomicBool::new(false);
@@ -301,6 +322,84 @@ impl Drop for RequestGuard {
     }
 }
 
+fn orphans() -> std::sync::MutexGuard<'static, BTreeMap<u64, OrphanedHandler>> {
+    ORPHANS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+enum HandlerState {
+    Running,
+    Orphaned(u64),
+    Done,
+}
+
+/// Pair of guards around one handler thread (#2279): [`HandlerRun`] lives
+/// on the thread, [`HandlerWait`] on the side that awaits it. When the
+/// waiting side lets go first, the still-running thread is listed as
+/// orphaned until it ends.
+pub fn watch_handler(method: &str) -> (HandlerWait, HandlerRun) {
+    let state = std::sync::Arc::new(Mutex::new(HandlerState::Running));
+    (
+        HandlerWait {
+            state: state.clone(),
+            method: sanitize_method(method),
+            started_at_ms: now_ms(),
+        },
+        HandlerRun { state },
+    )
+}
+
+/// The awaiting side's guard. Drop it once the wait is over, however it
+/// ended.
+pub struct HandlerWait {
+    state: std::sync::Arc<Mutex<HandlerState>>,
+    method: String,
+    started_at_ms: u64,
+}
+
+impl Drop for HandlerWait {
+    fn drop(&mut self) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if matches!(*state, HandlerState::Running) {
+            let id = NEXT_ORPHAN_ID.fetch_add(1, Ordering::Relaxed);
+            orphans().insert(
+                id,
+                OrphanedHandler {
+                    method: std::mem::take(&mut self.method),
+                    started_at_ms: self.started_at_ms,
+                    orphaned_at_ms: now_ms(),
+                },
+            );
+            *state = HandlerState::Orphaned(id);
+            DIRTY.store(true, Ordering::Release);
+        }
+    }
+}
+
+/// The handler thread's guard. It drops when the handler ends, also by
+/// unwinding.
+pub struct HandlerRun {
+    state: std::sync::Arc<Mutex<HandlerState>>,
+}
+
+impl Drop for HandlerRun {
+    fn drop(&mut self) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let HandlerState::Orphaned(id) = *state {
+            orphans().remove(&id);
+            DIRTY.store(true, Ordering::Release);
+        }
+        *state = HandlerState::Done;
+    }
+}
+
 /// The ledger now, without ages (a snapshot is a cacheable fact; ages are
 /// the reader's arithmetic, see [`RequestLedgerSnapshot::with_ages`]).
 pub fn snapshot() -> RequestLedgerSnapshot {
@@ -331,6 +430,13 @@ pub fn snapshot() -> RequestLedgerSnapshot {
     let abandoned = ABANDONED.load(Ordering::Relaxed);
     let admitted = ADMITTED.load(Ordering::Relaxed);
     let pending = admitted.saturating_sub(completed + errored + abandoned);
+    let (orphaned_handlers, oldest_orphaned_handler) = {
+        let orphans = orphans();
+        (
+            orphans.len() as u64,
+            orphans.first_key_value().map(|(_, o)| o.clone()),
+        )
+    };
     RequestLedgerSnapshot {
         pid: std::process::id(),
         kind: KIND.get().copied().unwrap_or("unknown").to_string(),
@@ -359,6 +465,8 @@ pub fn snapshot() -> RequestLedgerSnapshot {
             running_ms: u64::try_from(running.as_millis()).unwrap_or(u64::MAX),
         }),
         observations: crate::core::events::detached_observation_stats(),
+        orphaned_handlers,
+        oldest_orphaned_handler,
     }
 }
 
@@ -427,6 +535,16 @@ impl RequestLedgerSnapshot {
                 "; phase {} {}",
                 phase.name,
                 format_age(phase.running_ms)
+            ));
+        }
+        if self.orphaned_handlers > 0 {
+            let oldest = self.oldest_orphaned_handler.as_ref().map_or_else(
+                || "unknown".to_string(),
+                |o| format!("{} {} since abandoned", o.method, age(o.orphaned_at_ms)),
+            );
+            line.push_str(&format!(
+                "; orphaned handlers {} (oldest {oldest})",
+                self.orphaned_handlers
             ));
         }
         if self.observations.dropped > 0 || self.observations.failed > 0 {
@@ -554,6 +672,42 @@ pub fn published_snapshots() -> Vec<RequestLedgerSnapshot> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn orphaned(method: &str) -> usize {
+        orphans().values().filter(|o| o.method == method).count()
+    }
+
+    /// #2279: a handler whose request stopped waiting is listed as orphaned
+    /// until its thread ends; one that ends first is never listed.
+    #[test]
+    fn handler_left_running_is_orphaned_until_it_ends() {
+        let (wait, run) = watch_handler("tools/call:orphan_test_done");
+        drop(run);
+        drop(wait);
+        assert_eq!(orphaned("tools/call:orphan_test_done"), 0);
+
+        let (wait, run) = watch_handler("tools/call:orphan_test_left");
+        drop(wait);
+        assert_eq!(orphaned("tools/call:orphan_test_left"), 1);
+        let snap = snapshot();
+        assert!(snap.orphaned_handlers >= 1);
+        assert!(snap.oldest_orphaned_handler.is_some());
+        let thread = std::thread::spawn(move || drop(run));
+        thread.join().unwrap();
+        assert_eq!(orphaned("tools/call:orphan_test_left"), 0);
+    }
+
+    /// The snapshot written by an older build has no orphan fields.
+    #[test]
+    fn snapshot_without_orphan_fields_still_parses() {
+        let mut value = serde_json::to_value(snapshot()).unwrap();
+        let object = value.as_object_mut().unwrap();
+        object.remove("orphaned_handlers");
+        object.remove("oldest_orphaned_handler");
+        let parsed: RequestLedgerSnapshot = serde_json::from_value(value).unwrap();
+        assert_eq!(parsed.orphaned_handlers, 0);
+        assert!(parsed.oldest_orphaned_handler.is_none());
+    }
 
     fn counts() -> (u64, u64, u64, u64) {
         (

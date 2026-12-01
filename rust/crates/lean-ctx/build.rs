@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Stamps the binary's commit and dirty flag over every crate it links
-//! (`LEANCTX_BINARY_COMMIT`, `LEANCTX_BINARY_DIRTY`); `main` hands them to
+//! Stamps the binary's commit, dirty flag and dogfood promotion over every
+//! crate it links (`LEANCTX_BINARY_COMMIT`, `LEANCTX_BINARY_DIRTY`,
+//! `LEANCTX_BINARY_DOGFOOD`); `main` hands them to
 //! `core::integrity::set_binary_stamp`. The Engine stamps the build kind
-//! (`official` / `dogfood` / `dev` / `source`) itself, but its build script
-//! re-runs on Engine sources only: an edit in `crates/` after a clean build
-//! would otherwise still read clean.
+//! (`official` / `dev` / `source`, or a requested `dogfood`) itself but no
+//! commit outside a release build, so a commit never recompiles the Engine:
+//! only this leaf crate follows `HEAD`.
 //!
 //! This package rebuilds whenever any crate it links changes, so watching
 //! their source trees here costs no extra Engine build. The git index is not
@@ -14,12 +15,20 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 fn main() {
-    let (commit, dirty) = stamp();
+    let (commit, dirty, dogfood) = stamp();
     println!("cargo::rustc-env=LEANCTX_BINARY_COMMIT={commit}");
     println!("cargo::rustc-env=LEANCTX_BINARY_DIRTY={}", u8::from(dirty));
+    println!(
+        "cargo::rustc-env=LEANCTX_BINARY_DOGFOOD={}",
+        u8::from(dogfood)
+    );
 }
 
-fn stamp() -> (String, bool) {
+/// `(commit, dirty, dogfood)`: `dogfood` when `HEAD` is the promoted
+/// `dogfood/instance` state (or the `dogfood` branch) and no explicit
+/// `LEANCTX_BUILD_KIND` was requested. The Engine no longer queries git in
+/// a dev build, so this leaf crate owns every `HEAD`-dependent stamp.
+fn stamp() -> (String, bool, bool) {
     let manifest = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap_or_default());
     // A packaged crate keeps the Engine's stamp (its `.cargo_vcs_info.json`),
     // even when unpacked inside an unrelated git tree.
@@ -27,15 +36,16 @@ fn stamp() -> (String, bool) {
     // CI check jobs opt out (see the Engine's build script): no commit stamp,
     // so a new commit leaves an unchanged binary crate fresh.
     println!("cargo::rerun-if-env-changed=LEANCTX_BUILD_GIT_STAMP");
+    println!("cargo::rerun-if-env-changed=LEANCTX_BUILD_KIND");
     if manifest.join(".cargo_vcs_info.json").exists()
         || std::env::var("LEANCTX_BUILD_GIT_STAMP").is_ok_and(|v| v == "off")
     {
-        return (String::new(), false);
+        return (String::new(), false, false);
     }
     let workspace = manifest.join("../..");
     let git = |args: &[&str]| git(&workspace, args);
     let Some(head) = git(&["rev-parse", "HEAD"]).filter(|s| is_commit(s)) else {
-        return (String::new(), false);
+        return (String::new(), false, false);
     };
     watch_sources(&workspace);
     let mut refs = vec!["HEAD".to_owned(), "packed-refs".to_owned()];
@@ -57,7 +67,17 @@ fn stamp() -> (String, bool) {
         ".",
     ])
     .is_some_and(|s| !s.is_empty());
-    (head, dirty)
+    let requested = std::env::var("LEANCTX_BUILD_KIND").is_ok_and(|v| !v.is_empty());
+    let dogfood = !requested
+        && (git(&[
+            "rev-parse",
+            "-q",
+            "--verify",
+            "refs/remotes/origin/dogfood/instance",
+        ])
+        .is_some_and(|s| s == head)
+            || git(&["symbolic-ref", "-q", "--short", "HEAD"]).as_deref() == Some("dogfood"));
+    (head, dirty, dogfood)
 }
 
 /// The workspace manifests, the Engine's `src`, and `src` of every crate

@@ -110,7 +110,7 @@ fn anchored_search_emits_line_hash_per_hit_opt_in_only() {
         true,
     )
     .text;
-    let hh = lean_ctx::core::anchor::line_hash("let needle = 1;");
+    let hh = lean_ctx_ext::core::anchor::line_hash("let needle = 1;");
     assert!(anchored.contains("[anchored: path:line:hh → edit via ctx_patch]"));
     assert!(
         anchored.contains(&format!("a.rs:1:{hh} ")),

@@ -9,11 +9,11 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::time::Duration;
 
-use lean_ctx::core::graph_analysis::dependency_edges;
 use lean_ctx::core::graph_index;
 use lean_ctx::core::graph_provider::{self, EdgeInfo};
 use lean_ctx::core::protocol::shorten_path;
 use lean_ctx::core::tokens::count_tokens;
+use lean_ctx_ext::core::graph_analysis::dependency_edges;
 
 /// Reverse dependency index: `file → files that (transitively) depend on it`.
 struct BlastIndex {
@@ -130,14 +130,15 @@ pub fn diff(since: Option<&str>, root: &str, format: Option<&str>) -> String {
     let edges = gp.edges();
     let blast = BlastIndex::build(&edges);
     let node_set: HashSet<String> = gp.file_paths().into_iter().collect();
-    let god: HashSet<String> = lean_ctx::core::graph_analysis::compute_god_nodes(&edges, 25)
+    let god: HashSet<String> = lean_ctx_ext::core::graph_analysis::compute_god_nodes(&edges, 25)
         .into_iter()
         .map(|g| g.path)
         .collect();
-    let bridge: HashSet<String> = lean_ctx::core::graph_analysis::compute_bridge_nodes(&edges, 25)
-        .into_iter()
-        .map(|b| b.path)
-        .collect();
+    let bridge: HashSet<String> =
+        lean_ctx_ext::core::graph_analysis::compute_bridge_nodes(&edges, 25)
+            .into_iter()
+            .map(|b| b.path)
+            .collect();
 
     let mut entries: Vec<DiffEntry> = changes
         .into_iter()

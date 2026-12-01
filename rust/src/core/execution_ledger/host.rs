@@ -161,7 +161,7 @@ pub struct HostReceiptAttempt {
     plan: ExecutionPlanV1,
     context_decision: Option<DecisionRecordV1>,
     context: Option<TaskAutopilotDecision>,
-    _task_lock: File,
+    _task_lock: crate::core::file_lock::FlockGuard,
 }
 
 impl HostReceiptAttempt {
@@ -545,7 +545,7 @@ fn task_lock_unavailable(step: &str, cause: &str) -> &'static str {
     "host_task_lock_unavailable"
 }
 
-fn task_lock(task: &TaskEnvelopeV1) -> Result<File, &'static str> {
+fn task_lock(task: &TaskEnvelopeV1) -> Result<crate::core::file_lock::FlockGuard, &'static str> {
     let (identity, bytes) = task_lock_identity(task)?;
     let file = open_task_lock_file(&identity, &bytes)
         .map_err(|error| task_lock_unavailable("open", &error))?;
@@ -553,9 +553,10 @@ fn task_lock(task: &TaskEnvelopeV1) -> Result<File, &'static str> {
     loop {
         match fs2::FileExt::try_lock_exclusive(&file) {
             Ok(()) => {
+                let lock = crate::core::file_lock::FlockGuard::from_locked(file);
                 publish_task_identity(&identity, &bytes)
                     .map_err(|error| task_lock_unavailable("publish", &error))?;
-                return Ok(file);
+                return Ok(lock);
             }
             Err(error)
                 if crate::core::file_lock::is_contended(&error)

@@ -962,9 +962,11 @@ fn cloud_here(to: &[String], category: &str, message: &str, sender: CloudSender)
         .as_ref()
         .is_some_and(|s| matches!(s.instance(), Ok(Some(_))));
     let data = store.as_ref().map(|s| s.data_dir().to_path_buf());
-    let map = data
-        .as_deref()
-        .map(lean_ctx_cloud::vault::VaultMap::load)
+    // Vaults as the connected Cloud and account see them (rc4-266): a record
+    // of another account never makes a post look deliverable.
+    let map = store
+        .as_ref()
+        .map(lean_ctx_cloud::vault::connected_map)
         .unwrap_or_default();
     // Read only, never `load` (which rewrites a damaged file): a file
     // that cannot be read is a pending rebuild, so posts are held.

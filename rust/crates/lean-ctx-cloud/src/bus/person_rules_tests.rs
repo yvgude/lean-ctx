@@ -358,6 +358,7 @@ fn agent(role: &str, name: Option<&str>, session: Option<&str>) -> AgentEntry {
         transport: None,
         role_source: None,
         parent: None,
+        parent_client: None,
         app_session_id: session.map(Into::into),
         display_name: name.map(Into::into),
     }

@@ -402,7 +402,7 @@ pub struct ToolContext {
     /// Global call counter for context tools.
     pub call_count: Option<std::sync::Arc<std::sync::atomic::AtomicUsize>>,
     /// Autonomy state for search repeat detection.
-    pub autonomy: Option<std::sync::Arc<lean_ctx::core::autonomy::AutonomyState>>,
+    pub autonomy: Option<std::sync::Arc<lean_ctx_ext::core::autonomy::AutonomyState>>,
     /// Errors from path resolution (PathJail rejection, secret path, etc.).
     /// Keyed by argument name (e.g. "path" -> "path escapes project root: ...").
     pub path_errors: std::collections::HashMap<String, String>,

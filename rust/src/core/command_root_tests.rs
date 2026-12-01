@@ -15,7 +15,84 @@ fn a_pin_does_not_override_the_project_the_command_runs_in() {
 
     let root = detect_project_root_in(&[], Some(current.path()));
 
-    assert_eq!(root, current.path().to_string_lossy());
+    assert_eq!(
+        root,
+        crate::core::pathutil::safe_canonicalize_or_self(current.path()).to_string_lossy()
+    );
+}
+
+fn canonical(path: &std::path::Path) -> String {
+    crate::core::pathutil::safe_canonicalize_or_self(path)
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// #1315: a project without `.git` is still the project of its
+/// subdirectories (the MCP server always counted every marker).
+#[test]
+fn a_marker_without_git_is_the_project_of_its_subdirectories() {
+    let _data = crate::core::data_dir::isolated_data_dir();
+    let _pin = crate::test_env::VarGuard::set("LEAN_CTX_PROJECT_ROOT", "");
+    let tmp = tempfile::tempdir().unwrap();
+    let project = tmp.path().join("crate");
+    let sub = project.join("src").join("bin");
+    std::fs::create_dir_all(&sub).unwrap();
+    std::fs::write(project.join("Cargo.toml"), "[package]\n").unwrap();
+
+    assert_eq!(detect_project_root_in(&[], Some(&sub)), canonical(&project));
+}
+
+/// #1315: the nearest git root wins over a marker further up, and a
+/// monorepo sub-package is not its own project (#1437).
+#[test]
+fn the_nearest_git_root_wins_over_outer_markers() {
+    let _data = crate::core::data_dir::isolated_data_dir();
+    let _pin = crate::test_env::VarGuard::set("LEAN_CTX_PROJECT_ROOT", "");
+    let tmp = tempfile::tempdir().unwrap();
+    let outer = tmp.path().join("workspace");
+    let repo = outer.join("repo");
+    let package = repo.join("packages").join("ui");
+    std::fs::create_dir_all(&package).unwrap();
+    std::fs::write(outer.join("package.json"), "{}").unwrap();
+    std::fs::create_dir(repo.join(".git")).unwrap();
+    std::fs::write(package.join("package.json"), "{}").unwrap();
+
+    assert_eq!(
+        detect_project_root_in(&[], Some(&package)),
+        canonical(&repo)
+    );
+}
+
+/// #1315: a symlinked checkout names the directory it points to, so the CLI
+/// and the MCP server key their stores on one path.
+#[cfg(unix)]
+#[test]
+fn a_symlinked_project_resolves_to_its_real_directory() {
+    let _data = crate::core::data_dir::isolated_data_dir();
+    let _pin = crate::test_env::VarGuard::set("LEAN_CTX_PROJECT_ROOT", "");
+    let tmp = tempfile::tempdir().unwrap();
+    let real = tmp.path().join("real");
+    std::fs::create_dir_all(real.join("src")).unwrap();
+    std::fs::create_dir(real.join(".git")).unwrap();
+    let link = tmp.path().join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+
+    assert_eq!(
+        detect_project_root_in(&[], Some(&link.join("src"))),
+        canonical(&real)
+    );
+}
+
+/// Without any project above it, the working directory itself (canonical).
+#[test]
+fn without_a_project_the_working_directory_is_the_root() {
+    let _data = crate::core::data_dir::isolated_data_dir();
+    let _pin = crate::test_env::VarGuard::set("LEAN_CTX_PROJECT_ROOT", "");
+    let tmp = tempfile::tempdir().unwrap();
+    let loose = tmp.path().join("loose");
+    std::fs::create_dir_all(&loose).unwrap();
+
+    assert_eq!(detect_project_root_in(&[], Some(&loose)), canonical(&loose));
 }
 
 /// AP04-G10 / S5: a command that writes project-scoped state refuses to
@@ -28,6 +105,7 @@ fn a_project_scoped_command_refuses_the_home_directory() {
     std::fs::create_dir_all(home.join(".git")).unwrap();
     std::fs::create_dir_all(home.join("notes")).unwrap();
     let _home = crate::test_env::VarGuard::set("HOME", &home);
+    let _data = crate::core::data_dir::isolated_data_dir();
     let _pin = crate::test_env::VarGuard::set("LEAN_CTX_PROJECT_ROOT", "");
 
     assert!(super::require_project_root_in(Some(&home)).is_err());

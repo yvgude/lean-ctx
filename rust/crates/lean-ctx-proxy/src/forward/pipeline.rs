@@ -17,9 +17,9 @@ use crate::{
 use lean_ctx::core::{
     adaptive_policy::select_policy,
     config::PipelineConfig,
-    knowledge_router::ContextAdvice,
     tokens::{COUNTING_FAMILY, count_tokens_for},
 };
+use lean_ctx_ext::core::knowledge_router::ContextAdvice;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StageReport {

@@ -12,7 +12,7 @@ use lean_ctx::core::context_field::{
     ViewKind,
 };
 use lean_ctx::core::context_ledger::ContextLedger;
-use lean_ctx::core::context_policies::PolicySet;
+use lean_ctx_ext::core::context_policies::PolicySet;
 
 const FALLBACK_BUDGET: usize = 12_000;
 
@@ -126,7 +126,7 @@ pub fn handle(
         action_verb: None,
     };
     let deficit =
-        lean_ctx::core::context_deficit::detect_deficit(ledger, &structured, &loaded_paths);
+        lean_ctx_ext::core::context_deficit::detect_deficit(ledger, &structured, &loaded_paths);
 
     for suggestion in &deficit.suggested_files {
         if !plan_items.iter().any(|p| p.path == suggestion.path) {

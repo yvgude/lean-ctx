@@ -922,11 +922,13 @@ fn open_for_listing(path: &Path) -> Option<(fs::File, u64)> {
     if let Err(error) = &locked {
         tracing::debug!("audit listing reads unlocked and may end early: {error}");
     }
-    let len = file.metadata().ok()?.len();
+    // Release before the `?`: a failed metadata read must not leave the lock
+    // to the file's close, which a child forked meanwhile would delay.
+    let len = file.metadata().map(|meta| meta.len());
     if locked.is_ok() {
         release_read_lock(&file);
     }
-    Some((file, len))
+    Some((file, len.ok()?))
 }
 
 fn parse_entries(reader: impl BufRead) -> Vec<AuditEntry> {

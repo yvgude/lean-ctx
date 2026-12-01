@@ -6,7 +6,7 @@
 //! (`path_jail`, `shell_security`, `secret_detection`), but they are scattered
 //! and hard to discover, so usability-first users "tried hard and failed" to
 //! turn containment off. This command unifies them around the two independent
-//! planes modelled in [`lean_ctx::core::security_posture`]:
+//! planes modelled in [`lean_ctx_ext::core::security_posture`]:
 //!
 //! - **Containment** (path jail + shell gating) — protects the machine from the
 //!   agent. `lean-ctx yolo` drops it; `lean-ctx secure` restores it.
@@ -23,7 +23,7 @@
 use super::prompt::{confirm, wants_yes};
 use lean_ctx::core::config::setter::set_by_key;
 use lean_ctx::core::pathjail_scope::PathJailScope;
-use lean_ctx::core::security_posture::{JailState, PostureLevel, SecurityPosture};
+use lean_ctx_ext::core::security_posture::{JailState, PostureLevel, SecurityPosture};
 use lean_ctx_shell_policy::ShellSecurity;
 
 const BOLD: &str = "\x1b[1m";

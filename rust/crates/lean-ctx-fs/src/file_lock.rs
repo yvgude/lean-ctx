@@ -47,6 +47,86 @@ pub fn acquire_exclusive_timeout(file: &File, timeout: Duration) -> Result<(), S
     }
 }
 
+/// An advisory lock on `file`, released explicitly when the guard drops.
+///
+/// An `fs2` lock is a `flock(2)` lock: it belongs to the open file description,
+/// not to the descriptor, and it ends only when the last descriptor of that
+/// description closes. A child process any other thread spawns holds a copy of
+/// every descriptor from `fork` until its program starts (close-on-exec does
+/// not shorten that), so releasing a lock by dropping the file leaves it held
+/// for that moment. A concurrent `try_lock_exclusive` then sees `EWOULDBLOCK`,
+/// and a caller that skips its work on a busy lock skips it although nobody is
+/// working. `Drop` therefore calls `unlock` first, which ends the lock for every
+/// copy at once, and closes the file after. Unwinding drops the guard too.
+#[derive(Debug)]
+pub struct FlockGuard {
+    file: File,
+}
+
+impl FlockGuard {
+    /// Takes the exclusive lock if it is free. `Ok(None)`: someone holds it.
+    pub fn try_exclusive(file: File) -> std::io::Result<Option<Self>> {
+        match fs2::FileExt::try_lock_exclusive(&file) {
+            Ok(()) => Ok(Some(Self { file })),
+            Err(error) if is_contended(&error) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Takes the shared lock if no exclusive holder has it. `Ok(None)`: one has.
+    pub fn try_shared(file: File) -> std::io::Result<Option<Self>> {
+        match fs2::FileExt::try_lock_shared(&file) {
+            Ok(()) => Ok(Some(Self { file })),
+            Err(error) if is_contended(&error) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Waits for the exclusive lock without a deadline.
+    pub fn exclusive(file: File) -> std::io::Result<Self> {
+        fs2::FileExt::lock_exclusive(&file)?;
+        Ok(Self { file })
+    }
+
+    /// Waits for the shared lock without a deadline.
+    pub fn shared(file: File) -> std::io::Result<Self> {
+        fs2::FileExt::lock_shared(&file)?;
+        Ok(Self { file })
+    }
+
+    /// Waits for the exclusive lock at most `timeout`, as
+    /// [`acquire_exclusive_timeout`] does.
+    pub fn exclusive_timeout(file: File, timeout: Duration) -> Result<Self, String> {
+        acquire_exclusive_timeout(&file, timeout)?;
+        Ok(Self { file })
+    }
+
+    /// Takes over the release of a lock the caller already took on `file`
+    /// (for a retry loop that polls `try_lock_*` with its own schedule).
+    pub fn from_locked(file: File) -> Self {
+        Self { file }
+    }
+
+    /// The locked file.
+    pub fn file(&self) -> &File {
+        &self.file
+    }
+}
+
+impl std::ops::Deref for FlockGuard {
+    type Target = File;
+
+    fn deref(&self) -> &File {
+        &self.file
+    }
+}
+
+impl Drop for FlockGuard {
+    fn drop(&mut self) {
+        let _ = fs2::FileExt::unlock(&self.file);
+    }
+}
+
 /// One thread's turn at a lock path within this process; the next waiter in
 /// line gets it when this drops.
 ///
@@ -165,7 +245,7 @@ impl Drop for Turn {
 
 #[cfg(test)]
 mod tests {
-    use super::{acquire_exclusive_timeout, is_contended, locked, queues, take_turn};
+    use super::{FlockGuard, acquire_exclusive_timeout, is_contended, locked, queues, take_turn};
     use std::io::{Error, ErrorKind};
     use std::path::Path;
     use std::time::{Duration, Instant};
@@ -230,6 +310,91 @@ mod tests {
             !locked(queues()).contains_key(&path),
             "an idle queue must leave the map"
         );
+    }
+
+    fn lock_file(dir: &Path) -> std::fs::File {
+        std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(dir.join("guard.lock"))
+            .expect("open lock file")
+    }
+
+    #[test]
+    fn try_exclusive_reports_a_held_lock_as_none() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let held = FlockGuard::try_exclusive(lock_file(dir.path()))
+            .expect("lock")
+            .expect("free lock");
+        assert!(
+            FlockGuard::try_exclusive(lock_file(dir.path()))
+                .expect("try")
+                .is_none(),
+            "a held lock must read as busy"
+        );
+        assert!(
+            FlockGuard::try_shared(lock_file(dir.path()))
+                .expect("try shared")
+                .is_none(),
+            "an exclusive holder excludes shared lockers"
+        );
+        drop(held);
+        assert!(
+            FlockGuard::try_exclusive(lock_file(dir.path()))
+                .expect("try")
+                .is_some(),
+            "a dropped guard frees the lock"
+        );
+    }
+
+    /// A duplicate of the locked descriptor (what a child process spawned by
+    /// another thread holds until it execs) must not keep the lock alive once
+    /// the guard drops.
+    #[test]
+    fn a_duplicated_handle_does_not_outlive_the_guard() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let guard = FlockGuard::exclusive(lock_file(dir.path())).expect("lock");
+        let inherited = guard.file().try_clone().expect("duplicate handle");
+        drop(guard);
+        assert!(
+            FlockGuard::try_exclusive(lock_file(dir.path()))
+                .expect("try")
+                .is_some(),
+            "the lock must end with the guard, not with the last copy"
+        );
+        drop(inherited);
+    }
+
+    #[test]
+    fn a_duplicated_handle_does_not_outlive_a_guard_dropped_by_unwinding() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut inherited = None;
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let guard =
+                FlockGuard::exclusive_timeout(lock_file(dir.path()), Duration::from_secs(1))
+                    .expect("lock");
+            inherited = Some(guard.try_clone().expect("duplicate handle"));
+            panic!("the critical section fails");
+        }));
+        assert!(unwound.is_err());
+        assert!(inherited.is_some());
+        assert!(
+            FlockGuard::try_exclusive(lock_file(dir.path()))
+                .expect("try")
+                .is_some(),
+            "unwinding must release the lock although a copy is still open"
+        );
+    }
+
+    #[test]
+    fn shared_guards_coexist() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let first = FlockGuard::shared(lock_file(dir.path())).expect("shared");
+        let second = FlockGuard::try_shared(lock_file(dir.path()))
+            .expect("try shared")
+            .expect("shared lockers coexist");
+        drop((first, second));
     }
 
     #[test]

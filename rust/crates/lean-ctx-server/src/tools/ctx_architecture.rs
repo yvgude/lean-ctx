@@ -393,7 +393,7 @@ fn handle_communities(root: &str, fmt: OutputFormat) -> String {
         Err(e) => return e,
     };
 
-    let mut result = lean_ctx::core::community::detect_communities_stable(&graph, root);
+    let mut result = lean_ctx_ext::core::community::detect_communities_stable(&graph, root);
     // Only files that are served now are named or counted (G04); a community
     // left without one is not listed.
     for community in &mut result.communities {
@@ -687,13 +687,13 @@ fn handle_hotspots(root: &str, fmt: OutputFormat) -> String {
         Err(e) => return e,
     };
 
-    let pr_input = lean_ctx::core::pagerank::PageRankInput {
+    let pr_input = lean_ctx_ext::core::pagerank::PageRankInput {
         files: data.all_files.clone(),
         forward: data.forward.clone(),
     };
-    let pagerank = lean_ctx::core::pagerank::compute(&pr_input, 0.85, 30);
-    let cfg = lean_ctx::core::smells::SmellConfig::default();
-    let findings = lean_ctx::core::smells::scan_all(&graph, &cfg);
+    let pagerank = lean_ctx_ext::core::pagerank::compute(&pr_input, 0.85, 30);
+    let cfg = lean_ctx_ext::core::smells::SmellConfig::default();
+    let findings = lean_ctx_ext::core::smells::scan_all(&graph, &cfg);
 
     let mut smell_count: HashMap<String, usize> = HashMap::new();
     for f in &findings {
@@ -787,12 +787,12 @@ fn handle_health(root: &str, fmt: OutputFormat) -> String {
         Err(e) => return e,
     };
 
-    let communities = lean_ctx::core::community::detect_communities_stable(&graph, root);
-    let cfg = lean_ctx::core::smells::SmellConfig::default();
-    let mut findings = lean_ctx::core::smells::scan_all(&graph, &cfg);
+    let communities = lean_ctx_ext::core::community::detect_communities_stable(&graph, root);
+    let cfg = lean_ctx_ext::core::smells::SmellConfig::default();
+    let mut findings = lean_ctx_ext::core::smells::scan_all(&graph, &cfg);
     // Counted over the same served files as the rest of the report (G04).
     findings.retain(|f| graph.serves_file(&f.file_path));
-    let summary = lean_ctx::core::smells::summarize(&findings);
+    let summary = lean_ctx_ext::core::smells::summarize(&findings);
     let cycles = find_cycles(&data);
     let layers = compute_layers(&data);
 

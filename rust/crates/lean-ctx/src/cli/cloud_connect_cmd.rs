@@ -20,6 +20,7 @@ use lean_ctx_time::UtcDateTime;
 use serde_json::{Value, json};
 
 use super::cloud_cmd::{flag_value, plan_name};
+use super::local_read::app_key::AppRoot;
 use lean_ctx_cloud::CloudConfigExt as _;
 use lean_ctx_cloud::auth::{
     AppKeyOffers, ChatKeyRepair, EnrollmentToken, Session, SetupAnnouncement, announce_setup,
@@ -38,47 +39,71 @@ use lean_ctx_cloud::transport::CloudClient;
 use lean_ctx_cloud::vault::VaultMap;
 use lean_ctx_cloud::{CloudConfig, CloudError, CloudStore};
 
-use super::local_read::app_key::AppRoot;
-use lean_ctx_protocol::cloud::enroll::{DeviceCodeV1, MAX_INSTANCE_LABEL_CHARS, TrialPlan};
+use lean_ctx_protocol::cloud::enroll::{
+    DeviceCodeV1, MAX_INSTANCE_LABEL_CHARS, TrialPlan, validate_instance_label,
+};
 use lean_ctx_protocol::cloud::lease::CloudLeaseV1;
 
-/// The label this machine gets when `--label` names none: the computer
-/// name people see (macOS: `scutil --get ComputerName`), else the short
-/// host name. Sent with the device code, so the approval page names it.
+/// The label an engine connects with when no `--label` is given: the
+/// computer's name as its owner set it (rc4-39), else its short network
+/// host name, else `lean-ctx`. Sent with the device code, so the approval
+/// page names it.
 fn default_label() -> String {
-    #[cfg(target_os = "macos")]
-    let computer = std::process::Command::new("scutil")
-        .args(["--get", "ComputerName"])
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()
-        .filter(|out| out.status.success())
-        .map(|out| String::from_utf8_lossy(&out.stdout).into_owned());
-    #[cfg(not(target_os = "macos"))]
-    let computer: Option<String> = None;
-    label_from(
-        computer.as_deref(),
-        &gethostname::gethostname().to_string_lossy(),
-    )
+    let host = gethostname::gethostname().to_string_lossy().into_owned();
+    label_from(friendly_computer_name().as_deref(), &host)
 }
 
-/// The computer name when there is one, else the host name up to its
-/// first dot; control characters out, at most the protocol's length.
-fn label_from(computer: Option<&str>, host: &str) -> String {
-    let clean = |name: &str| -> String {
-        name.chars()
-            .filter(|c| !c.is_control())
-            .take(MAX_INSTANCE_LABEL_CHARS)
-            .collect::<String>()
-            .trim()
-            .to_string()
+/// The first of `friendly` (the name the owner gave the computer) and
+/// `host` (its network host name, up to its first dot) that is still a name once control and
+/// format characters (bidi controls, zero-width characters) are gone,
+/// whitespace runs are single spaces and it is cut to
+/// [`MAX_INSTANCE_LABEL_CHARS`], and that passes the Cloud's label rule;
+/// else `lean-ctx`. A computer name the rule rejects falls back to the
+/// host name instead of being sent and refused (rc4-39 review).
+fn label_from(friendly: Option<&str>, host: &str) -> String {
+    let tidy = |raw: &str| {
+        let line: String = raw
+            .chars()
+            .filter(|c| {
+                !lean_ctx_cloud::workers::is_format_char(*c)
+                    && !lean_ctx_protocol::cloud::invisible(*c)
+                    && (!c.is_control() || c.is_whitespace())
+            })
+            .map(|c| if c.is_whitespace() { ' ' } else { c })
+            .collect();
+        let joined = line.split_whitespace().collect::<Vec<_>>().join(" ");
+        let cut: String = joined.chars().take(MAX_INSTANCE_LABEL_CHARS).collect();
+        let cut = cut.trim().to_string();
+        (!cut.is_empty() && validate_instance_label(&cut).is_ok()).then_some(cut)
     };
-    let short = host.trim().split('.').next().unwrap_or_default();
-    [computer.map(clean), Some(clean(short))]
-        .into_iter()
-        .flatten()
-        .find(|name| !name.is_empty())
+    friendly
+        .and_then(tidy)
+        .or_else(|| tidy(host.trim().split('.').next().unwrap_or_default()))
         .unwrap_or_else(|| "lean-ctx".into())
+}
+
+/// The `--label` the person chose, checked here like Cloud checks it, so
+/// a label Cloud would refuse stops before any device flow (bd 5!678).
+/// Surrounding whitespace goes first, then the label is cut to
+/// [`MAX_INSTANCE_LABEL_CHARS`] (a cut never ends in a space).
+fn chosen_label(args: &[String]) -> Result<Option<String>, CloudError> {
+    let Some(label) = flag_value(args, "--label")? else {
+        return Ok(None);
+    };
+    let cut: String = label
+        .trim()
+        .chars()
+        .take(MAX_INSTANCE_LABEL_CHARS)
+        .collect();
+    let label = cut.trim_end().to_string();
+    validate_instance_label(&label).map_err(|error| {
+        CloudError::Config(format!(
+            "--label {label:?} cannot name this machine ({error}); a label is visible text of \
+             1 to {MAX_INSTANCE_LABEL_CHARS} characters, not only spaces, without control \
+             characters (line breaks, tabs) and without invisible or text-direction characters"
+        ))
+    })?;
+    Ok(Some(label))
 }
 
 /// `url` as a terminal hyperlink (OSC 8) when stdout is a terminal, plain
@@ -93,6 +118,64 @@ fn link(url: &str, tty: bool) -> String {
 
 fn stdout_tty() -> bool {
     std::io::IsTerminal::is_terminal(&std::io::stdout())
+}
+
+/// How to pick another label when the computer named this one (rc4-39
+/// review: the derived label was never shown). Printed only after a connect
+/// succeeded, under the line that names the label Cloud accepted; `--json`
+/// carries no hint.
+fn label_hint(label_given: bool) -> Option<&'static str> {
+    (!label_given).then_some("Choose another name with --label <name>.")
+}
+
+/// The computer's name as its owner set it: macOS "Computer Name"
+/// (`scutil --get ComputerName`, e.g. "Ada’s MacBook Air"; `gethostname`
+/// gives a network name such as `Adas-MacBook-Air.local` or a router's
+/// `Mac.home`), Linux `PRETTY_HOSTNAME` from `/etc/machine-info`, Windows
+/// `COMPUTERNAME`. `None` where the system names none.
+fn friendly_computer_name() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        let out = std::process::Command::new("/usr/sbin/scutil")
+            .args(["--get", "ComputerName"])
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()?;
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+            .filter(|name| !name.is_empty())
+    }
+    #[cfg(target_os = "linux")]
+    {
+        pretty_hostname(&std::fs::read_to_string("/etc/machine-info").ok()?)
+    }
+    #[cfg(windows)]
+    {
+        std::env::var("COMPUTERNAME")
+            .ok()
+            .filter(|name| !name.trim().is_empty())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+    {
+        None
+    }
+}
+
+/// `PRETTY_HOSTNAME` of a `machine-info(5)` file, unquoted.
+#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+fn pretty_hostname(machine_info: &str) -> Option<String> {
+    machine_info.lines().find_map(|line| {
+        let value = line.trim().strip_prefix("PRETTY_HOSTNAME=")?.trim();
+        let value = value
+            .strip_prefix('"')
+            .and_then(|v| v.strip_suffix('"'))
+            .or_else(|| value.strip_prefix('\'').and_then(|v| v.strip_suffix('\'')))
+            .unwrap_or(value)
+            .trim();
+        (!value.is_empty()).then(|| value.to_string())
+    })
 }
 
 /// A key set another root signed (Cloud task lean-ctx #2): say which root
@@ -112,15 +195,15 @@ fn name_the_root(
     };
     let which = if trust.unvouched {
         format!(
-            "the development root key from `[cloud] root_key` in your lean-ctx config. For {origin}, remove `root_key` from `[cloud]` so lean-ctx uses the production root it carries, or set it to the root key of that LeanCTX Cloud server"
+            "the development root key from `[cloud] root_key` in your lean-ctx config. For {origin}, remove `root_key` from `[cloud]` so lean-ctx uses the production root it carries, or set it to the root key of that Cloud server"
         )
     } else if trust.certificate.is_some() {
         format!(
-            "the root the certificate of {origin} names. Ask the operator of that LeanCTX Cloud server to renew its root certificate"
+            "the root the certificate of {origin} names. Ask the operator of that Cloud server to renew its root certificate"
         )
     } else {
         format!(
-            "the production root key built into lean-ctx {}. Update lean-ctx; for a self-hosted LeanCTX Cloud server, set `[cloud] root_key` to its root key",
+            "the production root key built into lean-ctx {}. Update lean-ctx; for a self-hosted Cloud server, set `[cloud] root_key` to its root key",
             env!("CARGO_PKG_VERSION")
         )
     };
@@ -782,17 +865,17 @@ pub(super) fn run(config: &CloudConfig, args: &[String]) -> Result<(), CloudErro
         }
         // A lapsed or broken enrollment is replaced; its keys are reused.
     }
-    let chosen: Option<String> = flag_value(args, "--label")?
-        .map(|label| label.chars().take(MAX_INSTANCE_LABEL_CHARS).collect());
+    let chosen = chosen_label(args)?;
+    let label_given = chosen.is_some();
     let label = chosen.unwrap_or_else(default_label);
     let client = CloudClient::new(&origin)?;
-    println!("LeanCTX Cloud — connect this machine");
+    println!("Cloud — connect this machine");
     // A self-hosted Cloud is trusted when LeanCTX vouched for its root.
     let trust = lean_ctx_cloud::root_cert::for_connect(&client, config, &origin)
         .map_err(|error| unreachable(error, &origin))?;
     if trust.unvouched {
         println!(
-            "(Development LeanCTX Cloud server: its root key comes from `[cloud] root_key` in your config.)"
+            "(Development Cloud server: its root key comes from `[cloud] root_key` in your config.)"
         );
     }
     let root = trust.root;
@@ -811,7 +894,7 @@ pub(super) fn run(config: &CloudConfig, args: &[String]) -> Result<(), CloudErro
         // f3129 S2: the offered keys are announced with the code.
         let code = start_device_flow_with(
             &client,
-            Some(label.as_str()),
+            Some(&label),
             trial,
             offers_of(chat_key.as_ref(), task_key.as_ref(), optin_key.as_ref()),
         )
@@ -916,6 +999,9 @@ pub(super) fn run(config: &CloudConfig, args: &[String]) -> Result<(), CloudErro
         instance.workspace_label(),
         plan_name(&session.lease.lease.plan)
     );
+    if let Some(hint) = label_hint(label_given) {
+        println!("{hint}");
+    }
     if let Some(trial) = lean_ctx_cloud::status::trial_line(&session.lease.lease) {
         println!("  {trial}.");
     }
@@ -1060,8 +1146,8 @@ fn runtime_line(runtime: &IncludedRuntime) -> String {
     };
     match installed {
         Ok(_) => "LeanCTX Intelligence runtime installed.".into(),
-        Err(InstallError::PlatformUnavailable) => {
-            format!("{}.", InstallError::PlatformUnavailable)
+        Err(error @ (InstallError::PlatformUnavailable | InstallError::NotOffered)) => {
+            format!("{error}.")
         }
         Err(error) => format!(
             "Runtime not installed: {error}. This computer is connected; retry with `lean-ctx cloud runtime install`."
@@ -1080,7 +1166,7 @@ fn runtime_member(runtime: &IncludedRuntime) -> Value {
     };
     match installed {
         Ok(_) => json!({ "state": "installed" }),
-        Err(error @ InstallError::PlatformUnavailable) => {
+        Err(error @ (InstallError::PlatformUnavailable | InstallError::NotOffered)) => {
             json!({ "state": "unavailable", "message": error.to_string() })
         }
         Err(error) => json!({ "state": "failed", "message": error.to_string() }),
@@ -1105,6 +1191,11 @@ fn announce_and_pull(session: &Session) {
         && let Err(error) = lean_ctx_cloud::policy::pull(session)
     {
         tracing::info!("cloud policy at connect: {error}");
+    }
+    // #1314: the team stop for `cloud status` at once, not only from the
+    // daemon's next pass (which a running daemon may not have yet).
+    if let Err(error) = lean_ctx_cloud::team_stop::refresh_with(&session.store, session) {
+        tracing::info!("cloud team stop at connect: {error}");
     }
 }
 
@@ -1162,10 +1253,8 @@ fn run_json(
             return Ok(());
         }
     }
-    let chosen: Option<String> = flag_value(args, "--label")?
-        .map(|label| label.chars().take(MAX_INSTANCE_LABEL_CHARS).collect());
     // A re-bind keeps this machine's name unless the app names another.
-    let label = chosen
+    let label = chosen_label(args)?
         .or_else(|| existing.as_ref().map(|e| e.label.clone()))
         .unwrap_or_else(default_label);
     let client = CloudClient::new(&origin)?;
@@ -1177,7 +1266,7 @@ fn run_json(
         // f3129 S2: the offered keys are announced with the code.
         let code = start_device_flow_with(
             &client,
-            Some(label.as_str()),
+            Some(&label),
             trial,
             offers_of(chat_key.as_ref(), task_key.as_ref(), optin_key.as_ref()),
         )?;
@@ -1380,11 +1469,7 @@ fn share_json(session: &Session) -> Result<(), CloudError> {
     // A recorded vault the link file or the identity no longer backs is
     // resolved again, as in a terminal connect.
     lean_ctx_cloud::resolution::forget_stale_at(session.store.data_dir(), root)?;
-    let known = steps::project_step(
-        session.store.data_dir(),
-        &VaultMap::load(session.store.data_dir()),
-        root,
-    );
+    let known = steps::project_step(session.store.data_dir(), &connected_view(session), root);
     let outcome = match known {
         ProjectStep::None => Outcome::NoProject,
         ProjectStep::Unlinked => {
@@ -1478,7 +1563,7 @@ fn browser_refusal(error: ConsentError) -> CloudError {
 fn unreachable(error: CloudError, origin: &str) -> CloudError {
     match error {
         CloudError::Offline(_) => CloudError::Refused(format!(
-            "can't reach LeanCTX Cloud at {origin}. Check your connection and try again; LeanCTX keeps working locally meanwhile."
+            "can't reach the Cloud at {origin}. Check your connection and try again; LeanCTX keeps working locally meanwhile."
         )),
         other => other,
     }
@@ -1881,7 +1966,7 @@ fn share_before_approval(config: &CloudConfig, args: &[String]) -> Option<bool> 
         println!("  - {item}");
     }
     Some(super::prompt::confirm(
-        "Share this project? A yes sends its folder name and git remote to LeanCTX Cloud now, so the approval page can show it",
+        "Share this project? A yes sends its folder name and git remote to the Cloud now, so the approval page can show it",
         assume_yes,
     ))
 }
@@ -1931,7 +2016,7 @@ fn confirm_sharing(
     let assume_yes = yes_answers_sharing(args, announced);
     if announced && super::prompt::wants_yes(args) {
         println!(
-            "  --yes does not answer this: LeanCTX Cloud asks about sharing on the approval page."
+            "  --yes does not answer this: the Cloud asks about sharing on the approval page."
         );
     }
     if !assume_yes && !lean_ctx::core::host_env::stdin_is_terminal() {
@@ -1949,7 +2034,7 @@ fn confirm_sharing(
         println!("  - {item}");
     }
     println!(
-        "  Either way your agents get the workspace's knowledge and policies, and local tools never depend on LeanCTX Cloud."
+        "  Either way your agents get the workspace's knowledge and policies, and local tools never depend on the Cloud."
     );
     let shared = super::prompt::confirm("Share this with the workspace?", assume_yes);
     if !shared {
@@ -1981,7 +2066,7 @@ fn map_project(config: &CloudConfig, session: &Session, root: &Path, device: boo
         };
         if let Some(other) = lean_ctx_cloud::mapping::bound_elsewhere(session, root, &ours) {
             println!(
-                "  Warning: LeanCTX Cloud binds this repository to the vault {}/{} (another Instance of {} resolved it there), but this machine syncs it with {ns}/{name}. One repository in two vaults splits its knowledge: run `lean-ctx cloud link {}/{}` here, or move it in LeanCTX Cloud.",
+                "  Warning: the Cloud binds this repository to the vault {}/{} (another Instance of {} resolved it there), but this machine syncs it with {ns}/{name}. One repository in two vaults splits its knowledge: run `lean-ctx cloud link {}/{}` here, or move it in the Cloud.",
                 other.ns, other.name, session.instance.org_name, other.ns, other.name
             );
         }
@@ -1992,11 +2077,7 @@ fn map_project(config: &CloudConfig, session: &Session, root: &Path, device: boo
 fn map_project_step(config: &CloudConfig, session: &Session, root: &Path, device: bool) -> Outcome {
     let project = project_name(root);
     let org = &session.instance.org_name;
-    match steps::project_step(
-        session.store.data_dir(),
-        &VaultMap::load(session.store.data_dir()),
-        root,
-    ) {
+    match steps::project_step(session.store.data_dir(), &connected_view(session), root) {
         ProjectStep::None => Outcome::NoProject,
         ProjectStep::Unlinked => {
             Outcome::KeptLocal(lean_ctx_cloud::unlinked::refusal(session.store.data_dir()))
@@ -2138,9 +2219,141 @@ pub(super) fn open_browser(url: &str) -> std::io::Result<()> {
         .map(|_| ())
 }
 
+/// The vault map as this session's Cloud and account see it (rc3-81, bd
+/// 39791 S3): records of another one never count as this project's vault.
+fn connected_view(session: &Session) -> VaultMap {
+    lean_ctx_cloud::vault::in_scope(
+        VaultMap::load(session.store.data_dir()),
+        Some(&session.instance.vault_scope()),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// rc4-39: the label is the computer's name as its owner set it, tidied
+    /// without gluing words; the network host name is only a fallback.
+    #[test]
+    fn the_default_label_prefers_the_computer_name() {
+        assert_eq!(
+            label_from(Some("Ada\u{2019}s MacBook Air"), "Mac.home"),
+            "Ada\u{2019}s MacBook Air"
+        );
+        assert_eq!(
+            label_from(Some("MacBook Air\nles a"), "Mac.home"),
+            "MacBook Air les a"
+        );
+        assert_eq!(label_from(Some("  \t"), "yves-mac.local"), "yves-mac");
+        assert_eq!(label_from(None, " yves-mac\u{7} "), "yves-mac");
+        assert_eq!(label_from(None, ""), "lean-ctx");
+        let long = "x".repeat(MAX_INSTANCE_LABEL_CHARS + 10);
+        assert_eq!(
+            label_from(Some(&long), "h").chars().count(),
+            MAX_INSTANCE_LABEL_CHARS
+        );
+    }
+
+    /// rc4-39 review: format characters (bidi controls, zero-width
+    /// characters) are dropped; a computer name the label rule still
+    /// rejects falls back to the short network host name.
+    #[test]
+    fn the_default_label_drops_format_characters_and_falls_back_to_the_host() {
+        assert_eq!(
+            label_from(Some("Ada\u{200B}s \u{202E}Mac\u{2066}"), "Mac.home"),
+            "Adas Mac"
+        );
+        assert_eq!(label_from(Some("\u{FEFF}\u{200D}"), "Mac.home"), "Mac");
+        // Hangul filler is invisible: it is dropped like a format character.
+        assert_eq!(label_from(Some("Studio\u{3164}"), "Mac.home"), "Studio");
+        assert_eq!(label_from(Some("\u{3164}"), "\u{3164}"), "lean-ctx");
+        for label in ["Adas Mac", "Mac.home", "lean-ctx"] {
+            assert!(validate_instance_label(label).is_ok(), "{label}");
+        }
+    }
+
+    /// bd 5!678: a `--label` Cloud would refuse fails locally, before
+    /// any network call; a valid one passes through unchanged.
+    #[test]
+    fn an_invalid_label_is_refused_locally() {
+        let args = |label: &str| vec!["--label".to_string(), label.to_string()];
+        for bad in ["", "   ", "Ada\u{202E}Mac", "bad\nlabel", "\u{200B}"] {
+            let error = chosen_label(&args(bad)).expect_err(bad);
+            assert!(
+                matches!(&error, CloudError::Config(message) if message.contains("--label")),
+                "{bad:?}: {error}"
+            );
+        }
+        assert_eq!(
+            chosen_label(&args("Studio Mac")).unwrap().as_deref(),
+            Some("Studio Mac")
+        );
+        assert_eq!(chosen_label(&[]).unwrap(), None);
+    }
+
+    /// bd 5!678: `--label` is trimmed before it is cut, so leading spaces
+    /// never eat into the 64 characters and a cut never ends in a space;
+    /// the refusal names the label rule as Cloud applies it.
+    #[test]
+    fn a_label_is_trimmed_then_cut_and_the_rule_is_named() {
+        let args = |label: &str| vec!["--label".to_string(), label.to_string()];
+        let body = "x".repeat(MAX_INSTANCE_LABEL_CHARS);
+        let padded = format!("{}{body}tail", " ".repeat(10));
+        assert_eq!(chosen_label(&args(&padded)).unwrap(), Some(body));
+        let spaced = format!("{} y", "x".repeat(MAX_INSTANCE_LABEL_CHARS - 1));
+        assert_eq!(
+            chosen_label(&args(&spaced)).unwrap(),
+            Some("x".repeat(MAX_INSTANCE_LABEL_CHARS - 1))
+        );
+        assert_eq!(
+            chosen_label(&args("  Studio Mac \u{2014} Ada's  ")).unwrap(),
+            Some("Studio Mac \u{2014} Ada's".into())
+        );
+        let error = chosen_label(&args("bad\tlabel")).unwrap_err().to_string();
+        for part in [
+            "1 to 64 characters",
+            "control",
+            "invisible",
+            "text-direction",
+        ] {
+            assert!(error.contains(part), "{part}: {error}");
+        }
+        assert!(!error.contains("letters, digits"), "{error}");
+    }
+
+    #[test]
+    fn connect_names_how_to_change_a_derived_label() {
+        assert_eq!(
+            label_hint(false),
+            Some("Choose another name with --label <name>.")
+        );
+        assert_eq!(label_hint(true), None);
+        // In `run`, the hint follows the line naming the accepted label,
+        // after the instance key proved itself; `run_json` has none.
+        let source = include_str!("cloud_connect_cmd.rs");
+        let start = source.find("pub(super) fn run(").unwrap();
+        let end = start + source[start..].find("\nfn run_json(").unwrap();
+        let run = &source[start..end];
+        let checked = run.find("session.client()?;").unwrap();
+        let connected = run.find("\"\\nConnected {} to {} ({} plan).\"").unwrap();
+        let hinted = run.find("label_hint(label_given)").unwrap();
+        assert!(checked < connected && connected < hinted);
+        assert_eq!(run.matches("label_hint(").count(), 1);
+    }
+
+    #[test]
+    fn pretty_hostname_reads_machine_info() {
+        assert_eq!(
+            pretty_hostname("CHASSIS=laptop\nPRETTY_HOSTNAME=\"Ada's ThinkPad\"\n").as_deref(),
+            Some("Ada's ThinkPad")
+        );
+        assert_eq!(
+            pretty_hostname("PRETTY_HOSTNAME=build-box").as_deref(),
+            Some("build-box")
+        );
+        assert_eq!(pretty_hostname("PRETTY_HOSTNAME=\"\"\n"), None);
+        assert_eq!(pretty_hostname("CHASSIS=server\n"), None);
+    }
 
     fn decided(shared: bool, source: Option<&str>) -> steps::SharingDecision {
         steps::SharingDecision {
@@ -2150,6 +2363,37 @@ mod tests {
             decided_at: "2026-10-26T09:00:00Z".into(),
             source: source.map(str::to_string),
         }
+    }
+
+    #[test]
+    fn default_label_prefers_the_computer_name() {
+        assert_eq!(
+            label_from(Some("Alex's MacBook Air\n"), "Alex-MacBook-Air.local"),
+            "Alex's MacBook Air"
+        );
+    }
+
+    #[test]
+    fn default_label_falls_back_to_the_host_name() {
+        assert_eq!(label_from(None, " build-01 "), "build-01");
+        assert_eq!(label_from(Some(""), "build-01"), "build-01");
+        assert_eq!(label_from(Some(" \n\t\u{200B}"), "build-01"), "build-01");
+        assert_eq!(label_from(None, " \u{7}"), "lean-ctx");
+        assert_eq!(label_from(Some("  "), ""), "lean-ctx");
+    }
+
+    #[test]
+    fn default_label_is_printable_trimmed_and_bounded() {
+        assert_eq!(
+            label_from(Some("\u{200B} Alex\u{7}'s Mac\u{202E} "), "h"),
+            "Alex's Mac"
+        );
+        let long = format!("{} tail", "a".repeat(MAX_INSTANCE_LABEL_CHARS - 1));
+        let label = label_from(Some(&long), "h");
+        assert_eq!(label, "a".repeat(MAX_INSTANCE_LABEL_CHARS - 1));
+        assert_eq!(label.trim(), label);
+        let label = label_from(Some(&"ä".repeat(100)), "h");
+        assert_eq!(label.chars().count(), MAX_INSTANCE_LABEL_CHARS);
     }
 
     #[test]
@@ -2592,6 +2836,18 @@ mod tests {
             )))["state"],
             "unavailable"
         );
+        // A build without the runtime channel says so, not "failed".
+        let not_offered =
+            runtime_member(&IncludedRuntime::Installed(Err(InstallError::NotOffered)));
+        assert_eq!(not_offered["state"], "unavailable");
+        assert_eq!(
+            not_offered["message"],
+            "Runtime is not offered by this build"
+        );
+        assert_eq!(
+            runtime_line(&IncludedRuntime::Installed(Err(InstallError::NotOffered))),
+            "Runtime is not offered by this build."
+        );
         assert_eq!(
             runtime_member(&IncludedRuntime::Installed(Ok(String::new())))["state"],
             "installed"
@@ -2612,8 +2868,8 @@ mod tests {
             );
         }
         // Log level: user-facing commands log errors only.
-        assert_eq!(lean_ctx::core::logging::default_level(false), "error");
-        assert_eq!(lean_ctx::core::logging::default_level(true), "warn");
+        assert_eq!(lean_ctx_ext::core::logging::default_level(false), "error");
+        assert_eq!(lean_ctx_ext::core::logging::default_level(true), "warn");
         // No step counter.
         assert!(!code.contains(" of 3 ·"));
         // Label: computer name first, else the short host name; always sent.
@@ -2933,10 +3189,7 @@ mod tests {
         let trial = error_event(&trial_aware(expired(), Some(TrialPlan::Personal)));
         assert_eq!(trial["code"], "expired");
         let message = trial["message"].as_str().unwrap();
-        assert!(
-            message.contains("choose a plan in LeanCTX Cloud"),
-            "{message}"
-        );
+        assert!(message.contains("choose a plan in the Cloud"), "{message}");
         assert!(
             message.contains("lean-ctx cloud connect --trial"),
             "{message}"
@@ -2951,13 +3204,10 @@ mod tests {
     #[test]
     fn yes_answers_sharing_only_where_the_terminal_asks() {
         let yes = vec!["--yes".to_string()];
-        assert!(
-            yes_answers_sharing(&yes, false),
-            "older LeanCTX Cloud: as before"
-        );
+        assert!(yes_answers_sharing(&yes, false), "older Cloud: as before");
         assert!(
             !yes_answers_sharing(&yes, true),
-            "C0 2.1 LeanCTX Cloud: the page asks, --yes never answers"
+            "C0 2.1 Cloud: the page asks, --yes never answers"
         );
         assert!(!yes_answers_sharing(&[], false));
     }

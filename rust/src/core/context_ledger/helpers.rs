@@ -39,9 +39,12 @@ pub(super) fn atomic_write_json(path: &std::path::Path, data: &str) {
 }
 
 /// Acquire an advisory file lock for cross-process safety.
-/// Returns the lock file handle (lock released on drop).
+/// The guard unlocks explicitly when dropped: closing the file alone would
+/// leave the lock held while a child forked by another thread shares it.
 #[cfg(unix)]
-pub(super) fn acquire_ledger_lock(path: &std::path::Path) -> Option<std::fs::File> {
+pub(super) fn acquire_ledger_lock(
+    path: &std::path::Path,
+) -> Option<crate::core::file_lock::FlockGuard> {
     use std::os::unix::io::AsRawFd;
     let lock_path = path.with_extension("json.lock");
     let file = std::fs::OpenOptions::new()
@@ -71,10 +74,12 @@ pub(super) fn acquire_ledger_lock(path: &std::path::Path) -> Option<std::fs::Fil
             }
         }
     }
-    Some(file)
+    Some(crate::core::file_lock::FlockGuard::from_locked(file))
 }
 
 #[cfg(not(unix))]
-pub(super) fn acquire_ledger_lock(_path: &std::path::Path) -> Option<std::fs::File> {
+pub(super) fn acquire_ledger_lock(
+    _path: &std::path::Path,
+) -> Option<crate::core::file_lock::FlockGuard> {
     None
 }

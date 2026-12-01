@@ -66,6 +66,13 @@ pub struct AgentEntry {
     /// id, so its reads never consume the parent's directed messages.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
+    /// A subagent's copy of its parent's MCP client (the handshake of the
+    /// connection it shares), so the app running it is known even when the
+    /// app is not one LeanCTX names (`mcp-client:Zed`, rc4-39 review).
+    /// Attribution only: unlike `transport`, it never makes the subagent a
+    /// transport presence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_client: Option<TransportClient>,
     /// The launching app's session id (`LEAN_CTX_SESSION_ID`) of the
     /// process that registered this presence, so the app maps presences to
     /// its sessions without walking the process tree.

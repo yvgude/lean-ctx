@@ -343,7 +343,7 @@ fn local_read(
     let original_tokens = count_tokens(content);
 
     if !force_fresh && mode == "full" {
-        use lean_ctx::core::cli_cache::{self, CacheResult};
+        use lean_ctx_ext::core::cli_cache::{self, CacheResult};
         match cli_cache::check_admitted(path, &source) {
             CacheResult::Hit { entry, file_ref } => {
                 let msg = cli_cache::format_hit(&entry, &file_ref, &short);

@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use super::util::{is_local_lean_ctx_url, is_proxy_reachable};
+use super::util::{is_local_lean_ctx_url, is_proxy_reachable, shell_anthropic_endpoint};
 
 /// Returns true when an Anthropic **API key** is available for the proxy to forward
 /// upstream.
@@ -230,6 +230,34 @@ pub(crate) fn install_claude_env_inner(home: &Path, port: u16, quiet: bool, forc
         }
         if !quiet {
             println!("  Overriding custom endpoint (--force): {upstream}");
+        }
+    } else if current_url.trim().is_empty()
+        && let Some(upstream) = shell_anthropic_endpoint()
+    {
+        // The same guard for a gateway exported in the shell (#2280): the
+        // settings entry would shadow it and the proxy would relay the
+        // gateway's key to its default upstream.
+        if !force {
+            if !quiet {
+                eprintln!(
+                    "  \u{26a0} Custom endpoint detected in your shell environment: {upstream}"
+                );
+                eprintln!(
+                    "    Skipping proxy URL write. Use `lean-ctx proxy enable --force` to override."
+                );
+            }
+            return;
+        }
+        // Routing it through the proxy now: forward to the gateway, not to
+        // the default upstream.
+        if Config::load_global().proxy.anthropic_upstream.is_none()
+            && let Err(e) =
+                Config::update_global(|c| c.proxy.anthropic_upstream = Some(upstream.clone()))
+        {
+            tracing::warn!("could not persist proxy upstream: {e}");
+        }
+        if !quiet {
+            println!("  Overriding custom shell endpoint (--force): {upstream}");
         }
     }
 

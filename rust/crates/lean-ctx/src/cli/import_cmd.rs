@@ -3,8 +3,8 @@
 
 use std::path::Path;
 
-use lean_ctx::core::import;
 use lean_ctx::core::knowledge::{KnowledgeFact, ProjectKnowledge};
+use lean_ctx_ext::core::import;
 
 pub fn cmd_import(args: &[String]) {
     let code = run(args);
@@ -153,11 +153,11 @@ fn queue_import_drafts() {
         lean_ctx_time::UtcDateTime::now(),
     ) {
         Ok(ids) if !ids.is_empty() => println!(
-            "Queued {} import draft(s) for LeanCTX Cloud review (sent with `lean-ctx cloud sync`).",
+            "Queued {} import draft(s) for Cloud review (sent with `lean-ctx cloud sync`).",
             ids.len()
         ),
         Ok(_) => {}
-        Err(error) => eprintln!("LeanCTX Cloud: import drafts not queued: {error}"),
+        Err(error) => eprintln!("Cloud: import drafts not queued: {error}"),
     }
 }
 
@@ -319,7 +319,7 @@ fn print_help() {
 
 #[cfg(test)]
 mod tests {
-    use lean_ctx::core::import::ImportSource;
+    use lean_ctx_ext::core::import::ImportSource;
 
     #[test]
     fn source_names_match_import_engine() {
@@ -382,7 +382,7 @@ mod tests {
             ),
         )
         .expect("transcript");
-        let mut result = lean_ctx::core::import::claude_code::import_from_root(&history_root);
+        let mut result = lean_ctx_ext::core::import::claude_code::import_from_root(&history_root);
         assert!(result.errors.is_empty(), "{:?}", result.errors);
         assert!(
             result
@@ -402,7 +402,7 @@ mod tests {
         assert!(!summary.contains("JWT"), "{summary}");
 
         // Sources that were not read are counts too — no path of theirs.
-        let refused = lean_ctx::core::import::ImportResult {
+        let refused = lean_ctx_ext::core::import::ImportResult {
             sources_refused: 2,
             sources_skipped: 1,
             ..Default::default()
@@ -452,7 +452,7 @@ mod tests {
         let both = "# Agents\n\n## Conventions\n\n- Run cargo fmt before every commit.\n\n\
                     ## Gotchas\n\n- Never run lean-ctx stop before a build.\n";
         let import = |root: &std::path::Path| {
-            let mut result = lean_ctx::core::import::markdown::import(root, &[]);
+            let mut result = lean_ctx_ext::core::import::markdown::import(root, &[]);
             let scope = result.repo_scope.take();
             super::persist_facts(
                 &root_text,

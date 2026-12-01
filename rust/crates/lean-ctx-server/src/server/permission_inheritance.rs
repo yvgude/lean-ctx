@@ -19,7 +19,7 @@ use rmcp::model::{CallToolResult, ContentBlock};
 use serde_json::{Map, Value};
 
 use lean_ctx::core::config::{Config, PermissionInheritance};
-use lean_ctx::core::ide_permissions::{self, IdePermissionPolicy, PermAction, PermDecision};
+use lean_ctx_ext::core::ide_permissions::{self, IdePermissionPolicy, PermAction, PermDecision};
 
 /// Result of a permission-inheritance check.
 pub struct PermissionCheck {

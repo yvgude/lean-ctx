@@ -8,6 +8,19 @@ fn identity(tag: &str) -> [u8; 32] {
     *blake3::hash(tag.as_bytes()).as_bytes()
 }
 
+/// A temporary directory with mode 0700 regardless of the caller's umask:
+/// `tempfile` creates it with `0o777 & !umask`, and `Store` rightly refuses a
+/// group- or world-writable root (#2273, e.g. under umask 0002).
+fn private_tempdir() -> tempfile::TempDir {
+    let tmp = tempfile::Builder::new().tempdir().unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    tmp
+}
+
 fn open(dir: &Path) -> Arc<Store> {
     Arc::new(Store::open(dir, identity("build-a"), 64 * 1024 * 1024).expect("store opens"))
 }
@@ -29,7 +42,7 @@ fn entries(dir: &Path) -> Vec<PathBuf> {
 
 #[test]
 fn warm_results_equal_cold_results_for_every_derivation() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = private_tempdir();
     let store = open(tmp.path());
 
     let cold_chunks = crate::core::bm25_index::extract_chunks("src/session.rs", RUST_SRC);
@@ -63,7 +76,7 @@ fn warm_results_equal_cold_results_for_every_derivation() {
 
 #[test]
 fn a_warm_entry_is_served_without_parsing_and_any_key_change_is_a_miss() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = private_tempdir();
     let store = open(tmp.path());
     let parses = AtomicUsize::new(0);
     let get = |store: &Store, selector: &str, content: &str| {
@@ -106,7 +119,7 @@ fn a_warm_entry_is_served_without_parsing_and_any_key_change_is_a_miss() {
 
 #[test]
 fn chunks_carry_the_callers_path_and_are_keyed_by_it() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = private_tempdir();
     let store = open(tmp.path());
     with_store(Some(store), || {
         let a = chunks("a/session.rs", RUST_SRC);
@@ -124,7 +137,7 @@ fn chunks_carry_the_callers_path_and_are_keyed_by_it() {
 
 #[test]
 fn corrupt_truncated_or_misplaced_entries_are_misses_and_removed() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = private_tempdir();
     let store = open(tmp.path());
     let expected = crate::core::bm25_index::extract_chunks("x.rs", RUST_SRC);
     let other = "fn other() {}\n";
@@ -173,11 +186,20 @@ fn corrupt_truncated_or_misplaced_entries_are_misses_and_removed() {
 #[cfg(unix)]
 #[test]
 fn links_fifos_and_oversized_entries_are_refused() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = private_tempdir();
     let store = open(tmp.path());
     let key = store.key(Kind::Signatures, "rs", RUST_SRC);
     let path = store.entry_path(&key);
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    {
+        // Mode 0700 explicitly: the store refuses a shard others can write,
+        // and `create_dir_all` would follow the caller's umask (#2273).
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(path.parent().unwrap())
+            .unwrap();
+    }
 
     // A link to a valid entry of the same key is still refused.
     let real = tmp.path().join("real.lcd");
@@ -210,7 +232,7 @@ fn links_fifos_and_oversized_entries_are_refused() {
 #[test]
 fn a_store_directory_open_to_others_or_a_link_keeps_the_cache_off() {
     use std::os::unix::fs::PermissionsExt;
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = private_tempdir();
     let shared = tmp.path().join("shared");
     fs::create_dir(&shared).unwrap();
     fs::set_permissions(&shared, fs::Permissions::from_mode(0o777)).unwrap();
@@ -233,7 +255,7 @@ fn a_store_directory_open_to_others_or_a_link_keeps_the_cache_off() {
 #[test]
 fn entries_are_private_files() {
     use std::os::unix::fs::PermissionsExt;
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = private_tempdir();
     with_store(Some(open(tmp.path())), || deep_analysis(RUST_SRC, "rs"));
     for f in entries(tmp.path()) {
         assert_eq!(fs::metadata(f).unwrap().permissions().mode() & 0o777, 0o600);
@@ -242,7 +264,7 @@ fn entries_are_private_files() {
 
 #[test]
 fn oversized_results_are_not_stored_and_the_store_stays_in_budget() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = private_tempdir();
     let store = Store::open(tmp.path(), identity("b"), 1024 * 1024).unwrap();
     let big = "x".repeat(MAX_PAYLOAD_BYTES + 1);
     let out = store.get_or_compute(
@@ -277,7 +299,7 @@ fn oversized_results_are_not_stored_and_the_store_stays_in_budget() {
 
 #[test]
 fn a_parse_that_panics_or_fell_back_after_a_panic_is_never_stored() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = private_tempdir();
     let store = open(tmp.path());
     let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         store.get_or_compute(
@@ -332,7 +354,7 @@ fn seed_signatures(store: &Store, ext: &str, content: &str, name: &str, tree_sit
 
 #[test]
 fn an_entry_stored_before_a_panic_is_not_served_while_the_language_is_blocked() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = private_tempdir();
     let store = open(tmp.path());
     let ext = "zz2247seeded";
     let content = "fn plain() {}\n";
@@ -361,7 +383,7 @@ fn an_entry_stored_before_a_panic_is_not_served_while_the_language_is_blocked() 
 
 #[test]
 fn a_served_signature_set_counts_its_backend_like_a_parse() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = private_tempdir();
     let store = open(tmp.path());
     let ext = "zz2247count";
     let content = "fn counted() {}\n";
@@ -471,7 +493,7 @@ fn measure_cold_warm_and_edited_worktree_builds() {
         |_| Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
         PathBuf::from,
     );
-    let work = tempfile::tempdir().unwrap();
+    let work = private_tempdir();
     let data = work.path().join("data");
     fs::create_dir_all(&data).unwrap();
     // SAFETY: this ignored test runs alone; no other thread reads the env.
@@ -537,9 +559,9 @@ fn measure_cold_warm_and_edited_worktree_builds() {
 /// index built with no store, and the store holds no root path.
 #[test]
 fn a_second_root_with_edited_files_indexes_identically_from_a_warm_store() {
-    let cache = tempfile::tempdir().unwrap();
-    let a = tempfile::tempdir().unwrap();
-    let b = tempfile::tempdir().unwrap();
+    let cache = private_tempdir();
+    let a = private_tempdir();
+    let b = private_tempdir();
     let files = [
         ("src/session.rs", RUST_SRC.to_string()),
         (

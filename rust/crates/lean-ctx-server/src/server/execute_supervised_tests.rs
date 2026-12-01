@@ -6,12 +6,12 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use lean_ctx::core::protected_execution::supervised_for_test;
+use lean_ctx_ext::core::protected_execution::supervised_for_test;
 
 /// The supervisor runs brokered shell commands with the registered executor.
 fn supervised<T>(
     denials: &str,
-    exercise: impl FnOnce(&lean_ctx::core::protected_execution::Client) -> T,
+    exercise: impl FnOnce(&lean_ctx_ext::core::protected_execution::Client) -> T,
 ) -> T {
     super::register_protected_shell_runner();
     supervised_for_test(denials, exercise)

@@ -7,10 +7,10 @@ use std::process::{Command, Output};
 use lean_ctx::core::config::solution::{SolutionConfig, SolutionIntensity};
 use lean_ctx::core::edit_metering::EditMetrics;
 use lean_ctx::core::knowledge::KnowledgeArchetype;
-use lean_ctx::core::solution_auto_capture::{detect_debt_marker, detect_stdlib_choice};
 use lean_ctx::core::solution_tracker;
-use lean_ctx::core::solution_types::{SolutionDecisionKind, SolutionStatus};
 use lean_ctx::instructions::solution::solution_ladder_text;
+use lean_ctx_ext::core::solution_auto_capture::{detect_debt_marker, detect_stdlib_choice};
+use lean_ctx_ext::core::solution_types::{SolutionDecisionKind, SolutionStatus};
 use serde_json::{Value, json};
 
 // These tests mutate the same process-global tracker and its persisted store.

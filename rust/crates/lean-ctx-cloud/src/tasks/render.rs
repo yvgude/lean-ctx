@@ -106,7 +106,7 @@ pub(super) fn labels(labels: &[String]) -> String {
 #[must_use]
 pub fn render_list(list: &TaskListV1, limit: usize) -> String {
     if list.tasks.is_empty() {
-        return "No LeanCTX Cloud tasks match.".into();
+        return "No Cloud tasks match.".into();
     }
     let mut body = String::new();
     for task in list.tasks.iter().take(limit) {
@@ -126,7 +126,7 @@ pub fn render_list(list: &TaskListV1, limit: usize) -> String {
         ));
     }
     let more = list.tasks.len().saturating_sub(limit);
-    let mut out = format!("LeanCTX Cloud tasks ({}):\n", list.tasks.len());
+    let mut out = format!("Cloud tasks ({}):\n", list.tasks.len());
     out.push_str(&wrap(
         UntrustedKind::TaskBody,
         "cloud tasks",
@@ -139,7 +139,7 @@ pub fn render_list(list: &TaskListV1, limit: usize) -> String {
 }
 
 /// The line under a partial listing.
-pub const PARTIAL_NOTE: &str = "(partial: LeanCTX Cloud sends at most 100 tasks per answer, so older tasks may be missing; narrow the list with state or role)";
+pub const PARTIAL_NOTE: &str = "(partial: the Cloud sends at most 100 tasks per answer, so older tasks may be missing; narrow the list with state or role)";
 
 /// [`render_list`] of a listing; a partial one says so under the tasks.
 #[must_use]
@@ -157,7 +157,7 @@ pub fn render_listing(listing: &super::TaskListing, limit: usize) -> String {
 pub fn render_task(view: &TaskView) -> String {
     let task = &view.task;
     let mut out = format!(
-        "LeanCTX Cloud task #{} — {} ({})",
+        "Cloud task #{} — {} ({})",
         task.number,
         state_with(task.state, task.lifecycle),
         origin(task.origin.kind)

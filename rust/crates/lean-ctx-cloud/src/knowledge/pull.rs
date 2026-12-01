@@ -71,6 +71,31 @@ impl Resolver<'_> {
         Ok(self.salt.as_ref().expect("set above"))
     }
 
+    /// Apply `change` to `projects.json` as it is on disk now, under its
+    /// lock, for the Cloud and account this session is connected to (rc3-81,
+    /// rc4-2): the map is stamped with them, and a map of another Cloud or
+    /// account (an enrollment elsewhere since this session loaded) is left
+    /// alone and refused (fail closed).
+    fn write(&mut self, change: impl FnOnce(&mut VaultMap)) -> Result<(), CloudError> {
+        let scope = self.session.instance.vault_scope();
+        let (claimed, map) = crate::vault::update_map(self.session.store.data_dir(), |map| {
+            let claimed = map.claim(&scope);
+            if claimed {
+                change(map);
+            }
+            claimed
+        })?;
+        self.map = map.for_scope(&scope);
+        if claimed {
+            Ok(())
+        } else {
+            Err(CloudError::Local(
+                "this machine's vault records belong to another Cloud or account now; nothing was recorded"
+                    .into(),
+            ))
+        }
+    }
+
     /// The project for `root`, mapped in Cloud when unknown
     /// ([`crate::mapping`]: match, first-share consent, resolve).
     fn resolve(&mut self, stable: &str, root: &Path) -> Result<VaultRecord, MapError> {
@@ -84,9 +109,9 @@ impl Resolver<'_> {
         // never used: it is dropped and the checkout resolves again.
         if let Some(stale) = crate::resolution::forget_stale(&mut self.map, root) {
             tracing::info!("cloud: resolving again: {}", stale.describe());
-            self.map
-                .save(self.session.store.data_dir())
-                .map_err(|e| CloudError::Local(e.to_string()))?;
+            self.write(|map| {
+                crate::resolution::forget_stale(map, root);
+            })?;
         }
         if let Some(record) = self.map.vaults.get(stable)
             && record.roots.iter().any(|r| Path::new(r) == root)
@@ -107,13 +132,13 @@ impl Resolver<'_> {
         // Cloud keeps an identity's first binding: an answer that is not the
         // linked vault is refused, never recorded (fail closed).
         crate::resolution::refuse_unlinked(root, &project.vault)?;
-        self.map.record(stable, &project, root);
-        self.map
-            .save(self.session.store.data_dir())
-            .map_err(|e| CloudError::Local(e.to_string()))?;
+        self.write(|map| map.record(stable, &project, root))?;
         // A first-share request opened before the vault existed (another
         // engine's sync created it) is satisfied now: never left waiting.
-        let mapped = self.map.vaults[stable].clone();
+        let mapped =
+            self.map.vaults.get(stable).cloned().ok_or_else(|| {
+                CloudError::Local("the vault record was not kept; sync again".into())
+            })?;
         crate::mapping::close_satisfied(self.session, self.config, stable, &mapped);
         Ok(mapped)
     }
@@ -143,7 +168,7 @@ fn resolve_with(
     let mut resolver = Resolver {
         session,
         salt: None,
-        map: VaultMap::load(session.store.data_dir()),
+        map: VaultMap::load(session.store.data_dir()).for_scope(&session.instance.vault_scope()),
         config,
         explicit_link,
     };
@@ -202,7 +227,8 @@ pub fn sync(session: &Session, config: &CloudConfig, cwd_root: Option<&Path>) ->
     }
     // Every checkout whose recorded vault its link file or identity no
     // longer backs is dropped before anything is sent or pulled.
-    let map = match crate::resolution::load_current(&data) {
+    let scope = session.instance.vault_scope();
+    let map = match crate::resolution::load_current(&data, Some(&scope)) {
         Ok((map, _)) => map,
         Err(error) => {
             report.problems.push(error.to_string());
@@ -454,7 +480,7 @@ fn pull_project(
     // Only a released revision is ever delivered to agents (C0 1.9 §3).
     if revision.state != RevisionState::Released {
         return Err(CloudError::Protocol(
-            "LeanCTX Cloud delivered a revision that is not released".into(),
+            "The Cloud delivered a revision that is not released".into(),
         ));
     }
     // `validate` refused a revision without its document.

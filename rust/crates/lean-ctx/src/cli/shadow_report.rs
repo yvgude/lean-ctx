@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `lean-ctx shadow` — inspect or create local Shadow Mode reports.
-use lean_ctx::core::shadow::{
+use lean_ctx_ext::core::shadow::{
     ShadowReport,
     comparison::format_report,
     persistence::{list_reports, load_report},
@@ -76,10 +76,10 @@ fn usage() {
 #[cfg(test)]
 mod tests {
     use super::{list_line, parse};
-    use lean_ctx::core::shadow::{
+    use lean_ctx::core::value_gate::OutcomeSignal;
+    use lean_ctx_ext::core::shadow::{
         ShadowEngine, ShadowTask, comparison::format_report, persistence::load_report,
     };
-    use lean_ctx::core::value_gate::OutcomeSignal;
 
     /// A report exactly as Shadow Mode stored it before 3.11.0: no `semantics`, a reference-model
     /// baseline and a "Model routing" recommendation.

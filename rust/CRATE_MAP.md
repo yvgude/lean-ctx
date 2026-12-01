@@ -84,7 +84,7 @@ crate still re-checks the whole engine.
   registrations (tool catalog, conformance renderer, shell runner, idle
   clock). Its unit-test harness is in `UNIT_TEST_HARNESSES`.
 - `lean-ctx-cloud` (crates/lean-ctx-cloud, lib `lean_ctx_cloud`): the
-  LeanCTX Cloud connector (enrollment, bus, knowledge sync, tasks, policy
+  LeanCTX connector for the Cloud (enrollment, bus, knowledge sync, tasks, policy
   pull), between the engine and the server. The server, the composition
   root and lean-ctx-embed depend on it. The engine reaches it only through
   hooks the connector registers (`lean_ctx_cloud::register_hooks`, called by
@@ -108,6 +108,18 @@ crate still re-checks the whole engine.
   `super::X` paths resolve unchanged and each move is a pure rename. Cloud
   and the composition root depend on it; engine items it uses are `pub` +
   `#[doc(hidden)]`. Its unit-test harness is in `UNIT_TEST_HARNESSES`.
+- `lean-ctx-engine-ext` (crates/lean-ctx-engine-ext, lib `lean_ctx_ext`):
+  crate split cut 2, 114 engine modules that nothing in the engine uses
+  (`docs/internal/engine-core-split.md`, layer "above"): the top-level
+  `compound_lexer`, `gitlab_bootstrap`, `heatmap`, `mcp_stdio`, `report`,
+  `rewrite_registry` and 108 `core::` modules. Same glob facade as
+  lean-ctx-apps: dependents import `lean_ctx_ext::core::X` for a moved module
+  and `lean_ctx_ext::X` for a moved top-level module; every other engine path
+  stays `lean_ctx::…`. Modules still referenced by engine unit tests,
+  integration tests, benches, `include_str!`, `build.rs` or an inherent impl
+  on an engine type stay in the engine until that reference is cut. Engine
+  items it uses are `pub` + `#[doc(hidden)]`. Its unit-test harness is in
+  `UNIT_TEST_HARNESSES`.
 - Moving: hooks/hook_handlers, above the engine.
 
 ## Edit loop by area

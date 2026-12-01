@@ -2,7 +2,7 @@
 
 3.12 makes the local Engine and the whole Cockpit free and local: no account, no
 sign-in, every view on your machine. The hosted services that needed an account close.
-LeanCTX Cloud (shared knowledge for teams and your own machines) follows with 3.12.1.
+The Cloud (shared knowledge for teams and your own machines) follows with 3.12.1.
 This guide says what changes for you, depending on how you use LeanCTX today. The full list of changes is in the [CHANGELOG](../../CHANGELOG.md); the
 focus changes that ship in the same release (removed MCP tools, the Cockpit replacing the
 built-in dashboard and more) are described in

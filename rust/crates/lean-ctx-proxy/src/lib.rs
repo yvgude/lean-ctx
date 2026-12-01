@@ -190,8 +190,8 @@ pub use server::*;
 /// Hand the proxy's output shaping to the engine's `ctx_shape` tool. The
 /// CLI calls this at start-up; the first registration wins.
 pub fn register_shapers() {
-    lean_ctx::core::output_shapers::register_output_shapers(
-        lean_ctx::core::output_shapers::OutputShapers {
+    lean_ctx_ext::core::output_shapers::register_output_shapers(
+        lean_ctx_ext::core::output_shapers::OutputShapers {
             command: compress::shape_command_output,
             tool: compress::shape_tool_output,
         },

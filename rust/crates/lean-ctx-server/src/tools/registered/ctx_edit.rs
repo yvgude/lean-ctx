@@ -125,7 +125,7 @@ fn handle_edit_scoped(
             // files never block each other (issue #320). Correctness for same-file
             // edits is still guaranteed by the TOCTOU preimage guard + atomic
             // rename inside run_io.
-            let file_lock = lean_ctx::core::path_locks::per_file_lock(&path);
+            let file_lock = lean_ctx_ext::core::path_locks::per_file_lock(&path);
             let _file_guard = {
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
                 loop {
@@ -275,7 +275,7 @@ pub(crate) fn observe_mcp_edit(
         })
         .unwrap_or_else(|| "mcp".to_owned());
 
-    let _ = lean_ctx::core::provenance::ProvenanceTracker::new(root).and_then(|tracker| {
+    let _ = lean_ctx_ext::core::provenance::ProvenanceTracker::new(root).and_then(|tracker| {
         tracker.observe_edit(
             tracked_path,
             tool,

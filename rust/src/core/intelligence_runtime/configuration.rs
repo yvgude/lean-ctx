@@ -7,7 +7,7 @@ use crate::core::config::{Config, IntelligenceRuntimeConfig};
 
 use super::{InstallError, Result, health};
 
-pub const DISCLOSURE: &str = "Intelligence Runtime: proprietary, runs locally. Its commercial features are licensed through LeanCTX Cloud or a commercial licence; the public reference runtime works without either. Staging packages are not production releases.";
+pub const DISCLOSURE: &str = "Intelligence Runtime: proprietary, runs locally. Its commercial features are licensed through LeanCTX or a commercial licence; the public reference runtime works without either. Staging packages are not production releases.";
 
 /// Verified setup snapshot: discovery never starts proprietary code or grants consent.
 pub struct SetupRuntime {
@@ -156,7 +156,11 @@ impl SetupRuntime {
         companions: super::catalog::Companions,
     ) -> Result<serde_json::Value> {
         if !self.channel_available() {
-            return Err(InstallError::Policy);
+            return Err(if super::bootstrap::offers_channel() {
+                InstallError::Policy
+            } else {
+                InstallError::NotOffered
+            });
         }
         if global_runtime()? != self.observed_config {
             return Err(InstallError::Configuration);
@@ -277,7 +281,7 @@ pub fn inspect_setup() -> Result<SetupRuntime> {
         None
     } else {
         if !super::bootstrap::permits_config(&config) {
-            return Err(InstallError::Policy);
+            return Err(not_offered_or_policy(&config));
         }
         let has_channel = !config.channel_url.is_empty()
             || !config.channel_signature_url.is_empty()
@@ -314,6 +318,17 @@ pub fn inspect_setup() -> Result<SetupRuntime> {
         observed_config,
         version,
     })
+}
+
+/// A production configuration on a build without the production channel
+/// (a development or source build) is not offered here; every other
+/// configuration this build does not permit stays a policy rejection.
+pub(super) fn not_offered_or_policy(config: &IntelligenceRuntimeConfig) -> InstallError {
+    if !config.staging && !super::bootstrap::offers_production() {
+        InstallError::NotOffered
+    } else {
+        InstallError::Policy
+    }
 }
 
 /// The user-global runtime configuration, with the decline recorded next

@@ -404,7 +404,7 @@ pub fn release_text(d: &Directive, body: Option<&ReleaseBody>) -> Result<String,
         }
     };
     Ok(format!(
-        "LeanCTX Cloud: plan {plan} v{version}, sent by the person from LeanCTX Code.\nGoal:\n{goal}\n{part}\n{hint}",
+        "LeanCTX: plan {plan} v{version}, sent by the person from LeanCTX Code.\nGoal:\n{goal}\n{part}\n{hint}",
         plan = d.subject,
         version = d.version,
         hint = ack_hint(&d.directive_id),

@@ -10,12 +10,15 @@
 #[cfg(windows)]
 mod secret_windows;
 #[cfg(windows)]
-pub(crate) use secret_windows::read_secret_stdout;
+#[doc(hidden)]
+pub use secret_windows::read_secret_stdout;
 
 pub struct CapturedOutput {
     pub output: std::process::Output,
     pub timed_out: bool,
-    pub(crate) cancelled: bool,
+    // pub only for lean-ctx-engine-ext; not public API
+    #[doc(hidden)]
+    pub cancelled: bool,
 }
 
 /// Bound captured bytes without allowing inherited handles to extend waiting.
@@ -36,7 +39,9 @@ pub fn run_with_output_limits(
 }
 
 /// Use the same bounded capture and process-tree cleanup for cancellable work.
-pub(crate) fn run_with_output_limits_cancellable(
+// pub only for lean-ctx-engine-ext; not public API
+#[doc(hidden)]
+pub fn run_with_output_limits_cancellable(
     command: &mut std::process::Command,
     timeout: std::time::Duration,
     stdout_limit: usize,

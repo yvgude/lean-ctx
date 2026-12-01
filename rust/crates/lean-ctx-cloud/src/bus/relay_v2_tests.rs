@@ -577,7 +577,7 @@ fn a_message_for_one_worker_reaches_only_its_local_agents() {
     );
     assert!(
         super::is_inbound(landed[0]),
-        "still fenced as data from LeanCTX Cloud"
+        "still fenced as data from the Cloud"
     );
 }
 

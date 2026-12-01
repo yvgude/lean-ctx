@@ -105,7 +105,7 @@ impl McpTool for CtxFeedbackTool {
                     ));
                 }
 
-                let ev = lean_ctx::core::llm_feedback::LlmFeedbackEvent {
+                let ev = lean_ctx_ext::core::llm_feedback::LlmFeedbackEvent {
                     agent_id,
                     intent: get_str(args, "intent"),
                     model: get_str(args, "model"),

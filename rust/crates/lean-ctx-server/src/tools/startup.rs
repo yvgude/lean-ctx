@@ -53,28 +53,13 @@ pub(super) fn detect_startup_context(
     }
 }
 
+/// The project an absolute path belongs to: the same rule as the CLI's
+/// (`project_root_of`, #1315) — nearest git root, else the outermost project
+/// marker (#1437), never a broad root, canonical.
 pub(super) fn maybe_derive_project_root_from_absolute(
     abs: &std::path::Path,
 ) -> Option<std::path::PathBuf> {
-    let mut cur = if abs.is_dir() {
-        abs.to_path_buf()
-    } else {
-        abs.parent()?.to_path_buf()
-    };
-    // #1437: keep walking up and return the OUTERMOST project marker, matching
-    // `detect_project_root`. The old "first match = return" behaviour caused
-    // monorepo sub-packages (own `package.json`, no `.git`) to become the
-    // derived root, which then poisoned the daemon session for all later queries.
-    let mut best: Option<std::path::PathBuf> = None;
-    loop {
-        if has_project_marker(&cur) {
-            best = Some(lean_ctx::core::pathutil::safe_canonicalize_or_self(&cur));
-        }
-        if !cur.pop() {
-            break;
-        }
-    }
-    best
+    lean_ctx::core::command_root::project_root_of(abs)
 }
 
 /// Incremental background consolidation: import only session items newer than the
@@ -132,5 +117,45 @@ mod tests {
         let root = result.unwrap();
         let canonical = lean_ctx::core::pathutil::safe_canonicalize_or_self(&pkg);
         assert_eq!(root, canonical);
+    }
+
+    /// #1315 (rc3-49): the CLI and the MCP server name the same project from
+    /// the same working directory — a marker without `.git`, a symlinked
+    /// checkout, a monorepo sub-package — so `lean-ctx tasks` and
+    /// `ctx_tasks` open one local task store.
+    #[test]
+    fn cli_and_mcp_open_the_same_task_store() {
+        let _data = lean_ctx::core::data_dir::isolated_data_dir();
+        let _pin = lean_ctx::test_env::VarGuard::set("LEAN_CTX_PROJECT_ROOT", "");
+        let tmp = tempfile::tempdir().unwrap();
+        let marker_only = tmp.path().join("marker-only");
+        std::fs::create_dir_all(marker_only.join("src")).unwrap();
+        std::fs::write(marker_only.join("Cargo.toml"), "[package]\n").unwrap();
+        let repo = tmp.path().join("repo");
+        let package = repo.join("packages").join("ui");
+        std::fs::create_dir_all(&package).unwrap();
+        std::fs::create_dir(repo.join(".git")).unwrap();
+        std::fs::write(package.join("package.json"), "{}").unwrap();
+        // Only the unix symlink case below pushes; Windows builds it as is.
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut cwds = vec![marker_only.join("src"), package];
+        #[cfg(unix)]
+        {
+            let link = tmp.path().join("link");
+            std::os::unix::fs::symlink(&repo, &link).unwrap();
+            cwds.push(link.join("packages"));
+        }
+
+        for cwd in cwds {
+            let cli = lean_ctx::core::command_root::detect_project_root_in(&[], Some(&cwd));
+            let mcp = detect_startup_context(None, Some(&cwd))
+                .project_root
+                .expect("the MCP server finds the project");
+            assert_eq!(cli, mcp, "one project root for {}", cwd.display());
+            assert_eq!(
+                lean_ctx_cloud::tasks::local::store_dir(std::path::Path::new(&cli)).unwrap(),
+                lean_ctx_cloud::tasks::local::store_dir(std::path::Path::new(&mcp)).unwrap(),
+            );
+        }
     }
 }

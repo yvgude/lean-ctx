@@ -70,20 +70,34 @@ impl CloudConfigExt for CloudConfig {
             (Some(key), _) => key.as_str(),
             (None, true) => HOSTED_ROOT_KEYS.first().copied().ok_or_else(|| {
                 CloudError::Config(
-                    "this build has no hosted LeanCTX Cloud root key; set `[cloud] root_key`"
-                        .into(),
+                    "this build has no hosted Cloud root key; set `[cloud] root_key`".into(),
                 )
             })?,
             (None, false) => {
-                return Err(CloudError::Config(format!(
-                    "{origin} needs its root public key: set `root_key` in the `[cloud]` \
-                     section of config.toml (`lean-ctx config path` shows the file) to the \
-                     base64 key that {origin}'s operator gives you"
+                let path = lean_ctx::core::config::Config::path();
+                return Err(CloudError::Config(missing_root_key(
+                    origin,
+                    path.as_deref(),
                 )));
             }
         };
         decode_key(encoded.trim(), "root_key")
     }
+}
+
+/// The refusal for a self-hosted Cloud without `[cloud] root_key` (rc4-120,
+/// rc4-177): who has the key, the resolved config file, a line to copy.
+fn missing_root_key(origin: &str, config_file: Option<&std::path::Path>) -> String {
+    let file = config_file.map_or_else(
+        || "config.toml (`lean-ctx config path` shows where it is)".to_string(),
+        |path| path.display().to_string(),
+    );
+    format!(
+        "{origin} needs its root public key. Ask the admin of this server for it \
+         (a base64 key), then add it to {file}:\n\n  \
+         [cloud]\n  \
+         root_key = \"<root public key>\""
+    )
 }
 
 /// A managed carrier that exists but was refused stops every Cloud call.
@@ -146,7 +160,7 @@ pub fn normalize_origin(url: &str) -> Result<String, CloudError> {
         || rest.chars().any(char::is_whitespace)
     {
         return Err(CloudError::Config(
-            "the LeanCTX Cloud URL is an origin only: scheme, host and optional port".into(),
+            "the Cloud URL is an origin only: scheme, host and optional port".into(),
         ));
     }
     let host = rest.rsplit_once(':').map_or(rest, |(host, port)| {
@@ -162,7 +176,7 @@ pub fn normalize_origin(url: &str) -> Result<String, CloudError> {
             Ok(format!("http://{rest}"))
         }
         _ => Err(CloudError::Config(
-            "LeanCTX Cloud is reached over https (http only on localhost)".into(),
+            "The Cloud is reached over https (http only on localhost)".into(),
         )),
     }
 }
@@ -207,8 +221,7 @@ mod tests {
         assert!(refused(&acme, "org_acme", "https://cloud.acme.example").is_none());
         let org = refused(&acme, "org_other", "https://cloud.acme.example").expect("other org");
         assert!(org.contains("managed by org_acme"), "{org}");
-        let cloud =
-            refused(&acme, "org_acme", "https://cloud.other.example").expect("other LeanCTX Cloud");
+        let cloud = refused(&acme, "org_acme", "https://cloud.other.example").expect("other Cloud");
         assert!(
             cloud.contains("connects only to https://cloud.acme.example"),
             "{cloud}"
@@ -234,16 +247,37 @@ mod tests {
             ..CloudConfig::default()
         };
         let origin = config.origin().unwrap();
-        // rc4-120: the refusal says where the key goes and who has it.
-        let error = config.root_key(&origin).unwrap_err().to_string();
+        // rc4-120/rc4-177: the refusal says who has the key, the resolved
+        // config file and a line to copy, without a second "Cloud" lead-in.
+        let why = match config.root_key(&origin).unwrap_err() {
+            CloudError::Config(why) => why,
+            other => panic!("not a config refusal: {other}"),
+        };
+        let file = lean_ctx::core::config::Config::path()
+            .map(|path| path.display().to_string())
+            .unwrap_or_else(|| "lean-ctx config path".into());
         for part in [
-            "`[cloud]`",
-            "config.toml",
-            "lean-ctx config path",
-            "operator",
+            "https://cloud.acme.internal needs its root public key",
+            "Ask the admin of this server",
+            file.as_str(),
+            "\n  [cloud]\n  root_key = \"<root public key>\"",
         ] {
-            assert!(error.contains(part), "{part}: {error}");
+            assert!(why.contains(part), "{part}: {why}");
         }
+        assert!(!why.to_lowercase().contains("cloud configuration"), "{why}");
+        assert!(!why.starts_with("cloud:"), "{why}");
+
+        let named = missing_root_key(
+            &origin,
+            Some(std::path::Path::new("/tmp/lean-ctx-cfg/config.toml")),
+        );
+        assert!(
+            named.contains("add it to /tmp/lean-ctx-cfg/config.toml:"),
+            "{named}"
+        );
+        let unnamed = missing_root_key(&origin, None);
+        assert!(unnamed.contains("`lean-ctx config path`"), "{unnamed}");
+
         let config = CloudConfig {
             root_key: Some(B64.encode([7u8; 32])),
             ..config

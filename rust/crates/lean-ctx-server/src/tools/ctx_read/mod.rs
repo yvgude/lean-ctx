@@ -8,8 +8,8 @@ use lean_ctx::core::deps;
 use lean_ctx::core::entropy;
 use lean_ctx::core::protocol;
 use lean_ctx::core::signatures;
-use lean_ctx::core::symbol_map::{self, SymbolMap};
 use lean_ctx::core::tokens::count_tokens;
+use lean_ctx_ext::core::symbol_map::{self, SymbolMap};
 // `pub(crate)`: the conformance suite renders modes directly for its
 // accuracy invariants (GL#441).
 pub mod dedup_hook;

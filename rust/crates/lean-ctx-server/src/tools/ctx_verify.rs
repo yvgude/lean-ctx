@@ -8,7 +8,7 @@ pub fn handle_proof(format: Option<&str>) -> Result<String, String> {
     let session_id = session.as_ref().map(|s| s.id.clone());
 
     let mut extractor =
-        lean_ctx::core::claim_extractor::ClaimExtractor::new(&run_id, session_id.as_deref());
+        lean_ctx_ext::core::claim_extractor::ClaimExtractor::new(&run_id, session_id.as_deref());
 
     if let Some(ref sess) = session {
         let jail_root = sess.project_root.as_ref().map_or_else(
@@ -40,17 +40,15 @@ pub fn handle_proof(format: Option<&str>) -> Result<String, String> {
 }
 
 pub fn handle_stats(format: Option<&str>) -> Result<String, String> {
-    let snap = lean_ctx::core::verification_observability::snapshot_v1();
+    let snap = lean_ctx_ext::core::verification_observability::snapshot_v1();
     match format.unwrap_or("summary") {
         "json" => Ok(serde_json::to_string_pretty(&snap).map_err(|e| e.to_string())?),
         "both" => Ok(format!(
             "{}\n\n{}",
-            lean_ctx::core::verification_observability::format_compact(&snap),
+            lean_ctx_ext::core::verification_observability::format_compact(&snap),
             serde_json::to_string_pretty(&snap).map_err(|e| e.to_string())?
         )),
-        _ => Ok(lean_ctx::core::verification_observability::format_compact(
-            &snap,
-        )),
+        _ => Ok(lean_ctx_ext::core::verification_observability::format_compact(&snap)),
     }
 }
 

@@ -106,19 +106,18 @@ impl Target {
             Duration::from_millis(50)
         };
         let deadline = Instant::now() + wait;
-        loop {
+        let _lock = loop {
             match lock.try_lock_exclusive() {
-                Ok(()) => break,
+                Ok(()) => break crate::core::file_lock::FlockGuard::from_locked(lock),
                 Err(e) if crate::core::file_lock::is_contended(&e) && Instant::now() < deadline => {
                     std::thread::sleep(Duration::from_millis(5));
                 }
                 Err(_) => return,
             }
-        }
+        };
         if regular_or_absent(&self.path) && self.refresh_existing() {
             action();
         }
-        let _ = FileExt::unlock(&lock);
     }
 
     pub(crate) fn read(&self) -> Option<String> {

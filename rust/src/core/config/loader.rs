@@ -123,6 +123,15 @@ pub fn last_config_parse_error() -> Option<String> {
     LAST_PARSE_ERROR.lock().ok().and_then(|g| g.clone())
 }
 
+/// Parses a global `config.toml` document exactly as [`Config::load`] does
+/// (legacy-key migration, renamed keys, selected profile overlay) and reports
+/// the error that would make the loader fall back to defaults. `config
+/// validate` uses it so it never accepts a value the loader cannot read
+/// (gh-2283).
+pub fn check_config_document(raw: &str) -> Result<(), String> {
+    parse_config_with_profile(raw, environment_config_profile().as_deref()).map(|_| ())
+}
+
 fn record_parse_error(err: Option<String>) {
     if let Ok(mut guard) = LAST_PARSE_ERROR.lock() {
         *guard = err;

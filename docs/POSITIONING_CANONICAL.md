@@ -48,7 +48,7 @@ machine is an instance.
 | **LeanCTX \| OSS** | The open-source runtime implementing context capabilities, free and complete on its supported local paths, under Apache-2.0 (formerly "Community") |
 | **LeanCTX \| SDK** | The integration surface for embedding supported LeanCTX \| OSS capabilities |
 | **Context Intelligence** | Context selection and preparation capabilities inside LeanCTX |
-| **LeanCTX Cloud** | The paid version (Personal · Team · Enterprise): control and proof on top of OSS — filter packs, org policy, compliance, Cockpit across instances, shared context and team coordination — scoped to the licensed release and agreement |
+| **Cloud** | The paid version (Personal · Team · Enterprise): control and proof on top of OSS — filter packs, org policy, compliance, Cockpit across instances, shared context and team coordination — scoped to the licensed release and agreement |
 | **SDK / OEM** | Embedding and distribution scope under the applicable SDK/runtime licenses and commercial agreement |
 
 Keep the customer's application, agent loop, model choice and UI. Coding agents
@@ -74,7 +74,7 @@ controls apply only to supported calls routed through the configured runtime.
 Enterprise identity, organization policy, retention, connector coverage and
 operations must be described against that edition's supported release.
 No local context behaviour (ranking, memory selection, read strategy, planning)
-has a paid-better variant; LeanCTX Cloud adds governance, not better local
+has a paid-better variant; the Cloud adds governance, not better local
 results.
 
 ## Evidence and security claims

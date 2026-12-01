@@ -10,11 +10,11 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use lean_ctx::core::graph_analysis::edge_confidence;
 use lean_ctx::core::graph_index;
 use lean_ctx::core::graph_provider::{self, EdgeInfo};
 use lean_ctx::core::protocol::shorten_path;
 use lean_ctx::core::tokens::count_tokens;
+use lean_ctx_ext::core::graph_analysis::edge_confidence;
 
 /// One adjacency entry: a neighbour reached via an edge of `kind`/`weight`.
 struct NeighborRef {
@@ -497,11 +497,11 @@ pub fn explain(path: Option<&str>, root: &str, format: Option<&str>) -> String {
         Err(e) => return e,
     };
 
-    let community = lean_ctx::core::community::detect_communities_for_provider(gp, root);
+    let community = lean_ctx_ext::core::community::detect_communities_for_provider(gp, root);
     let community_map = community.assignment_min_size(2);
-    let god = lean_ctx::core::graph_analysis::compute_god_nodes(&edges, usize::MAX);
-    let bridges = lean_ctx::core::graph_analysis::compute_bridge_nodes(&edges, usize::MAX);
-    let surprising = lean_ctx::core::graph_analysis::find_surprising_connections(
+    let god = lean_ctx_ext::core::graph_analysis::compute_god_nodes(&edges, usize::MAX);
+    let bridges = lean_ctx_ext::core::graph_analysis::compute_bridge_nodes(&edges, usize::MAX);
+    let surprising = lean_ctx_ext::core::graph_analysis::find_surprising_connections(
         &edges,
         &community_map,
         usize::MAX,
@@ -586,7 +586,7 @@ pub fn explain(path: Option<&str>, root: &str, format: Option<&str>) -> String {
 
     let top_dependents: Vec<&String> = inc_all
         .iter()
-        .filter(|n| lean_ctx::core::graph_analysis::is_dependency_kind(&n.kind))
+        .filter(|n| lean_ctx_ext::core::graph_analysis::is_dependency_kind(&n.kind))
         .map(|n| &n.node)
         .take(8)
         .collect();
@@ -601,7 +601,7 @@ pub fn explain(path: Option<&str>, root: &str, format: Option<&str>) -> String {
     }
     let top_deps: Vec<&String> = out_all
         .iter()
-        .filter(|n| lean_ctx::core::graph_analysis::is_dependency_kind(&n.kind))
+        .filter(|n| lean_ctx_ext::core::graph_analysis::is_dependency_kind(&n.kind))
         .map(|n| &n.node)
         .take(8)
         .collect();

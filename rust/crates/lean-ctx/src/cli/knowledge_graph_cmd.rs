@@ -561,7 +561,7 @@ fn related_body<'a>(
 fn linked_vault(project_root: &str) -> Option<Vault> {
     let linked = local_read::docs::open_linked(project_root).ok()?;
     let store = lean_ctx_cloud::CloudStore::open().ok()?;
-    let vault_id = lean_ctx_cloud::vault::VaultMap::load(store.data_dir())
+    let vault_id = lean_ctx_cloud::vault::connected_map(&store)
         .for_root(project_root)?
         .vault_id
         .clone();

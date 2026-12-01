@@ -113,7 +113,7 @@ impl Store {
             .truncate(false)
             .write(true)
             .open(dir.join(".lock"))?;
-        lean_ctx_fs::file_lock::acquire_exclusive_timeout(&lock, LOCK_TIMEOUT)
+        let _lock = lean_ctx_fs::file_lock::FlockGuard::exclusive_timeout(lock, LOCK_TIMEOUT)
             .map_err(|reason| std::io::Error::new(std::io::ErrorKind::TimedOut, reason))?;
 
         let path = dir.join(format!("{}.jsonl", key(&session_id)));

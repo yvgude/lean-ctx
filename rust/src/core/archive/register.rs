@@ -261,8 +261,6 @@ impl Register {
     /// most [`LOCK_WAIT`]. `None`: directory or lock unavailable, or the
     /// budget ran out.
     fn locked<T>(&self, operation: impl FnOnce() -> T) -> Option<T> {
-        use fs2::FileExt;
-
         let directory = self.dir();
         std::fs::create_dir_all(&directory).ok()?;
         let mut options = std::fs::OpenOptions::new();
@@ -275,7 +273,7 @@ impl Register {
         let lock = options.open(directory.join(".lock")).ok()?;
         let deadline = Instant::now() + LOCK_WAIT;
         loop {
-            if FileExt::try_lock_exclusive(&lock).is_ok() {
+            if fs2::FileExt::try_lock_exclusive(&lock).is_ok() {
                 break;
             }
             if Instant::now() >= deadline {
@@ -283,9 +281,8 @@ impl Register {
             }
             std::thread::sleep(Duration::from_millis(5));
         }
-        let result = operation();
-        let _ = FileExt::unlock(&lock);
-        Some(result)
+        let _lock = crate::core::file_lock::FlockGuard::from_locked(lock);
+        Some(operation())
     }
 }
 

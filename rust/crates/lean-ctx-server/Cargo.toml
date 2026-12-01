@@ -4,7 +4,7 @@
 # Published in lockstep with the Engine.
 [package]
 name = "lean-ctx-server"
-version = "3.12.9"
+version = "3.12.10"
 edition = "2024"
 license = "Apache-2.0"
 description = "The LeanCTX MCP server and its tools on top of LeanCTX | OSS."
@@ -51,10 +51,10 @@ default = [
   "pgvector",
   "wasm",
 ]
-embeddings = ["lean-ctx-engine/embeddings"]
-http-server = ["lean-ctx-cloud/http-server", "lean-ctx-engine/http-server"]
-no-jail = ["lean-ctx-hooks/no-jail", "lean-ctx-engine/no-jail"]
-tree-sitter = ["lean-ctx-hooks/tree-sitter", "lean-ctx-engine/tree-sitter", "dep:tree-sitter"]
+embeddings = ["lean-ctx-engine/embeddings", "lean-ctx-engine-ext/embeddings"]
+http-server = ["lean-ctx-cloud/http-server", "lean-ctx-engine/http-server", "lean-ctx-engine-ext/http-server"]
+no-jail = ["lean-ctx-hooks/no-jail", "lean-ctx-engine/no-jail", "lean-ctx-engine-ext/no-jail"]
+tree-sitter = ["lean-ctx-hooks/tree-sitter", "lean-ctx-engine/tree-sitter", "lean-ctx-engine-ext/tree-sitter", "dep:tree-sitter"]
 enterprise = ["lean-ctx-engine/enterprise"]
 jemalloc = ["lean-ctx-engine/jemalloc"]
 dev-tools = ["lean-ctx-engine/dev-tools"]
@@ -64,8 +64,8 @@ ort-webgpu = ["lean-ctx-engine/ort-webgpu"]
 ort-rocm = ["lean-ctx-engine/ort-rocm"]
 ort-directml = ["lean-ctx-engine/ort-directml"]
 ort-coreml = ["lean-ctx-engine/ort-coreml"]
-qdrant = ["lean-ctx-engine/qdrant"]
-pgvector = ["lean-ctx-engine/pgvector"]
+qdrant = ["lean-ctx-engine/qdrant", "lean-ctx-engine-ext/qdrant"]
+pgvector = ["lean-ctx-engine/pgvector", "lean-ctx-engine-ext/pgvector"]
 shape-xlat = ["lean-ctx-engine/shape-xlat"]
 secure-update = ["lean-ctx-engine/secure-update"]
 grammars-long-tail = ["lean-ctx-engine/grammars-long-tail"]
@@ -74,16 +74,17 @@ grammar-haskell = ["lean-ctx-engine/grammar-haskell"]
 grammar-julia = ["lean-ctx-engine/grammar-julia"]
 wasm = ["lean-ctx-engine/wasm"]
 # Test fixtures for the crates above (never enabled outside dev-dependencies).
-test-support = ["lean-ctx-engine/test-support", "lean-ctx-cloud/test-support"]
+test-support = ["lean-ctx-engine/test-support", "lean-ctx-cloud/test-support", "lean-ctx-engine-ext/test-support"]
 
 [dependencies]
-lean-ctx-engine = { path = "../..", version = "=3.12.9", default-features = false }
-lean-ctx-shell-policy = { path = "../lean-ctx-shell-policy", version = "=3.12.9", default-features = false }
-lean-ctx-hooks = { path = "../lean-ctx-hooks", version = "=3.12.9", default-features = false }
-lean-ctx-cloud = { path = "../lean-ctx-cloud", version = "=3.12.9", default-features = false }
+lean-ctx-engine = { path = "../..", version = "=3.12.10", default-features = false }
+lean-ctx-engine-ext = { path = "../lean-ctx-engine-ext", version = "=3.12.10" }
+lean-ctx-shell-policy = { path = "../lean-ctx-shell-policy", version = "=3.12.10", default-features = false }
+lean-ctx-hooks = { path = "../lean-ctx-hooks", version = "=3.12.10", default-features = false }
+lean-ctx-cloud = { path = "../lean-ctx-cloud", version = "=3.12.10", default-features = false }
 lean-ctx-ocla = { path = "../lean-ctx-ocla", version = "10.0.0" }
-lean-ctx-protocol = { path = "../lean-ctx-protocol", version = "0.10.0" }
-lean-ctx-doc = { path = "../lean-ctx-doc", version = "0.2.1" }
+lean-ctx-protocol = { path = "../lean-ctx-protocol", version = "0.10.1" }
+lean-ctx-doc = { path = "../lean-ctx-doc", version = "0.2.2" }
 lean-ctx-tasks = { path = "../lean-ctx-tasks", version = "0.5.0" }
 rmcp = { version = "3", features = [
   "server",
@@ -162,8 +163,9 @@ windows-sys = { version = "0.61", features = [
 
 [dev-dependencies]
 # The Engine's test helpers for this crate's unit tests (see core::test_mode).
-lean-ctx-engine = { path = "../..", version = "=3.12.9", default-features = false, features = ["test-support"] }
-lean-ctx-cloud = { path = "../lean-ctx-cloud", version = "=3.12.9", default-features = false, features = ["test-support"] }
+lean-ctx-engine = { path = "../..", version = "=3.12.10", default-features = false, features = ["test-support"] }
+lean-ctx-engine-ext = { path = "../lean-ctx-engine-ext", version = "=3.12.10", features = ["test-support"] }
+lean-ctx-cloud = { path = "../lean-ctx-cloud", version = "=3.12.10", default-features = false, features = ["test-support"] }
 jsonschema = { version = "0.46", default-features = false }
 serial_test = "3.5"
 axum = { version = "0.8", features = ["ws"] }

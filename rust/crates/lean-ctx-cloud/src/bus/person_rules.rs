@@ -842,9 +842,7 @@ pub fn check_local_post(
             } else {
                 QUEEN_IDENTITY
             },
-            &format!(
-                "the LeanCTX Cloud records cannot be opened, so this post is not sent: {error}"
-            ),
+            &format!("the Cloud records cannot be opened, so this post is not sent: {error}"),
         )
     })?;
     let worker_id = agent_id.and_then(|id| super::messages_v2::known_worker_of(&store, id));
@@ -893,7 +891,9 @@ pub fn check_not_refused_in(
         &state,
         &super::handoff::Handoffs::load(data_dir),
         &ledger,
-        &crate::resolution::current_view(data_dir),
+        // Every record counts for a refusal, whichever Cloud resolved it:
+        // more refused, never less (nothing is sent from this view).
+        &crate::resolution::current_view(data_dir, None),
         agent_id,
         worker_id,
     );

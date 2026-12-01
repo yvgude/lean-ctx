@@ -170,7 +170,7 @@ pub(in crate::server) async fn dispatch_primitive(
                     .flatten();
                 if let Some((inner_name, inner_args)) = semantic {
                     let fingerprint = inner_args.map_or_else(String::new, |args| {
-                        lean_ctx::core::loop_detection::LoopDetector::fingerprint(
+                        lean_ctx_ext::core::loop_detection::LoopDetector::fingerprint(
                             &serde_json::Value::Object(args),
                         )
                     });
@@ -223,7 +223,7 @@ pub(in crate::server) async fn reversible_post_process(
     machine_readable: bool,
     auto_context: Option<String>,
     throttle_warning: Option<String>,
-    mut decision_context: Option<lean_ctx::core::decision_loop_runtime::TaskContext>,
+    mut decision_context: Option<lean_ctx_ext::core::decision_loop_runtime::TaskContext>,
     primitive: McpPrimitive,
 ) -> Result<McpProcessed, ErrorData> {
     let raw = match primitive {
@@ -318,7 +318,7 @@ pub(in crate::server) async fn reversible_post_process(
 
     let task_profile = {
         let session = server.session.read().await;
-        lean_ctx::core::decision_loop_runtime::DecisionLoopRuntime::get_or_init()
+        lean_ctx_ext::core::decision_loop_runtime::DecisionLoopRuntime::get_or_init()
             .profile_for_session(&session.id)
     };
     let background_status = shell_outcome
@@ -694,8 +694,8 @@ pub(in crate::server) async fn reversible_post_process(
             0,
             None,
         );
-        lean_ctx::core::metering::MeterStore::append_best_effort(
-            lean_ctx::core::metering::MeterEntry::new(name, 0, 0, firewall_saved_tokens as u64),
+        lean_ctx_ext::core::metering::MeterStore::append_best_effort(
+            lean_ctx_ext::core::metering::MeterEntry::new(name, 0, 0, firewall_saved_tokens as u64),
         );
         let digest_tokens = lean_ctx::core::tokens::count_tokens(&result_text) as u64;
         lean_ctx::core::savings_tracker::record_compression(
@@ -721,7 +721,7 @@ pub(in crate::server) async fn reversible_post_process(
     // Behavior nudge (turn economy / heavy reads, #848 follow-up): observe
     // every call so chain detection stays complete; append the budgeted
     // one-line hint only to plain, non-firewalled results.
-    if let Some(hint) = lean_ctx::core::behavior_nudge::observe(
+    if let Some(hint) = lean_ctx_ext::core::behavior_nudge::observe(
         name,
         args,
         lean_ctx::core::tokens::count_tokens(&result_text),
@@ -1212,7 +1212,7 @@ pub(in crate::server) async fn reversible_post_process(
     // content, tell it once (cooldown-limited, stable text per #498).
     if !skip_checkpoint
         && lean_ctx::core::protocol::meta_visible()
-        && let Some(nudge) = lean_ctx::core::output_echo::take_pending_nudge()
+        && let Some(nudge) = lean_ctx_ext::core::output_echo::take_pending_nudge()
     {
         result_text.push_str(&nudge);
     }

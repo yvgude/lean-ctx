@@ -519,7 +519,7 @@ fn a_rate_limit_waits_for_clouds_retry_after() {
     assert_eq!(
         (next - at).num_seconds(),
         90,
-        "the status shows LeanCTX Cloud's wait"
+        "the status shows the Cloud's wait"
     );
     // Without a Retry-After, the exponential backoff (±20 % jitter).
     let unsaid = CloudError::RateLimited { retry_after: None };
@@ -597,7 +597,7 @@ fn storage_full_parks_the_vault_until_a_sync_succeeds() {
     let line = park_line(&record, &full);
     assert!(
         line.starts_with(
-            "background sync: @acme/app is paused: this workspace's LeanCTX Cloud storage is full (1 GiB of 1 GiB)"
+            "background sync: @acme/app is paused: this workspace's Cloud storage is full (1 GiB of 1 GiB)"
         ),
         "{line}"
     );
@@ -1610,7 +1610,7 @@ fn the_cli_and_the_thread_never_sync_one_vault_at_once() {
 fn a_dropped_lock_frees_the_vault_while_a_child_keeps_the_descriptor() {
     let dir = tempfile::tempdir().unwrap();
     let held = lock_vault(dir.path(), "v-1", true).unwrap().unwrap();
-    let child = held.0.try_clone().unwrap();
+    let child = held._guard.try_clone().unwrap();
     drop(held);
     assert!(lock_vault(dir.path(), "v-1", false).unwrap().is_some());
     drop(child);

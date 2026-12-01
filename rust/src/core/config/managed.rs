@@ -306,13 +306,13 @@ fn gate(
     let signed_in = probe.is_some_and(|probe| probe());
     if !signed_in {
         return Err(format!(
-            "{}: sign in first (`lean-ctx cloud connect`). Tools stay off until this machine holds a valid LeanCTX Cloud lease",
+            "{}: sign in first (`lean-ctx cloud connect`). Tools stay off until this computer holds a valid LeanCTX lease",
             managed.manager()
         ));
     }
     if !floor_installed {
         return Err(format!(
-            "{}: the organisation's policy is not installed yet. Tools stay off until the next LeanCTX Cloud pull installs it (`lean-ctx cloud sync`)",
+            "{}: the organisation's policy is not installed yet. Tools stay off until the next LeanCTX pull installs it (`lean-ctx cloud sync`)",
             managed.manager()
         ));
     }

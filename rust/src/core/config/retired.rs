@@ -18,7 +18,7 @@ const fn retired(path: &'static str, note: &'static str) -> RetiredKey {
 }
 
 const LEGACY_CLOUD_NOTE: &str =
-    "the hosted account and its sync left the engine; accounts live in LeanCTX Cloud";
+    "the hosted account and its sync left the engine; accounts live in LeanCTX";
 
 /// Removed configuration keys. A path names a key or a whole table.
 pub const RETIRED_KEYS: &[RetiredKey] = &[

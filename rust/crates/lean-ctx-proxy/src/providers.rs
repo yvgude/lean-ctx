@@ -102,7 +102,7 @@ pub async fn handler(
 ) -> Result<Response, StatusCode> {
     // The built-in subscription-model provider (mz6): its credential is the
     // Cloud instance token, never a configured or caller key.
-    if id == lean_ctx::core::cloud_models::PROVIDER_ID {
+    if id == lean_ctx_ext::core::cloud_models::PROVIDER_ID {
         return super::leanctx_provider::handle(state, &rest, req).await;
     }
     let Some(provider) = state.upstream_snapshot().provider_by_id(&id).cloned() else {

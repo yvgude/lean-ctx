@@ -456,7 +456,7 @@ impl CiV1 {
         if self.project == Some(CLOUD_CLOUD_PROJECT)
             && !self.required_jobs.iter().any(|j| j == CLOUD_CLOUD_PG_JOB)
         {
-            return Err("a LeanCTX Cloud record always requires test-pg".into());
+            return Err("a Cloud record always requires test-pg".into());
         }
         for required in &self.required_jobs {
             match self.jobs.iter().find(|j| &j.name == required) {

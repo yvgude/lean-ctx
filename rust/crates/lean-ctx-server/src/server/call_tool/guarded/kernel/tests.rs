@@ -504,7 +504,7 @@ async fn advertised_invokers_bind_inner_task_and_preserve_replay_identity() {
             .unwrap();
         *server.agent_id.write().await = Some("invoker-test".into());
         let session_id = server.session.read().await.id.clone();
-        let fingerprint = lean_ctx::core::loop_detection::LoopDetector::fingerprint(
+        let fingerprint = lean_ctx_ext::core::loop_detection::LoopDetector::fingerprint(
             &serde_json::Value::Object(request.arguments.clone().unwrap()),
         );
         let captured = ExecutionLifecycle::global().begin(
@@ -638,7 +638,8 @@ async fn advertised_invokers_bind_inner_task_and_preserve_replay_identity() {
 }
 
 async fn verify_invoker_boundary_parity() {
-    use lean_ctx::core::{config::LoopDetectionConfig, loop_detection::LoopDetector};
+    use lean_ctx::core::config::LoopDetectionConfig;
+    use lean_ctx_ext::core::loop_detection::LoopDetector;
     let directory = tempfile::tempdir().unwrap();
     let server = LeanCtxServer::new_with_project_root(directory.path().to_str());
     let prepare = |name: &str, args: serde_json::Value| {

@@ -561,6 +561,61 @@ mod resolve_path_tests {
     #[cfg(not(feature = "no-jail"))]
     #[tokio::test]
     #[allow(clippy::await_holding_lock)]
+    async fn an_absolute_read_in_a_package_cache_keeps_relative_paths_in_the_project() {
+        // A PlatformIO framework file read by absolute path (its package
+        // carries markers of its own) must not move the session: `src/…`
+        // still names the project's file afterwards, not the package's.
+        let _iso = lean_ctx::core::data_dir::isolated_data_dir();
+        let tmp = tempfile::tempdir().unwrap();
+        let project = tmp.path().join("work").join("firmware");
+        std::fs::create_dir_all(project.join("src")).unwrap();
+        std::fs::write(project.join("src").join("config.h"), "#pragma once").unwrap();
+        let framework = tmp
+            .path()
+            .join(".platformio")
+            .join("packages")
+            .join("framework-arduinoespressif32");
+        let cores = framework.join("cores").join("esp32");
+        std::fs::create_dir_all(&cores).unwrap();
+        std::fs::write(framework.join("package.json"), "{}").unwrap();
+        create_git_root(&framework);
+        std::fs::write(cores.join("USBCDC.cpp"), "// usb").unwrap();
+        let project_root = canonicalize_path(&project);
+
+        let server = LeanCtxServer::new_with_startup(
+            None,
+            None,
+            SessionMode::Personal,
+            "default",
+            "default",
+        );
+        {
+            let mut session = server.session.write().await;
+            session.project_root = Some(project_root.clone());
+            session.shell_cwd = Some(project_root.clone());
+        }
+
+        let framework_file = server
+            .resolve_path(&cores.join("USBCDC.cpp").to_string_lossy())
+            .await
+            .unwrap();
+        assert!(framework_file.ends_with("/USBCDC.cpp"), "{framework_file}");
+        assert_eq!(
+            server.session.read().await.project_root.as_deref(),
+            Some(project_root.as_str()),
+            "a package-cache read must not move the session"
+        );
+
+        let config = server.resolve_path("src/config.h").await.unwrap();
+        assert!(
+            std::path::Path::new(&config).starts_with(&project_root),
+            "relative path left the project: {config}"
+        );
+    }
+
+    #[cfg(not(feature = "no-jail"))]
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
     async fn resolve_path_markerless_root_still_blocks_markerless_escape() {
         // #649 must not weaken PathJail: from a markerless client cwd, an absolute
         // path that derives NO project marker stays blocked and the root is

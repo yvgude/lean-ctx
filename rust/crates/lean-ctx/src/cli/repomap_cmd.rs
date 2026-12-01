@@ -5,7 +5,7 @@
 //! `[{path, rank, symbols[]}]` (what the VS Code / Cursor extensions consume);
 //! otherwise the budget-fitted human-readable map is printed.
 
-use lean_ctx::core::repomap::{self, ranking::RankedSymbol};
+use lean_ctx_ext::core::repomap::{self, ranking::RankedSymbol};
 
 const DEFAULT_MAX_TOKENS: usize = 2048;
 const DEFAULT_MAX_FILES: usize = 100;
@@ -130,7 +130,7 @@ fn flag_value(args: &[String], key: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lean_ctx::core::repomap::graph::SymbolDef;
+    use lean_ctx_ext::core::repomap::graph::SymbolDef;
 
     fn sym(name: &str, file: &str, exported: bool) -> SymbolDef {
         SymbolDef {

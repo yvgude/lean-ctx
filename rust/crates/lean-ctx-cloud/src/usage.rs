@@ -198,14 +198,9 @@ pub fn rise_line(resource: &str, q: &CloudQuotaV1) -> String {
         amount_text(resource, q.limit)
     );
     let mut line = if q.state == CloudQuotaStateV1::Full {
-        format!(
-            "LeanCTX Cloud: all of your {what} is used ({amounts}); nothing is charged for more"
-        )
+        format!("Cloud: all of your {what} is used ({amounts}); nothing is charged for more")
     } else {
-        format!(
-            "LeanCTX Cloud: {} % of your {what} is used ({amounts})",
-            percent(q)
-        )
+        format!("Cloud: {} % of your {what} is used ({amounts})", percent(q))
     };
     if let Some(at) = reset_text(q) {
         line.push_str(&format!("; it frees at {at}"));
@@ -287,16 +282,16 @@ pub fn status(store: &CloudStore, config: &CloudConfig, now: UtcDateTime) -> Vec
 /// [`CloudError`] Display text names the service by its old name).
 fn why_not_read(error: &CloudError) -> &'static str {
     match error {
-        CloudError::Offline(_) => "LeanCTX Cloud did not answer",
+        CloudError::Offline(_) => "The Cloud did not answer",
         CloudError::NotConnected => "this machine is not connected; run `lean-ctx cloud connect`",
         CloudError::Unauthorized | CloudError::LeaseLapsed | CloudError::Revoked(_) => {
-            "LeanCTX Cloud no longer accepts this machine; run `lean-ctx cloud connect` again"
+            "The Cloud no longer accepts this machine; run `lean-ctx cloud connect` again"
         }
         CloudError::Forbidden | CloudError::PlanRequired(_) => {
             "your role or plan does not show usage"
         }
-        _ if error.is_transient() => "LeanCTX Cloud is busy; try again shortly",
-        _ => "LeanCTX Cloud refused the request",
+        _ if error.is_transient() => "The Cloud is busy; try again shortly",
+        _ => "The Cloud refused the request",
     }
 }
 
@@ -358,7 +353,7 @@ pub fn status_lines(usage: &CloudUsageV1, as_of: Option<&str>) -> Vec<String> {
         "enterprise" => "Enterprise",
         _ => "no plan",
     };
-    let mut head = format!("Usage:        LeanCTX Cloud, {plan}");
+    let mut head = format!("Usage:        Cloud, {plan}");
     if usage.read_only || usage.plan == "locked" {
         head.push_str(" (read and export only)");
     }
@@ -489,7 +484,7 @@ mod tests {
         assert_eq!(
             lines,
             [
-                "Usage:        LeanCTX Cloud, Personal",
+                "Usage:        Cloud, Personal",
                 "  storage                 34 GiB of 40 GiB · warn (85 %); Team gives every seat its own allowance",
                 "  monthly transfer        40 GiB of 40 GiB · FULL until 2026-12-01T00:00:00Z; Team gives every seat its own allowance",
                 "  monthly bus messages    1200 of 200000",
@@ -582,7 +577,7 @@ mod tests {
         let lines = status_lines(&decode(raw).unwrap(), Some("2026-11-17T11:00:00Z"));
         assert_eq!(
             lines[0],
-            "Usage:        LeanCTX Cloud, no plan (read and export only) (as of 2026-11-17T11:00:00Z)"
+            "Usage:        Cloud, no plan (read and export only) (as of 2026-11-17T11:00:00Z)"
         );
         // A reset that is no timestamp is left out.
         assert_eq!(
@@ -598,8 +593,8 @@ mod tests {
         assert_eq!(
             first,
             [
-                "LeanCTX Cloud: 85 % of your storage is used (34 GiB of 40 GiB); Team gives every seat its own allowance",
-                "LeanCTX Cloud: all of your monthly transfer is used (40 GiB of 40 GiB); nothing is charged for more; it frees at 2026-12-01T00:00:00Z; Team gives every seat its own allowance",
+                "Cloud: 85 % of your storage is used (34 GiB of 40 GiB); Team gives every seat its own allowance",
+                "Cloud: all of your monthly transfer is used (40 GiB of 40 GiB); nothing is charged for more; it frees at 2026-12-01T00:00:00Z; Team gives every seat its own allowance",
             ]
         );
         for line in &first {
@@ -617,7 +612,7 @@ mod tests {
         assert_eq!(
             full,
             [
-                "LeanCTX Cloud: all of your storage is used (40 GiB of 40 GiB); nothing is charged for more; Team gives every seat its own allowance"
+                "Cloud: all of your storage is used (40 GiB of 40 GiB); nothing is charged for more; Team gives every seat its own allowance"
             ]
         );
         // Falling back says nothing; rising again says it again.
@@ -638,7 +633,7 @@ mod tests {
         };
         assert_eq!(
             rise_line("model_credit_usd_micros", &credit),
-            "LeanCTX Cloud: 81 % of your model credit is used ($6.50 of $8.00); it frees at 2026-12-01T00:00:00Z; a top-up in LeanCTX Cloud adds more"
+            "Cloud: 81 % of your model credit is used ($6.50 of $8.00); it frees at 2026-12-01T00:00:00Z; a top-up in the Cloud adds more"
         );
         let seats = CloudQuotaV1 {
             limit: 4,
@@ -649,7 +644,7 @@ mod tests {
         };
         assert_eq!(
             quota_line("connected_instances", &seats),
-            "  hosts connected at once 4 of 4 · FULL; to free one, disconnect a host (`lean-ctx cloud disconnect` on that machine); every seat you add in LeanCTX Cloud brings its own allowance"
+            "  hosts connected at once 4 of 4 · FULL; to free one, disconnect a host (`lean-ctx cloud disconnect` on that machine); every seat you add in the Cloud brings its own allowance"
         );
     }
 

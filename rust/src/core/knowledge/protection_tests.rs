@@ -621,3 +621,49 @@ fn engine_id_exception_keeps_project_rules_and_free_text_admission() {
     );
     assert!(blocked.save().is_err());
 }
+
+/// A refusal names the rejected part of the store and never its content, so
+/// a failing write in a log or a CI run says which record kind to look at.
+#[test]
+fn refusal_names_the_rejected_part_without_its_content() {
+    const AWS_KEY: &str = concat!("AK", "IAIOSFODNN7EXAMPLE");
+    let _iso = crate::core::data_dir::isolated_data_dir();
+    gateway_config("[context_gateway]\nenabled = false\n");
+    let root = tempfile::tempdir().unwrap();
+    let name = root.path().to_str().unwrap();
+    let mut k = ProjectKnowledge::new(name);
+    k.remember(
+        "finding",
+        "secret",
+        AWS_KEY,
+        "fixture",
+        0.9,
+        &MemoryPolicy::default(),
+    );
+    let mut patterns_only = ProjectKnowledge::new(name);
+    patterns_only
+        .patterns
+        .push(crate::core::knowledge::ProjectPattern {
+            pattern_type: "example".into(),
+            description: format!("pattern {AWS_KEY}"),
+            examples: vec!["safe example".into()],
+            source_session: "fixture".into(),
+            created_at: lean_ctx_time::UtcDateTime::now(),
+        });
+
+    gateway_config("[context_gateway]\nmode = \"governed\"\n");
+    let admission = KnowledgeAdmission::capture(name).unwrap();
+    let error = admission.require_safe(&k).unwrap_err();
+    assert_eq!(
+        error,
+        "knowledge requires an explicit policy-safe migration (facts)"
+    );
+    assert!(!error.contains(AWS_KEY));
+    assert_eq!(
+        admission.require_safe(&patterns_only).unwrap_err(),
+        "knowledge requires an explicit policy-safe migration (patterns)"
+    );
+    admission
+        .require_safe(&ProjectKnowledge::new(name))
+        .expect("an empty store of this project is safe");
+}

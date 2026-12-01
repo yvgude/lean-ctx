@@ -91,19 +91,20 @@ fn migrate_task_receipt(args: &MigrateArgs) -> Result<(), String> {
         "Usage: lean-ctx migrate task-receipt <legacy-task-directory>".to_string()
     })?;
     if args.rollback {
-        lean_ctx::core::task_receipt_migration::rollback_legacy_task_receipt(source)?;
+        lean_ctx_ext::core::task_receipt_migration::rollback_legacy_task_receipt(source)?;
         println!("  ✓ Task/receipt migration record removed; legacy sources retained.");
         return Ok(());
     }
     if args.dry_run {
-        let record = lean_ctx::core::task_receipt_migration::assess_legacy_task_receipt(source)?;
+        let record =
+            lean_ctx_ext::core::task_receipt_migration::assess_legacy_task_receipt(source)?;
         println!(
             "  [dry-run] Validated task {} and legacy receipt {}; would write migration record",
             record.task_id, record.receipt_id
         );
         return Ok(());
     }
-    let result = lean_ctx::core::task_receipt_migration::migrate_legacy_task_receipt(source)?;
+    let result = lean_ctx_ext::core::task_receipt_migration::migrate_legacy_task_receipt(source)?;
     let status = if result.already_migrated {
         "already migrated"
     } else {

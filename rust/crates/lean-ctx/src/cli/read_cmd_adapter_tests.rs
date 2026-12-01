@@ -138,7 +138,7 @@ fn read_local_success_and_cache_return_one_recording_each() {
             })
         ));
 
-        lean_ctx::core::cli_cache::invalidate(file.to_string_lossy().as_ref()).unwrap();
+        lean_ctx_ext::core::cli_cache::invalidate(file.to_string_lossy().as_ref()).unwrap();
     });
 }
 
@@ -169,7 +169,7 @@ fn gateway_admission_precedes_cache_and_rechecks_a_cached_source() {
         };
         assert!(!excerpt.contains(AWS_KEY), "unredacted source was recorded");
         assert!(excerpt.contains("region"), "unrelated context was lost");
-        assert_eq!(lean_ctx::core::cli_cache::stats().unwrap().2, 1);
+        assert_eq!(lean_ctx_ext::core::cli_cache::stats().unwrap().2, 1);
         let ir = lean_ctx::core::context_ir::ContextIrV1::load();
         assert_eq!(ir.items.len(), 1);
         assert!(
@@ -220,7 +220,7 @@ fn restricted_cli_source_is_delivered_but_not_cached_or_recorded() {
             output.recording.is_none(),
             "restricted source created CLI metadata"
         );
-        assert_eq!(lean_ctx::core::cli_cache::stats().unwrap().2, 0);
+        assert_eq!(lean_ctx_ext::core::cli_cache::stats().unwrap().2, 0);
         assert!(
             lean_ctx::core::context_ir::ContextIrV1::load()
                 .items
@@ -256,7 +256,7 @@ fn lossy_cli_decode_is_not_cached_or_recorded_as_complete() {
             output.recording.is_none(),
             "lossy source was recorded as complete"
         );
-        assert_eq!(lean_ctx::core::cli_cache::stats().unwrap().2, 0);
+        assert_eq!(lean_ctx_ext::core::cli_cache::stats().unwrap().2, 0);
         assert!(
             lean_ctx::core::context_ir::ContextIrV1::load()
                 .items

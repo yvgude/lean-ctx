@@ -17,7 +17,7 @@ use lean_ctx_protocol::cloud::vault::{
     VAULT_RESOLVE_REQUEST_SCHEMA, VaultResolveRequestV1, stable_identity,
 };
 
-pub use lean_ctx::core::vault_map::{VaultMap, VaultRecord};
+pub use lean_ctx::core::vault_map::{VaultMap, VaultRecord, vault_scope};
 
 /// `github.com/acme/payments` for every spelling of the same remote:
 /// scheme, credentials, `.git` suffix, scp syntax and host case removed.
@@ -114,6 +114,169 @@ pub fn resolve_request(
         vault: read_link(root)?.map(|link| link.vault),
     };
     Ok((stable, request))
+}
+
+/// Load, change and save `projects.json` at `data_dir` under its state lock
+/// (rc3-81 S2), so a sync that resolves a checkout and an enrollment that
+/// switches the Cloud never write over each other. The file is written only
+/// when `change` changed the map; the lock is held for local file work only.
+pub fn update_map<R>(
+    data_dir: &Path,
+    change: impl FnOnce(&mut VaultMap) -> R,
+) -> Result<(R, VaultMap), CloudError> {
+    let _lock = super::state::lock_state(data_dir, lean_ctx::core::vault_map::VAULTS_FILE)?;
+    let before = VaultMap::load(data_dir);
+    let mut map = before.clone();
+    let out = change(&mut map);
+    if map != before {
+        map.save(data_dir)
+            .map_err(|e| CloudError::Local(format!("save the vault map: {e}")))?;
+    }
+    Ok((out, map))
+}
+
+/// The vault map of the store as the connected Cloud and account see it
+/// ([`VaultMap::for_scope`]): no records of another Cloud or account
+/// (rc3-81 S1, rc4-2).
+/// Not connected: the map as it is on disk.
+pub fn connected_map(store: &super::state::CloudStore) -> VaultMap {
+    for_connected(store, VaultMap::load(store.data_dir()))
+}
+
+/// [`connected_map`] for a `map` already loaded from the store.
+pub fn for_connected(store: &super::state::CloudStore, map: VaultMap) -> VaultMap {
+    in_scope(map, connected_scope(store).as_deref())
+}
+
+/// The scope ([`vault_scope`]) the store is connected to: `None` when it is
+/// not connected; an unreadable instance record gives a scope no stamped
+/// map matches (fail closed).
+pub fn connected_scope(store: &super::state::CloudStore) -> Option<String> {
+    match store.instance() {
+        Ok(Some(instance)) => Some(instance.vault_scope()),
+        Err(_) => Some(String::new()),
+        Ok(None) => None,
+    }
+}
+
+/// `map` as `scope` sees it ([`VaultMap::for_scope`]); `None` (not
+/// connected) leaves it as it is.
+pub fn in_scope(map: VaultMap, scope: Option<&str>) -> VaultMap {
+    match scope {
+        Some(scope) => map.for_scope(scope),
+        None => map,
+    }
+}
+
+/// The vault map as the Cloud and account at `scope` ([`vault_scope`]) see
+/// it, `None` when it belongs to another one (an enrollment elsewhere since
+/// the caller's session was loaded). A sender then sends nothing and keeps
+/// its queue for the scope it was queued in (rc3-81, bd 39791 M1/M2).
+pub fn map_in(data_dir: &Path, scope: &str) -> Option<VaultMap> {
+    let map = VaultMap::load(data_dir);
+    map.belongs_to(scope).then_some(map)
+}
+
+/// Put the records of the checkout `root` back as they were in `snapshot`
+/// (the map before a change that was refused), under one hold of the map's
+/// lock, and only while the map on disk and the snapshot belong to `scope`,
+/// the Cloud and account the snapshot was taken for (rc3-81, bd 39540 S-a,
+/// bd 39791 S1): records of other checkouts and an enrollment elsewhere
+/// since then are left as they are. Returns whether it was put back.
+pub fn restore_root(
+    data_dir: &Path,
+    snapshot: &VaultMap,
+    root: &str,
+    scope: &str,
+) -> Result<bool, CloudError> {
+    let same = |known: &String| lean_ctx::core::pathutil::same_project(known, root);
+    let (restored, _) = update_map(data_dir, |map| {
+        if !(map.belongs_to(scope) && snapshot.belongs_to(scope)) {
+            return false;
+        }
+        map.claim(scope);
+        map.vaults.retain(|_, record| {
+            let before = record.roots.len();
+            record.roots.retain(|known| !same(known));
+            record.roots.len() == before || !record.roots.is_empty()
+        });
+        for (stable, was) in &snapshot.vaults {
+            let roots: Vec<String> = was.roots.iter().filter(|r| same(r)).cloned().collect();
+            if roots.is_empty() {
+                continue;
+            }
+            // The record as it was, also over one a concurrent sync wrote
+            // under the same key meanwhile (its other roots are kept).
+            let entry = map
+                .vaults
+                .entry(stable.clone())
+                .or_insert_with(|| VaultRecord {
+                    roots: Vec::new(),
+                    ..was.clone()
+                });
+            entry.vault_id.clone_from(&was.vault_id);
+            entry.ns.clone_from(&was.ns);
+            entry.name.clone_from(&was.name);
+            entry.sealed = was.sealed;
+            for known in roots {
+                if !entry.roots.contains(&known) {
+                    entry.roots.push(known);
+                }
+            }
+        }
+        true
+    })?;
+    Ok(restored)
+}
+
+/// At enrollment with the Cloud and account at `scope`
+/// ([`lean_ctx::core::vault_map::vault_scope`]; rc3-81, rc4-2, rc4-6): only
+/// the vaults resolved there stay in `projects.json`; those of another
+/// Cloud or account are dropped (3.12.8 account scope: the enrollment has
+/// already removed the local Cloud data of another server or team). A file
+/// without an origin counts as resolved on `previous` (the scope this
+/// machine was enrolled with until now), else on the hosted Cloud, like a
+/// link file without a server, the account of `previous` included; a file
+/// stamped with a Cloud alone counts as resolved for the account of
+/// `previous` on that Cloud, else as a scope no account matches (fail
+/// closed, bd 39791 S2). Since every write
+/// while connected and every disconnect that keeps local data stamp the
+/// file, only a file written before origins were recorded (or saved again
+/// by an older engine) is unstamped. A missing or unreadable file is left as
+/// it is.
+pub(crate) fn enter_scope(
+    data_dir: &Path,
+    scope: &str,
+    previous: Option<&str>,
+) -> Result<(), CloudError> {
+    let legacy = previous.unwrap_or(lean_ctx_protocol::cloud::CLOUD_DEFAULT_URL);
+    update_map(data_dir, |map| {
+        if !map.vaults.is_empty() {
+            map.use_scope(scope, legacy);
+        }
+    })?;
+    Ok(())
+}
+
+/// At a disconnect that keeps the local data: stamp the map with `scope`,
+/// the Cloud and account being left, before their record is forgotten, so
+/// a later connect elsewhere drops these records instead of guessing
+/// (rc3-81, rc4-2). A map stamped with that Cloud alone gets the account
+/// added (it was written while enrolled with it); one of another Cloud or
+/// account is not changed.
+pub(crate) fn stamp_left_scope(data_dir: &Path, scope: &str) -> Result<(), CloudError> {
+    if !data_dir
+        .join(lean_ctx::core::vault_map::VAULTS_FILE)
+        .is_file()
+    {
+        return Ok(());
+    }
+    update_map(data_dir, |map| {
+        if !map.vaults.is_empty() {
+            map.claim_enrolled(scope);
+        }
+    })?;
+    Ok(())
 }
 
 /// Round trip of a local Cloud file across the VA rename. `T` reads `old`
@@ -251,5 +414,342 @@ mod tests {
         let text = std::fs::read_to_string(data.path().join("projects.json")).unwrap();
         serde_json::from_str::<PreVaMap>(&text).expect("an engine before the rename reads it");
         assert!(!data.path().join("vaults.json").exists());
+    }
+
+    const STAGING: &str = "https://cloud-staging.leanctx.com";
+
+    fn one_vault(data: &Path, vault_id: &str) {
+        let mut map = VaultMap::default();
+        map.vaults.insert(
+            "s1".into(),
+            VaultRecord {
+                vault_id: vault_id.into(),
+                ns: "acme".into(),
+                name: "payments".into(),
+                sealed: false,
+                roots: vec!["/w/payments".into()],
+            },
+        );
+        map.save(data).unwrap();
+    }
+
+    /// rc3-81 legacy rule: a file without an origin belongs to the Cloud the
+    /// machine was enrolled with until now, else to the hosted Cloud.
+    #[test]
+    fn vault_origin_legacy_file_belongs_to_the_previous_or_hosted_cloud() {
+        let data = tempfile::tempdir().unwrap();
+        one_vault(data.path(), "v_staging");
+        enter_scope(data.path(), STAGING, Some(STAGING)).unwrap();
+        let map = VaultMap::load(data.path());
+        assert_eq!(map.origin.as_deref(), Some(STAGING), "stamped");
+        assert!(map.for_root("/w/payments").is_some(), "kept on its Cloud");
+
+        let data = tempfile::tempdir().unwrap();
+        one_vault(data.path(), "v_prod");
+        enter_scope(data.path(), STAGING, None).unwrap();
+        let map = VaultMap::load(data.path());
+        assert!(map.for_root("/w/payments").is_none(), "not on staging");
+        assert_eq!(map.origin.as_deref(), Some(STAGING));
+        // Gone for good: back on the hosted Cloud nothing comes back.
+        enter_scope(data.path(), "https://cloud.leanctx.com/", None).unwrap();
+        let map = VaultMap::load(data.path());
+        assert!(
+            map.for_root("/w/payments").is_none(),
+            "gone after the switch"
+        );
+
+        // The hosted Cloud under any spelling is the same scope (here
+        // without an account; real enrollments always carry one).
+        let data = tempfile::tempdir().unwrap();
+        one_vault(data.path(), "v_prod");
+        enter_scope(data.path(), "https://Cloud.leanctx.com:443/", None).unwrap();
+        let map = VaultMap::load(data.path());
+        assert_eq!(map.for_root("/w/payments").unwrap().vault_id, "v_prod");
+        let text = std::fs::read_to_string(data.path().join("projects.json")).unwrap();
+        serde_json::from_str::<PreVaMap>(&text).expect("an older engine still reads it");
+    }
+
+    /// Records resolved on one Cloud are never seen on another, and a
+    /// switch drops them; nothing is written for a machine without a map.
+    #[test]
+    fn vault_origin_records_of_each_cloud_stay_apart() {
+        let data = tempfile::tempdir().unwrap();
+        enter_scope(data.path(), STAGING, None).unwrap();
+        assert!(!data.path().join("projects.json").exists());
+
+        one_vault(data.path(), "v_prod");
+        enter_scope(data.path(), STAGING, None).unwrap();
+        let mut map = VaultMap::load(data.path());
+        map.vaults.insert(
+            "s1".into(),
+            VaultRecord {
+                vault_id: "v_staging".into(),
+                ns: "acme".into(),
+                name: "payments".into(),
+                sealed: false,
+                roots: vec!["/w/payments".into()],
+            },
+        );
+        map.save(data.path()).unwrap();
+        let vault_on = |origin: &str| {
+            enter_scope(data.path(), origin, None).unwrap();
+            VaultMap::load(data.path())
+                .for_root("/w/payments")
+                .map(|r| r.vault_id.clone())
+        };
+        assert_eq!(vault_on(STAGING).as_deref(), Some("v_staging"));
+        assert_eq!(vault_on("https://cloud.leanctx.com").as_deref(), None);
+        assert_eq!(vault_on("https://cloud.example").as_deref(), None);
+        assert_eq!(vault_on(STAGING).as_deref(), None, "gone after the switch");
+    }
+
+    /// rc3-81 review S1/M1/N2: a write while connected stamps an unstamped
+    /// map and is refused on a map of another Cloud; a reader that knows the
+    /// connected Cloud sees no records of another one; origins compare
+    /// after normalization (case, trailing slash, `:443`).
+    #[test]
+    fn vault_origin_writers_claim_and_readers_fail_closed() {
+        let data = tempfile::tempdir().unwrap();
+        one_vault(data.path(), "v_staging");
+        let (claimed, map) = update_map(data.path(), |map| {
+            map.claim("https://Cloud-Staging.leanctx.com:443/")
+        })
+        .unwrap();
+        assert!(claimed);
+        assert_eq!(map.origin.as_deref(), Some(STAGING), "stored normalized");
+        assert_eq!(VaultMap::load(data.path()), map, "saved under the lock");
+
+        let (claimed, _) = update_map(data.path(), |map| {
+            let claimed = map.claim("https://cloud.leanctx.com");
+            if claimed {
+                map.vaults.clear();
+            }
+            claimed
+        })
+        .unwrap();
+        assert!(!claimed, "a map of another Cloud is not written to");
+        let map = VaultMap::load(data.path());
+        assert_eq!(map.vaults["s1"].vault_id, "v_staging");
+
+        assert!(
+            map.clone()
+                .for_scope("https://cloud.leanctx.com")
+                .for_root("/w/payments")
+                .is_none(),
+            "fail closed for another Cloud"
+        );
+        assert!(
+            map.for_scope(&format!("{STAGING}/"))
+                .for_root("/w/payments")
+                .is_some()
+        );
+        let mut unstamped = VaultMap::load(data.path());
+        unstamped.origin = None;
+        assert!(
+            unstamped
+                .for_scope("https://cloud.leanctx.com")
+                .for_root("/w/payments")
+                .is_some(),
+            "an unstamped map is left to the enrollment rule"
+        );
+    }
+
+    /// rc3-81 review M1: a disconnect that keeps local data stamps the map
+    /// with the Cloud being left; an already stamped one is not changed.
+    #[test]
+    fn vault_origin_disconnect_stamps_the_cloud_it_leaves() {
+        let data = tempfile::tempdir().unwrap();
+        stamp_left_scope(data.path(), STAGING).unwrap();
+        assert!(!data.path().join("projects.json").exists());
+        one_vault(data.path(), "v_staging");
+        stamp_left_scope(data.path(), STAGING).unwrap();
+        assert_eq!(VaultMap::load(data.path()).origin.as_deref(), Some(STAGING));
+        stamp_left_scope(data.path(), "https://cloud.leanctx.com").unwrap();
+        assert_eq!(VaultMap::load(data.path()).origin.as_deref(), Some(STAGING));
+    }
+
+    const PROD: &str = "https://cloud.leanctx.com";
+
+    fn record(vault_id: &str, roots: &[&str]) -> VaultRecord {
+        VaultRecord {
+            vault_id: vault_id.into(),
+            ns: "acme".into(),
+            name: "payments".into(),
+            sealed: false,
+            roots: roots.iter().map(|root| (*root).to_string()).collect(),
+        }
+    }
+
+    /// rc4-2/rc4-6: vault ids are per account. A switch from account A to
+    /// account B on the same Cloud drops A's records (B sees none of them),
+    /// and a switch back to A finds none of B's.
+    #[test]
+    fn vault_origin_account_switch_on_the_same_cloud_drops_the_records() {
+        let data = tempfile::tempdir().unwrap();
+        let (a, b) = (vault_scope(PROD, "org_a"), vault_scope(PROD, "org_b"));
+        assert_eq!(a, "https://cloud.leanctx.com#org=org_a");
+        assert_eq!(vault_scope("https://Cloud.leanctx.com:443/", " org_a "), a);
+        assert_eq!(vault_scope(PROD, ""), PROD, "no account: the origin alone");
+
+        update_map(data.path(), |map| {
+            assert!(map.claim(&a));
+            map.vaults
+                .insert("s1".into(), record("v_a", &["/w/payments"]));
+        })
+        .unwrap();
+        let vault_of = |map: VaultMap| map.for_root("/w/payments").map(|r| r.vault_id.clone());
+
+        enter_scope(data.path(), &b, Some(&a)).unwrap();
+        let map = VaultMap::load(data.path());
+        assert_eq!(map.origin.as_deref(), Some(b.as_str()));
+        assert_eq!(vault_of(map.clone()), None, "B sees none of A's records");
+        assert!(map.vaults.is_empty(), "A's records dropped");
+        assert_eq!(vault_of(map.clone().for_scope(&b)), None);
+
+        // A stale reader for A sees nothing of B's map; a write for A is refused.
+        let (claimed, _) = update_map(data.path(), |map| map.claim(&a)).unwrap();
+        assert!(!claimed, "a map of another account is not written to");
+
+        update_map(data.path(), |map| {
+            assert!(map.claim(&b));
+            map.vaults
+                .insert("s1".into(), record("v_b", &["/w/payments"]));
+        })
+        .unwrap();
+        enter_scope(data.path(), &a, Some(&b)).unwrap();
+        let map = VaultMap::load(data.path());
+        assert_eq!(map.origin.as_deref(), Some(a.as_str()));
+        assert_eq!(vault_of(map.clone()), None, "A sees none of B's records");
+        assert!(map.vaults.is_empty(), "B's records dropped");
+        assert_eq!(vault_of(map.for_scope(&b)), None, "fail closed for B");
+    }
+
+    /// rc3-81 bd 39791 S2 (fail closed): a map stamped with a Cloud alone
+    /// (dev builds of rc3-81) matches no account until an enrollment
+    /// resolves it: to the account the machine was enrolled with on that
+    /// Cloud, never to another one. An unstamped map belongs to the
+    /// previous scope including its account.
+    #[test]
+    fn vault_origin_origin_only_stamp_belongs_only_to_the_legacy_account() {
+        let (a, b) = (vault_scope(PROD, "org_a"), vault_scope(PROD, "org_b"));
+        let mut map = VaultMap::default();
+        map.vaults
+            .insert("s1".into(), record("v_1", &["/w/payments"]));
+        map.origin = Some(format!("{PROD}/"));
+        for scope in [&a, &b, &vault_scope(STAGING, "org_a")] {
+            assert!(
+                map.clone()
+                    .for_scope(scope)
+                    .for_root("/w/payments")
+                    .is_none(),
+                "{scope}"
+            );
+            assert!(!map.clone().claim(scope), "{scope}");
+        }
+
+        // Enrolled with B, previously A on that Cloud: the records are A's.
+        let data = tempfile::tempdir().unwrap();
+        map.save(data.path()).unwrap();
+        enter_scope(data.path(), &b, Some(&a)).unwrap();
+        let after = VaultMap::load(data.path());
+        assert!(after.for_root("/w/payments").is_none(), "A's: dropped");
+        assert_eq!(after.origin.as_deref(), Some(b.as_str()));
+
+        // Enrolled again with A: they are A's and stay active, stamped.
+        let data = tempfile::tempdir().unwrap();
+        map.save(data.path()).unwrap();
+        enter_scope(data.path(), &a, Some(&a)).unwrap();
+        let after = VaultMap::load(data.path());
+        assert_eq!(after.origin.as_deref(), Some(a.as_str()));
+        assert!(after.for_root("/w/payments").is_some());
+
+        // Previously on another Cloud: a scope of its own, dropped.
+        let data = tempfile::tempdir().unwrap();
+        map.save(data.path()).unwrap();
+        enter_scope(data.path(), &a, Some(&vault_scope(STAGING, "org_s"))).unwrap();
+        let after = VaultMap::load(data.path());
+        assert!(after.for_root("/w/payments").is_none());
+        assert!(after.vaults.is_empty());
+
+        // Unstamped: the previous scope, its account included.
+        let mut legacy = map.clone();
+        legacy.origin = None;
+        let data = tempfile::tempdir().unwrap();
+        legacy.save(data.path()).unwrap();
+        enter_scope(data.path(), &b, Some(&a)).unwrap();
+        let after = VaultMap::load(data.path());
+        assert!(after.for_root("/w/payments").is_none(), "not B's");
+        assert!(after.vaults.is_empty());
+    }
+
+    /// A disconnect that keeps local data stamps the Cloud and the account.
+    #[test]
+    fn vault_origin_disconnect_stamps_cloud_and_account() {
+        let a = vault_scope(PROD, "org_a");
+        let data = tempfile::tempdir().unwrap();
+        one_vault(data.path(), "v_a");
+        stamp_left_scope(data.path(), &a).unwrap();
+        assert_eq!(
+            VaultMap::load(data.path()).origin.as_deref(),
+            Some(a.as_str())
+        );
+
+        let data = tempfile::tempdir().unwrap();
+        let mut map = VaultMap::default();
+        map.vaults
+            .insert("s1".into(), record("v_a", &["/w/payments"]));
+        map.origin = Some(PROD.into());
+        map.save(data.path()).unwrap();
+        stamp_left_scope(data.path(), &a).unwrap();
+        assert_eq!(
+            VaultMap::load(data.path()).origin.as_deref(),
+            Some(a.as_str()),
+            "a Cloud-alone stamp gets the account"
+        );
+        stamp_left_scope(data.path(), &vault_scope(PROD, "org_b")).unwrap();
+        assert_eq!(
+            VaultMap::load(data.path()).origin.as_deref(),
+            Some(a.as_str())
+        );
+    }
+
+    /// "Stop sharing" of a checkout: the root leaves the record (the record
+    /// goes when no roots remain). A `parked` block that rc3-81 builds wrote
+    /// is ignored when read and dropped at the next save.
+    #[test]
+    fn vault_origin_forget_root_and_parked_records_of_rc3_81_builds() {
+        let mut map = VaultMap {
+            origin: Some(vault_scope(PROD, "org_a")),
+            ..Default::default()
+        };
+        map.vaults
+            .insert("s1".into(), record("v_1", &["/w/payments"]));
+        map.vaults
+            .insert("s2".into(), record("v_2", &["/w/shop", "/w/shop-2"]));
+        map.vaults.insert("s3".into(), record("v_3", &[]));
+
+        let forgotten = map.forget_root("/w/payments/").unwrap();
+        assert_eq!(forgotten, record("v_1", &["/w/payments"]), "as it was");
+        assert!(!map.vaults.contains_key("s1"), "no roots left: dropped");
+        assert!(map.vaults.contains_key("s3"), "other records stay");
+        assert!(map.for_root("/w/payments").is_none());
+
+        let forgotten = map.forget_root("/w/shop").unwrap();
+        assert_eq!(forgotten.vault_id, "v_2");
+        assert_eq!(map.vaults["s2"].roots, vec!["/w/shop-2".to_string()]);
+        assert_eq!(map.forget_root("/w/elsewhere"), None);
+
+        let data = tempfile::tempdir().unwrap();
+        let a = vault_scope(PROD, "org_a");
+        let b = vault_scope(PROD, "org_b");
+        let old = format!(
+            r#"{{"projects":{{"s1":{{"vault_id":"v_a","ns":"acme","name":"payments","sealed":false,"roots":["/w/payments"]}}}},"origin":"{a}","parked":{{"{b}":{{"s1":{{"vault_id":"v_b","ns":"acme","name":"payments","sealed":false,"roots":["/w/payments"]}}}}}}}}"#
+        );
+        std::fs::write(data.path().join("projects.json"), &old).unwrap();
+        let loaded = VaultMap::load(data.path());
+        assert_eq!(loaded.vaults["s1"].vault_id, "v_a", "still readable");
+        loaded.save(data.path()).unwrap();
+        let text = std::fs::read_to_string(data.path().join("projects.json")).unwrap();
+        assert!(!text.contains("parked") && !text.contains("v_b"), "{text}");
     }
 }

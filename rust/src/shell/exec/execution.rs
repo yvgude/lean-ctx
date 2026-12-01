@@ -284,6 +284,28 @@ fn stdout_is_regular_file() -> bool {
     }
 }
 
+/// Environment variable with which an agent says that the regular file on
+/// lean-ctx's stdout is its own output capture, not a user's redirect (gh-2275).
+const COMPRESS_FILE_STDOUT_ENV: &str = "LEAN_CTX_COMPRESS_FILE_STDOUT";
+
+/// True when `LEAN_CTX_COMPRESS_FILE_STDOUT` is `1` after trimming whitespace.
+fn file_stdout_opt_in() -> bool {
+    std::env::var(COMPRESS_FILE_STDOUT_ENV).is_ok_and(|value| value.trim() == "1")
+}
+
+/// Whether forced compression must pass output through verbatim because
+/// stdout is a regular file.
+///
+/// The default is byte-faithful: a file on stdout is a redirect, its bytes are
+/// data. Some agent tools (Claude Code's Bash tool) capture a command's output
+/// by pointing its stdout at a file they read back, so for them the file is
+/// what the agent reads. Such an agent sets `LEAN_CTX_COMPRESS_FILE_STDOUT=1`
+/// and gets the same compression a pipe gets. The opt-in covers only lean-ctx's
+/// own stdout: a redirect inside the command string (`#1303`) stays verbatim.
+fn regular_file_stays_verbatim(stdout_is_file: bool, opted_in: bool) -> bool {
+    stdout_is_file && !opted_in
+}
+
 /// Quote-aware check for stdout file redirects (`>`, `>>`) inside a command
 /// string. Returns `true` when the command redirects to a real file (not
 /// `/dev/null`, not `>&N` fd-duplication, not `2>`).
@@ -467,7 +489,9 @@ fn execute_shell_post_gate(command: &str, collapsed_nested: bool) -> i32 {
     // dumps). Pass redirected-to-file output through verbatim; pipes (agent
     // capture) and TTYs keep compressing. This is the single choke point, so it
     // holds for every caller (hook, direct CLI, Pi/MCP bridges).
-    if stdout_is_regular_file() {
+    // gh-2275: an agent whose tool captures output into a file opts out with
+    // `LEAN_CTX_COMPRESS_FILE_STDOUT=1`; see `regular_file_stays_verbatim`.
+    if regular_file_stays_verbatim(stdout_is_regular_file(), file_stdout_opt_in()) {
         return exec_inherit_limited(command, &shell, &shell_flag, Stdio::inherit());
     }
 
@@ -758,6 +782,33 @@ mod exec_tests {
         let out = super::combine_streams("step 1", "warning: noop", 0);
         assert_eq!(out, "step 1\nwarning: noop");
         assert!(!out.contains(super::STDERR_LABEL));
+    }
+
+    /// gh-2275: a file on stdout stays verbatim unless the agent opted in;
+    /// pipes and terminals are never affected by the opt-in.
+    #[test]
+    fn regular_file_stays_verbatim_only_without_the_opt_in() {
+        assert!(super::regular_file_stays_verbatim(true, false));
+        assert!(!super::regular_file_stays_verbatim(true, true));
+        assert!(!super::regular_file_stays_verbatim(false, false));
+        assert!(!super::regular_file_stays_verbatim(false, true));
+    }
+
+    #[test]
+    fn the_file_stdout_opt_in_is_one_after_trimming() {
+        let _lock = crate::core::data_dir::test_env_lock();
+        for (value, expected) in [
+            ("1", true),
+            (" 1 ", true),
+            ("0", false),
+            ("true", false),
+            ("", false),
+        ] {
+            crate::test_env::set_var(super::COMPRESS_FILE_STDOUT_ENV, value);
+            assert_eq!(super::file_stdout_opt_in(), expected, "value {value:?}");
+        }
+        crate::test_env::remove_var(super::COMPRESS_FILE_STDOUT_ENV);
+        assert!(!super::file_stdout_opt_in());
     }
 
     #[test]

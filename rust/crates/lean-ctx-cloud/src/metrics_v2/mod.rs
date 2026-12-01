@@ -51,7 +51,7 @@ pub fn disclosure(
         ""
     };
     format!(
-        "Instance metrics. {lead} hourly counts to {workspace} in LeanCTX Cloud. It sends tokens and \
+        "Instance metrics. {lead} hourly counts to {workspace} in the Cloud. It sends tokens and \
          savings, read modes, tool calls by tool name, compression, how often shortened output \
          was fetched back in full, protection and policy-block counts by rule, the names of \
          known programs and agent host families no enforcing rule covers (git, docker, \

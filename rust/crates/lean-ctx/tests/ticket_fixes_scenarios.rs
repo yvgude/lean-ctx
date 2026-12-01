@@ -259,7 +259,7 @@ fn daemon_autostart_install_uninstall_idempotent() {
 
 #[test]
 fn loop_detector_scenario_file_not_found_then_retry() {
-    let mut detector = lean_ctx::core::loop_detection::LoopDetector::new();
+    let mut detector = lean_ctx_ext::core::loop_detection::LoopDetector::new();
 
     let r1 = detector.record_call("ctx_read", "nonexistent_file");
     assert_eq!(r1.call_count, 1);
@@ -273,14 +273,14 @@ fn loop_detector_scenario_file_not_found_then_retry() {
     );
     assert_eq!(
         r2.level,
-        lean_ctx::core::loop_detection::ThrottleLevel::Normal,
+        lean_ctx_ext::core::loop_detection::ThrottleLevel::Normal,
         "should not be throttled after error"
     );
 }
 
 #[test]
 fn loop_detector_scenario_repeated_permission_errors() {
-    let mut detector = lean_ctx::core::loop_detection::LoopDetector::new();
+    let mut detector = lean_ctx_ext::core::loop_detection::LoopDetector::new();
 
     for _ in 0..10 {
         detector.record_call("ctx_read", "restricted_file");
@@ -296,7 +296,7 @@ fn loop_detector_scenario_repeated_permission_errors() {
 
 #[test]
 fn loop_detector_scenario_mixed_success_and_failure() {
-    let mut detector = lean_ctx::core::loop_detection::LoopDetector::new();
+    let mut detector = lean_ctx_ext::core::loop_detection::LoopDetector::new();
 
     detector.record_call("ctx_read", "file_a");
     detector.record_call("ctx_read", "file_a");
@@ -311,7 +311,7 @@ fn loop_detector_scenario_mixed_success_and_failure() {
 
 #[test]
 fn loop_detector_scenario_error_on_different_tool_no_crosstalk() {
-    let mut detector = lean_ctx::core::loop_detection::LoopDetector::new();
+    let mut detector = lean_ctx_ext::core::loop_detection::LoopDetector::new();
 
     detector.record_call("ctx_shell", "cmd1");
     detector.record_error_outcome("ctx_shell", "cmd1");

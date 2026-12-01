@@ -506,7 +506,7 @@ fn validate_record(capability: &ProductCapability) -> Result<(), String> {
     } else if !capability.self_host_available && !capability.managed_cloud_available {
         Some("capability has no delivery path")
     } else if (capability.price_class == UserPriceClass::Cloud) != capability.cloud_plan.is_some() {
-        Some("LeanCTX Cloud plan is required exactly on cloud capabilities")
+        Some("a Cloud plan is required exactly on cloud capabilities")
     } else if capability.price_class == UserPriceClass::Cloud
         && (capability.source_visibility != SourceVisibility::PrivateSource
             || !capability.account_required
@@ -516,12 +516,12 @@ fn validate_record(capability: &ProductCapability) -> Result<(), String> {
             ))
     {
         Some(
-            "LeanCTX Cloud capability needs private source, an account and the LeanCTX Cloud service or signed path",
+            "Cloud capability needs private source, an account and the managed Cloud service or signed path",
         )
     } else if capability.runtime_delivery == RuntimeDelivery::CloudService
         && (capability.price_class != UserPriceClass::Cloud || !capability.managed_cloud_available)
     {
-        Some("LeanCTX Cloud service delivery requires a LeanCTX Cloud plan and the managed service")
+        Some("Cloud service delivery requires a Cloud plan and the managed service")
     } else if matches!(
         capability.price_class,
         UserPriceClass::CloudPaid
@@ -823,7 +823,7 @@ mod tests {
                 let mut broken = entry.clone();
                 change(&mut broken);
                 let refusal = validate_record(&broken).unwrap_err();
-                assert!(refusal.contains("LeanCTX Cloud capability"), "{refusal}");
+                assert!(refusal.contains("Cloud capability needs"), "{refusal}");
             }
         }
     }

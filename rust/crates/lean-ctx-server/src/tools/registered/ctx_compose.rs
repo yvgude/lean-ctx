@@ -219,7 +219,7 @@ fn current_task_profile(
     ctx: &ToolContext,
 ) -> Option<lean_ctx::core::triage::profile::TaskProfileLocal> {
     let session = ctx.session.as_ref()?.try_read().ok()?;
-    lean_ctx::core::decision_loop_runtime::DecisionLoopRuntime::get_or_init()
+    lean_ctx_ext::core::decision_loop_runtime::DecisionLoopRuntime::get_or_init()
         .profile_for_session(&session.id)
 }
 
@@ -673,8 +673,10 @@ impl McpTool for CtxComposeTool {
                     }
                 };
                 // Decisions in scope of the files this answer names (#498: stable).
-                let decisions = lean_ctx::core::decisions::suffix_for_compose(Path::new(&path), &text);
-                let text = text + &decisions;
+                let decisions = lean_ctx_ext::core::decisions::suffix_for_compose(Path::new(&path), &text);
+                // Hotspot hints for the files it names (§39, stable header).
+                let hotspots = lean_ctx_ext::core::hotspots::suffix_for_compose(Path::new(&path), &text);
+                let text = text + &decisions + &hotspots;
                 let sent = lean_ctx::core::tokens::count_tokens(&text);
 
                 let raw_tokens = estimate_raw_input_tokens(&text, &path);

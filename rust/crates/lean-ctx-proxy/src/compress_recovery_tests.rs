@@ -703,8 +703,8 @@ fn input_purge_and_compaction_are_not_applied_under_protection() {
         json!({"model": "claude-test", "messages": messages})
     };
     let directive = || {
-        lean_ctx::core::compact_directive::clear("recovery-session");
-        lean_ctx::core::compact_directive::create(
+        lean_ctx_ext::core::compact_directive::clear("recovery-session");
+        lean_ctx_ext::core::compact_directive::create(
             "recovery-session",
             2,
             "SUMMARY: all findings kept.".into(),
@@ -741,7 +741,7 @@ fn input_purge_and_compaction_are_not_applied_under_protection() {
     });
     assert!(saved > 0, "developer mode compacts as before");
     assert!(kept.is_empty());
-    lean_ctx::core::compact_directive::clear("recovery-session");
+    lean_ctx_ext::core::compact_directive::clear("recovery-session");
 }
 
 /// [real registers and store] A JSON tool result whose inner text is

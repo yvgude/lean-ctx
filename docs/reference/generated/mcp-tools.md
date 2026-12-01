@@ -123,7 +123,7 @@ Parameters: `query`
 
 ## `ctx_doc`
 
-Project documentation: pages of sections, bound to code. Stored in the linked LeanCTX Cloud vault, else locally.
+Project documentation: pages of sections, bound to code. Stored in the linked Cloud vault, else locally.
 WORKFLOW: action=list or search first, then show slug (outline=true, section=<heading-slug>).
 Reads are offline. action=write slug content='# Title\n…' creates/revises a page;
 action=edit slug find replace changes one unique stretch; action=note adds an addendum.
@@ -403,7 +403,7 @@ Parameters: `background_action`, `command`, `cwd`, `env`, `inline`, `job_id`, `r
 
 ## `ctx_tasks`
 
-Tasks of this project: LeanCTX Cloud's when linked to a vault, else local.
+Tasks of this project: the Cloud's when linked to a vault, else local.
 list|show, claim, update (needs summary), submit (summary + evidence; outcome=failed if failed),
 release, propose; verify another agent's result: accept, or reject with findings (it reopens).
 amend: the submitter corrects a result, no claim (submitted: evidence, summary; done: merge_commit

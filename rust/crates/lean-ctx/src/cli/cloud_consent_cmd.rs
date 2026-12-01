@@ -32,7 +32,7 @@ deny        Says no; nothing needs confirming.
 
 On computers without a system dialog, an agent with its own shell could fake
 a terminal, so there this is a speed bump for local steps; every step that
-reaches LeanCTX Cloud still needs your browser approval.
+reaches the cloud still needs your browser approval.
 ";
 
 fn now_ms() -> u64 {
@@ -44,7 +44,7 @@ pub(crate) fn run(config: &CloudConfig, args: &[String]) -> Result<(), CloudErro
     let trust = Trust::load(&store, config);
     let broker = Broker::open(&store, trust);
     match (args.first().map(String::as_str), args.get(1)) {
-        (None | Some("list"), _) => list(&broker, store.data_dir()),
+        (None | Some("list"), _) => list(&broker, &store),
         (Some("approve"), Some(id)) => {
             let record = broker.get(id)?;
             if broker.trust().host_channel() == Channel::OsPresence {
@@ -114,11 +114,12 @@ fn web(
     }
 }
 
-fn list(broker: &Broker, data_dir: &std::path::Path) -> Result<(), CloudError> {
+fn list(broker: &Broker, store: &CloudStore) -> Result<(), CloudError> {
     let all = broker.list()?;
     let now = now_ms();
-    // A first share for a checkout that is mapped already asks for nothing.
-    let map = lean_ctx_cloud::vault::VaultMap::load(data_dir);
+    // A first share for a checkout that is mapped already asks for nothing;
+    // a record of another Cloud or account does not count (rc4-266).
+    let map = lean_ctx_cloud::vault::connected_map(store);
     let pending: Vec<&Listed> = all
         .iter()
         .filter(|l| l.valid && l.record.state == State::Pending && l.record.expires_at > now)

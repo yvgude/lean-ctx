@@ -54,7 +54,7 @@ pub(super) fn handle(
     let body = serde_json::json!({
         "playbook": playbook,
         "scents": scents,
-        "efficacy": lean_ctx::core::efficacy::report_json(),
+        "efficacy": lean_ctx_ext::core::efficacy::report_json(),
     });
 
     Some((

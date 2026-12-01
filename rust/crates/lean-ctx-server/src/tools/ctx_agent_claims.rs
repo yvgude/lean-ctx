@@ -2,7 +2,7 @@
 //! `ctx_agent` unit claims: `claim`/`release` with `units`, `claims` and
 //! `plan_claims`. One claims model, one store.
 //!
-//! Every claim is a unit claim of [`lean_ctx::core::unit_claims`]: a
+//! Every claim is a unit claim of [`lean_ctx_ext::core::unit_claims`]: a
 //! machine-wide `Symbol` lease `project-unit:<repo>/<path>#<unit>` in the
 //! agent lease store. The edit tools (`ctx_edit`, `ctx_patch`) take such
 //! claims on the units they change (10 minutes, renewed by each edit) and
@@ -40,7 +40,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use lean_ctx::core::unit_claims::{self, ClaimEntry, ExplicitClaim, WHOLE_FILE};
+use lean_ctx_ext::core::unit_claims::{self, ClaimEntry, ExplicitClaim, WHOLE_FILE};
 use serde::Deserialize;
 
 const PLANNER_TIMEOUT: Duration = Duration::from_secs(60);
@@ -877,7 +877,7 @@ mod tests {
     /// `claims` lists the edit-made and explicit claims once each.
     #[test]
     fn explicit_units_and_edit_made_claims_share_one_store() {
-        use lean_ctx::core::unit_claims::{ClaimMode, Gate};
+        use lean_ctx_ext::core::unit_claims::{ClaimMode, Gate};
         const SRC: &str = "fn parse() {\n    let a = 1;\n}\n\nfn emit() {\n    let b = 2;\n}\n";
         let (dir, root, id) = fresh();
         let file = dir.path().join("src/lib.rs");

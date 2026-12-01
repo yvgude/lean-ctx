@@ -363,7 +363,7 @@ pub(super) fn effective_auth_token(auth_token: Option<String>) -> String {
 /// so we match it here. Idempotent: a prior install just returns the provider
 /// back as `Err`, which we ignore.
 pub(super) fn install_default_crypto_provider() {
-    lean_ctx::core::crypto_provider::install_default();
+    lean_ctx_ext::core::crypto_provider::install_default();
 }
 
 /// Admission binds one configured destination. A redirect must not replay the

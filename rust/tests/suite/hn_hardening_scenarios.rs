@@ -41,7 +41,7 @@ fn skip_terse_body(src: &str) -> String {
 // =============================================================================
 
 mod correction_loop {
-    use lean_ctx::core::loop_detection::LoopDetector;
+    use lean_ctx_ext::core::loop_detection::LoopDetector;
 
     #[test]
     fn scenario_agent_rereads_same_file_fresh() {
@@ -671,7 +671,7 @@ mod overview_descriptions {
 mod integration {
     use super::*;
     use lean_ctx::core::config::CompressionLevel;
-    use lean_ctx::core::loop_detection::LoopDetector;
+    use lean_ctx_ext::core::loop_detection::LoopDetector;
 
     #[test]
     fn scenario_full_correction_loop_triggers_degrade() {

@@ -41,7 +41,7 @@ Policy packs: named TOML patterns, versioned in-repo, built-ins
 Sensitivity classes in the Community PII filter (payment cards with Luhn,
 e-mail, phone; IBAN, US SSN and Swiss AHV are Cloud filter packs) plus
 user-defined pack patterns. Evidence: `rust/src/core/input_filters/pii.rs`
-and its tests. Curated domain packs are LeanCTX Cloud.
+and its tests. Curated domain packs are the Cloud.
 
 **CGB-1.4 (Hardened) Fail-closed coverage of content paths — Partial.**
 Read/shell/search share the redaction pipeline, but there is no structural

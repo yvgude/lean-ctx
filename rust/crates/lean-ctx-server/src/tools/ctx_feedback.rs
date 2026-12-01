@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-use lean_ctx::core::llm_feedback::{LlmFeedbackEvent, LlmFeedbackStore};
+use lean_ctx_ext::core::llm_feedback::{LlmFeedbackEvent, LlmFeedbackStore};
 
 pub fn record(event: &LlmFeedbackEvent) -> Result<String, String> {
     LlmFeedbackStore::record(event.clone())?;

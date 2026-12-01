@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: Apache-2.0
+[Unit]
+Description=LeanCTX cloud computer SSH access sync
+After=lean-ctx-computer.service
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/local/bin/lean-ctx computer sync-users
+# A step that failed (exit != 0) is planned again by the next run.
+Restart=on-failure
+RestartSec=5min
+Environment=LEANCTX_COMPUTER_CONFIG=/etc/leanctx/computer.json
+StateDirectory=leanctx-users
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+# Read-only system; useradd/usermod need /etc, /home and the mail and log
+# spools, the state file lives in StateDirectory.
+ProtectSystem=strict
+ReadWritePaths=/etc /home -/var/mail -/var/spool/mail -/var/log
+PrivateTmp=yes
+PrivateNetwork=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+[Install]
+WantedBy=multi-user.target

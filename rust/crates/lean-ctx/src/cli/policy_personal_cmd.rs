@@ -7,8 +7,10 @@ use lean_ctx::core::windows_private::{Directory, Privacy};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 #[cfg(not(windows))]
+use std::fs;
+#[cfg(not(windows))]
 use std::io::Write;
-use std::{fs, io::Read, path::Path};
+use std::{io::Read, path::Path};
 
 const PREFIX: &str = "personal_";
 const ERROR: &str = "personal policy operation refused";
@@ -285,7 +287,7 @@ fn verify_owner(metadata: &fs::Metadata) -> Result<(), &'static str> {
 }
 
 #[cfg(not(windows))]
-fn lock(directory: &Path) -> Result<fs::File, &'static str> {
+fn lock(directory: &Path) -> Result<lean_ctx::core::file_lock::FlockGuard, &'static str> {
     use fs2::FileExt;
     let mut options = fs::OpenOptions::new();
     options.read(true).write(true).create(true).truncate(false);
@@ -313,11 +315,11 @@ fn lock(directory: &Path) -> Result<fs::File, &'static str> {
     }
     file.try_lock_exclusive()
         .map_err(|_| "another personal policy publication is active")?;
-    Ok(file)
+    Ok(lean_ctx::core::file_lock::FlockGuard::from_locked(file))
 }
 
 #[cfg(windows)]
-fn lock(directory: &Path) -> Result<fs::File, &'static str> {
+fn lock(directory: &Path) -> Result<lean_ctx::core::file_lock::FlockGuard, &'static str> {
     use fs2::FileExt;
     let directory = Directory::open(directory, Privacy::Writable).map_err(|_| ERROR)?;
     let file = directory
@@ -325,7 +327,7 @@ fn lock(directory: &Path) -> Result<fs::File, &'static str> {
         .map_err(|_| ERROR)?;
     file.try_lock_exclusive()
         .map_err(|_| "another personal policy publication is active")?;
-    Ok(file)
+    Ok(lean_ctx::core::file_lock::FlockGuard::from_locked(file))
 }
 
 #[cfg(windows)]

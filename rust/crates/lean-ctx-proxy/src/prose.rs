@@ -14,9 +14,9 @@
 
 use serde_json::Value;
 
-use lean_ctx::core::aggressiveness::AggressivenessProfile;
 use lean_ctx::core::tokens::count_tokens;
 use lean_ctx::core::web::distill::squeeze_prose;
+use lean_ctx_ext::core::aggressiveness::AggressivenessProfile;
 
 /// Below this many chars a string is never worth a prose pass — the squeeze can
 /// only add risk, not save meaningful tokens. Keeps short instructions intact.

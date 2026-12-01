@@ -10,7 +10,7 @@ fn format_impact_empty() {
         max_depth_reached: 0,
         edges_traversed: 0,
     };
-    let result = format_impact(&impact, "a.rs", "/tmp", OutputFormat::Text, None);
+    let result = format_impact(&impact, "a.rs", "/tmp", OutputFormat::Text, None, None);
     assert!(result.contains("No files depend on"));
 }
 
@@ -23,7 +23,7 @@ fn format_impact_with_files() {
         max_depth_reached: 2,
         edges_traversed: 3,
     };
-    let result = format_impact(&impact, "a.rs", "/tmp", OutputFormat::Text, None);
+    let result = format_impact(&impact, "a.rs", "/tmp", OutputFormat::Text, None, None);
     assert!(result.contains("2 affected files"));
     assert!(result.contains("b.rs"));
     assert!(result.contains("c.rs"));
@@ -109,10 +109,10 @@ fn dead_code_builder_does_not_flag_instantiated_python_class() {
 
     let graph =
         lean_ctx::core::property_graph::CodeGraph::open(&root_str).expect("open property graph");
-    let findings = lean_ctx::core::smells::scan_rule(
+    let findings = lean_ctx_ext::core::smells::scan_rule(
         graph.connection(),
         "dead_code",
-        &lean_ctx::core::smells::SmellConfig::default(),
+        &lean_ctx_ext::core::smells::SmellConfig::default(),
     );
     let dead: Vec<String> = findings.iter().filter_map(|f| f.symbol.clone()).collect();
 
@@ -212,10 +212,10 @@ fn csharp_same_namespace_type_use_is_not_a_leaf() {
     // (DI) was flagged `dead_code` because nothing ever *called* it. The
     // symbol-level TypeRef edge must clear it; the genuinely unreferenced
     // Logger keeps the rule honest.
-    let findings = lean_ctx::core::smells::scan_rule(
+    let findings = lean_ctx_ext::core::smells::scan_rule(
         graph.connection(),
         "dead_code",
-        &lean_ctx::core::smells::SmellConfig::default(),
+        &lean_ctx_ext::core::smells::SmellConfig::default(),
     );
     let dead: Vec<String> = findings.iter().filter_map(|f| f.symbol.clone()).collect();
     assert!(
@@ -1031,4 +1031,233 @@ fn csharp_analyze_by_class_name_when_filename_differs() {
         !out.contains("Misc/Clock.cs"),
         "unrelated file must NOT appear (non-vacuous); got: {out}"
     );
+}
+
+fn write_rel(root: &std::path::Path, rel: &str, content: &str) {
+    let p = root.join(rel);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(p, content).unwrap();
+}
+
+/// A one-crate Rust workspace whose users reach `store.rs` only through
+/// module paths (`crate::…`, `super::…`) — nothing a per-file import
+/// resolver can map — plus a file no `mod` declares and a Python leaf.
+fn rust_workspace(root: &std::path::Path) {
+    write_rel(
+        root,
+        "Cargo.toml",
+        "[package]\nname = \"demo-core\"\nversion = \"0.1.0\"\n",
+    );
+    write_rel(
+        root,
+        "src/lib.rs",
+        "pub mod store;\npub mod api;\npub mod cli;\n",
+    );
+    write_rel(
+        root,
+        "src/store.rs",
+        "pub struct Store;\n\npub fn open() -> Store {\n    Store\n}\n",
+    );
+    write_rel(
+        root,
+        "src/api.rs",
+        "use crate::store::{open, Store};\n\npub fn serve() -> Store {\n    open()\n}\n",
+    );
+    write_rel(
+        root,
+        "src/cli.rs",
+        "pub fn run() {\n    let _ = super::api::serve();\n}\n",
+    );
+    write_rel(
+        root,
+        "src/notes.rs",
+        "pub fn unused() {}\n\npub struct Note;\n",
+    );
+    write_rel(root, "tools/leaf.py", "def leaf():\n    return 1\n");
+}
+
+fn file_edges(
+    root: &str,
+    kind: &lean_ctx::core::property_graph::EdgeKind,
+) -> Vec<(String, String)> {
+    let graph = lean_ctx::core::property_graph::CodeGraph::open(root).expect("open graph");
+    graph
+        .file_edges_of_kind(kind)
+        .expect("edges")
+        .into_iter()
+        .map(|(from, to, _)| (from, to))
+        .collect()
+}
+
+/// gh-2269 follow-up: `ctx_impact build` writes the structurally resolved
+/// Rust edges — `imports` for `use`/path references, `module` for `mod`
+/// declarations — instead of the per-file resolver's (empty) guess.
+#[cfg(feature = "tree-sitter")]
+#[test]
+fn rust_build_writes_resolved_import_and_module_edges() {
+    use lean_ctx::core::property_graph::EdgeKind;
+    let _data = lean_ctx::core::data_dir::isolated_data_dir();
+    let tmp = tempfile::tempdir().expect("tempdir");
+    rust_workspace(tmp.path());
+    let root = tmp.path().to_string_lossy().to_string();
+
+    let out = handle("build", None, &root, None, Some("text"));
+    assert!(!out.contains("ERROR"), "{out}");
+
+    let imports = file_edges(&root, &EdgeKind::Imports);
+    assert!(
+        imports.contains(&("src/api.rs".into(), "src/store.rs".into())),
+        "{imports:?}"
+    );
+    assert!(
+        imports.contains(&("src/cli.rs".into(), "src/api.rs".into())),
+        "{imports:?}"
+    );
+    assert!(
+        !imports.iter().any(|(_, to)| to == "src/notes.rs"),
+        "{imports:?}"
+    );
+    let modules = file_edges(&root, &EdgeKind::Module);
+    for child in ["src/store.rs", "src/api.rs", "src/cli.rs"] {
+        assert!(
+            modules.contains(&("src/lib.rs".into(), child.into())),
+            "{modules:?}"
+        );
+    }
+    assert_eq!(modules.len(), 3, "{modules:?}");
+
+    let store = handle("analyze", Some("src/store.rs"), &root, None, Some("text"));
+    for user in ["src/api.rs", "src/cli.rs", "src/lib.rs"] {
+        assert!(store.contains(user), "{user} depends on store.rs: {store}");
+    }
+}
+
+/// An empty dependent set of a Rust file outside a module tree (or of a crate
+/// root) is unknown, never "No files depend on"; other languages keep the
+/// leaf answer.
+#[cfg(feature = "tree-sitter")]
+#[test]
+fn rust_analyze_reports_unknown_dependents_with_reason() {
+    let _data = lean_ctx::core::data_dir::isolated_data_dir();
+    let tmp = tempfile::tempdir().expect("tempdir");
+    rust_workspace(tmp.path());
+    let root = tmp.path().to_string_lossy().to_string();
+    let out = handle("build", None, &root, None, Some("text"));
+    assert!(!out.contains("ERROR"), "{out}");
+
+    let notes = handle("analyze", Some("src/notes.rs"), &root, None, Some("text"));
+    assert!(
+        notes.contains("Dependents of src/notes.rs: unknown"),
+        "{notes}"
+    );
+    assert!(notes.contains("module tree"), "{notes}");
+    assert!(!notes.contains("No files depend"), "{notes}");
+
+    let lib = handle("analyze", Some("src/lib.rs"), &root, None, Some("text"));
+    assert!(lib.contains("Dependents of src/lib.rs: unknown"), "{lib}");
+    assert!(lib.contains("crate root"), "{lib}");
+
+    let json = handle("analyze", Some("src/notes.rs"), &root, None, Some("json"));
+    let v: serde_json::Value = serde_json::from_str(&json).expect("json");
+    assert!(
+        v["dependents_unknown_reason"]
+            .as_str()
+            .is_some_and(|r| r.contains("module tree")),
+        "{json}"
+    );
+
+    // Symbol fallback: `Note` is defined only in the undeclared notes.rs.
+    let symbol = handle("analyze", Some("Note"), &root, None, Some("text"));
+    assert!(symbol.contains("unknown"), "{symbol}");
+    assert!(symbol.contains("src/notes.rs: "), "{symbol}");
+    assert!(!symbol.contains("No files depend"), "{symbol}");
+
+    // A resolved Rust file with dependents and a non-Rust leaf are unchanged.
+    let api = handle("analyze", Some("src/api.rs"), &root, None, Some("text"));
+    assert!(!api.contains("unknown"), "{api}");
+    let leaf = handle("analyze", Some("tools/leaf.py"), &root, None, Some("text"));
+    assert!(leaf.contains("No files depend on tools/leaf.py"), "{leaf}");
+    let leaf_json = handle("analyze", Some("tools/leaf.py"), &root, None, Some("json"));
+    assert!(!leaf_json.contains("dependents_unknown"), "{leaf_json}");
+}
+
+fn git(root: &std::path::Path, args: &[&str]) {
+    let status = std::process::Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+        .args([
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+        ])
+        .args(args)
+        .current_dir(root)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .expect("git");
+    assert!(status.success(), "git {args:?}");
+}
+
+/// `ctx_impact update` re-resolves the Rust workspace when a Rust file
+/// changes: declaring `notes` in `lib.rs` (only `lib.rs` changed) maps
+/// `notes.rs`, so a `crate::notes` user in an unchanged file gains its edge
+/// and edges into re-indexed files survive.
+#[cfg(feature = "tree-sitter")]
+#[test]
+fn rust_update_re_resolves_the_workspace() {
+    use lean_ctx::core::property_graph::EdgeKind;
+    let _data = lean_ctx::core::data_dir::isolated_data_dir();
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let dir = tmp.path();
+    rust_workspace(dir);
+    write_rel(
+        dir,
+        "src/cli.rs",
+        "pub fn run() {\n    let _ = super::api::serve();\n    crate::notes::unused();\n}\n",
+    );
+    let root = dir.to_string_lossy().to_string();
+    git(dir, &["init", "-q"]);
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "-q", "-m", "one"]);
+
+    let out = handle("build", None, &root, None, Some("text"));
+    assert!(!out.contains("ERROR"), "{out}");
+    let imports = file_edges(&root, &EdgeKind::Imports);
+    assert!(
+        !imports.contains(&("src/cli.rs".into(), "src/notes.rs".into())),
+        "{imports:?}"
+    );
+
+    write_rel(
+        dir,
+        "src/lib.rs",
+        "pub mod store;\npub mod api;\npub mod cli;\npub mod notes;\n",
+    );
+    git(dir, &["commit", "-q", "-am", "two"]);
+    let out = handle("update", None, &root, None, Some("text"));
+    assert!(out.contains("Incremental update"), "{out}");
+
+    let imports = file_edges(&root, &EdgeKind::Imports);
+    assert!(
+        imports.contains(&("src/cli.rs".into(), "src/notes.rs".into())),
+        "{imports:?}"
+    );
+    assert!(
+        imports.contains(&("src/api.rs".into(), "src/store.rs".into())),
+        "{imports:?}"
+    );
+    assert!(
+        imports.contains(&("src/cli.rs".into(), "src/api.rs".into())),
+        "{imports:?}"
+    );
+    let modules = file_edges(&root, &EdgeKind::Module);
+    assert!(
+        modules.contains(&("src/lib.rs".into(), "src/notes.rs".into())),
+        "{modules:?}"
+    );
+    assert_eq!(modules.len(), 4, "{modules:?}");
+    let notes = handle("analyze", Some("src/notes.rs"), &root, None, Some("text"));
+    assert!(notes.contains("src/cli.rs"), "{notes}");
+    assert!(!notes.contains("unknown"), "{notes}");
 }

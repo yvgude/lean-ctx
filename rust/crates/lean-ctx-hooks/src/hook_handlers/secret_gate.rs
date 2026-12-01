@@ -122,12 +122,12 @@ fn search_scope_refusal(args: &Value) -> Option<String> {
     }
     let reason = match lean_ctx::core::io_boundary::cloud_io_rules(None) {
         Ok(Some(rules)) if rules.has_never_send() => {
-            "the LeanCTX Cloud policy sets never_send, and a native search over a directory can return \
+            "the Cloud policy sets never_send, and a native search over a directory can return \
              those files; use ctx_search, which leaves them out"
                 .to_string()
         }
         Ok(_) => return None,
-        Err(e) => format!("{e}; reads stay refused until a valid LeanCTX Cloud policy is installed"),
+        Err(e) => format!("{e}; reads stay refused until a valid Cloud policy is installed"),
     };
     Some(format!("lean-ctx refused the native Grep: {reason}."))
 }
@@ -347,7 +347,7 @@ mod tests {
             .expect("damage");
             let args = json!({ "file_path": "/p/src/main.rs" });
             let msg = refusal("Read", Some(&args)).expect("fail closed");
-            assert!(msg.contains("LeanCTX Cloud policy"), "{msg}");
+            assert!(msg.contains("team policy is damaged"), "{msg}");
         });
     }
 }

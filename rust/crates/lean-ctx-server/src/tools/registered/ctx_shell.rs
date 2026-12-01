@@ -182,21 +182,60 @@ impl McpTool for CtxShellTool {
             });
         }
 
-        if let Some((lang, code, remainder)) = detect_heredoc_reroute(&command) {
-            return tokio::task::block_in_place(|| {
-                handle_interpreter_heredoc_reroute(args, ctx, &lang, &code, remainder)
-            });
-        }
-
         let grant = crate::server::shell_approval::current_grant();
         // Relative paths in the command resolve where it runs, not where
         // this server runs.
         let run_cwd = resolved_cwd
             .as_ref()
             .map(|(cwd, _)| std::path::PathBuf::from(cwd));
-        if let Err(msg) = lean_ctx_shell_policy::with_run_cwd(run_cwd, || {
-            lean_ctx_shell_policy::check_shell_allowlist_granted(&command, &grant)
-        }) {
+        let shell_gate = || {
+            lean_ctx_shell_policy::with_run_cwd(run_cwd.clone(), || {
+                lean_ctx_shell_policy::check_shell_allowlist_granted(&command, &grant)
+            })
+        };
+
+        // GHSA-hqgc-cjh7-q3w4: an interpreter heredoc is rerouted to
+        // ctx_execute, so it runs only through ctx_execute's own gates (the
+        // session's rights, then the user's approval of the language) — the
+        // very function ctx_execute calls. When the language has no
+        // approval, the line is judged as the shell command it is: the
+        // shell gate refuses a heredoc into an interpreter as inline code
+        // unless the user allowed inline scripts, and only then does it run,
+        // as a shell command. Nothing runs before these checks.
+        if let Some((lang, code, remainder)) = detect_heredoc_reroute(&command) {
+            match super::ctx_execute::admit_code(ctx, &[(lang.as_str(), code.as_str())]) {
+                Ok(()) => {
+                    return tokio::task::block_in_place(|| {
+                        handle_interpreter_heredoc_reroute(
+                            args,
+                            ctx,
+                            &lang,
+                            &code,
+                            remainder.as_deref(),
+                        )
+                    });
+                }
+                Err(super::ctx_execute::CodeRefusal::Unapproved(message))
+                    if shell_gate().is_err() =>
+                {
+                    return Ok(ToolOutput {
+                        shell_outcome: Some(ShellOutcome::Blocked),
+                        content_blocks: None,
+                        ..ToolOutput::simple(message)
+                    });
+                }
+                Err(super::ctx_execute::CodeRefusal::Unapproved(_)) => {}
+                Err(super::ctx_execute::CodeRefusal::Rights(message)) => {
+                    return Ok(ToolOutput {
+                        shell_outcome: Some(ShellOutcome::Blocked),
+                        content_blocks: None,
+                        ..ToolOutput::simple(message)
+                    });
+                }
+            }
+        }
+
+        if let Err(msg) = shell_gate() {
             // Independent `;`/newline statements: run the allowed ones and
             // name each skipped one, instead of refusing the whole line.
             if let Some(plan) = lean_ctx_shell_policy::partial_run(&command, &grant) {
@@ -284,53 +323,17 @@ impl McpTool for CtxShellTool {
             };
             let cwd_jail_hint = format!("{cwd_jail_hint}{checkout_hint}");
 
-            {
-                let Some(mut session) = crate::server::bounded_lock::write_for(
-                    session_lock,
-                    "ctx_shell_write",
-                    SESSION_LOCK_BUDGET,
-                ) else {
-                    tracing::debug!("[ctx_shell: session lock timeout, proceeding without update]");
-                    let cmd_clone = command.clone();
-                    let cwd_clone = effective_cwd.clone();
-                    let extra_env = match collect_extra_env(args) {
-                        Ok(env) => env,
-                        Err(message) => {
-                            return Ok(ToolOutput {
-                                shell_outcome: Some(ShellOutcome::Blocked),
-                                content_blocks: None,
-                                ..ToolOutput::simple(message)
-                            });
-                        }
-                    };
-                    let execution = crate::server::execute::execute_command_with_env_captured(
-                        &cmd_clone, &cwd_clone, &extra_env, timeout_ms,
-                    );
-                    let admission = lean_ctx::core::context_admission::admit_tool_output(
-                        &execution.output,
-                        execution.completeness,
-                    );
-                    let output = redact_shell_output_secrets(&admission.rendered());
-                    // Keep failure reporting consistent on this degraded path:
-                    // same [exit:N] footer and the same structured outcome (#389).
-                    let exit_suffix =
-                        lean_ctx::shell::exit_status::exit_footer(execution.exit_code);
-                    let final_text = format!("{output}{exit_suffix}");
-                    let final_admission = lean_ctx::core::context_admission::admit_tool_output(
-                        &final_text,
-                        execution.completeness,
-                    );
-                    return Ok(ToolOutput {
-                        shell_outcome: Some(ShellOutcome::Exit(execution.exit_code)),
-                        content_blocks: None,
-                        // Q13: the call's notice goes in front last, after
-                        // admission; nothing above has seen it.
-                        ..ToolOutput::simple(crate::server::execute::with_notice(
-                            execution.notice,
-                            final_admission.rendered(),
-                        ))
-                    });
-                };
+            // #2279: a busy session lock only skips the session update below.
+            // It used to run the command on a separate, bare path with no soft
+            // cap and no cancellation: under concurrent load a long command then
+            // held its handler for the full command timeout, after the host had
+            // given up on the call, and a cancelled call kept its child running.
+            // The command now runs on the one path below in every case.
+            if let Some(mut session) = crate::server::bounded_lock::write_for(
+                session_lock,
+                "ctx_shell_write",
+                SESSION_LOCK_BUDGET,
+            ) {
                 // #2262: neither the `cwd` argument nor a `cd` inside the
                 // command is stored on the session. Subagents share one MCP
                 // connection, so a stored directory let one agent move where
@@ -356,6 +359,8 @@ impl McpTool for CtxShellTool {
                         lean_ctx::core::index_orchestrator::ensure_all_background(&root);
                     }
                 }
+            } else {
+                tracing::debug!("[ctx_shell: session lock timeout, proceeding without update]");
             }
 
             let arg_raw = get_bool(args, "raw").unwrap_or(false);
@@ -940,7 +945,7 @@ fn prelude_has_compound_operator(prelude: &str) -> bool {
 /// Detect interpreter heredoc patterns and extract the language + code body.
 /// Returns `Some((language, code, remainder))` where remainder is any command
 /// after the heredoc terminator that still needs shell execution.
-fn detect_heredoc_reroute(command: &str) -> Option<(String, String, Option<String>)> {
+pub(crate) fn detect_heredoc_reroute(command: &str) -> Option<(String, String, Option<String>)> {
     if !command.contains("<<") {
         return None;
     }
@@ -1122,7 +1127,7 @@ fn handle_interpreter_heredoc_reroute(
     ctx: &ToolContext,
     language: &str,
     code: &str,
-    remainder: Option<String>,
+    remainder: Option<&str>,
 ) -> Result<ToolOutput, ErrorData> {
     let timeout_ms = get_int(args, "timeout_ms").and_then(|n| u64::try_from(n).ok());
     let timeout_secs = timeout_ms.map(|ms| ms.div_ceil(1000).max(1));
@@ -1134,6 +1139,47 @@ fn handle_interpreter_heredoc_reroute(
     // and wrote the wrong tree while reporting success.
     let explicit_cwd = get_str(args, "cwd");
     let exec_cwd = resolve_reroute_cwd(ctx, explicit_cwd.as_deref())?;
+
+    // GHSA-hqgc-cjh7-q3w4: everything the shell remainder needs is settled
+    // before the interpreter runs, so a refused remainder never leaves the
+    // heredoc half executed behind a "blocked" answer.
+    let remainder_run = match remainder {
+        None => None,
+        Some(rest_cmd) => {
+            let run_cwd = exec_cwd.as_deref().map(std::path::PathBuf::from);
+            if let Err(msg) = lean_ctx_shell_policy::with_run_cwd(run_cwd, || {
+                lean_ctx_shell_policy::check_shell_allowlist_granted(
+                    rest_cmd,
+                    &crate::server::shell_approval::current_grant(),
+                )
+            }) {
+                return Ok(ToolOutput {
+                    shell_outcome: Some(ShellOutcome::Blocked),
+                    content_blocks: None,
+                    ..ToolOutput::simple(format!(
+                        "[remainder blocked by shell allowlist; nothing ran, \
+                         the heredoc included]\n{msg}"
+                    ))
+                });
+            }
+            // Unchanged from before #1666: running the shell remainder
+            // requires a validated working directory.
+            let effective_cwd = exec_cwd
+                .clone()
+                .ok_or_else(|| ErrorData::internal_error("session not available", None))?;
+            let extra_env = match collect_extra_env(args) {
+                Ok(env) => env,
+                Err(message) => {
+                    return Ok(ToolOutput {
+                        shell_outcome: Some(ShellOutcome::Blocked),
+                        content_blocks: None,
+                        ..ToolOutput::simple(message)
+                    });
+                }
+            };
+            Some((rest_cmd.to_string(), effective_cwd, extra_env))
+        }
+    };
 
     let (exec_text, exec_outcome) = crate::tools::ctx_execute::handle_in(
         language,
@@ -1153,7 +1199,7 @@ fn handle_interpreter_heredoc_reroute(
         lean_ctx::core::context_admission::admit_tool_output(&exec_text, exec_completeness);
     let exec_text = lean_ctx::core::redaction::redact_text_if_enabled(&exec_admission.rendered());
 
-    let Some(rest_cmd) = remainder else {
+    let Some((rest_cmd, effective_cwd, extra_env)) = remainder_run else {
         let final_text = format!("{exec_text}{reroute_note}");
         let final_admission =
             lean_ctx::core::context_admission::admit_tool_output(&final_text, exec_completeness);
@@ -1170,45 +1216,65 @@ fn handle_interpreter_heredoc_reroute(
         });
     };
 
-    if let Err(msg) = lean_ctx_shell_policy::check_shell_allowlist_granted(
-        &rest_cmd,
-        &crate::server::shell_approval::current_grant(),
-    ) {
-        let blocked =
-            format!("{exec_text}{reroute_note}\n\n[remainder blocked by shell allowlist]\n{msg}");
-        return Ok(ToolOutput {
-            shell_outcome: Some(ShellOutcome::Blocked),
-            content_blocks: None,
-            ..ToolOutput::simple(blocked)
-        });
-    }
-
-    // Unchanged from before #1666: running the shell remainder requires a
-    // validated working directory.
-    let effective_cwd =
-        exec_cwd.ok_or_else(|| ErrorData::internal_error("session not available", None))?;
-
-    let extra_env = match collect_extra_env(args) {
-        Ok(env) => env,
-        Err(message) => {
-            return Ok(ToolOutput {
-                shell_outcome: Some(ShellOutcome::Blocked),
-                content_blocks: None,
-                ..ToolOutput::simple(message)
-            });
-        }
+    // The remainder is an ordinary shell command and gets the same foreground
+    // contract as the non-rerouted path: the caller's cancel stops it, and the
+    // foreground soft cap detaches it to a background job instead of holding
+    // the call past the host's abort (#1106, #1173).
+    let soft_cap = std::time::Duration::from_millis(foreground_soft_cap_ms());
+    let (remainder_output, shell_exit, remainder_completeness, retained_withheld, remainder_notice) =
+        match crate::server::background_shell::run_foreground_or_detach_captured(
+            rest_cmd.clone(),
+            effective_cwd,
+            extra_env,
+            timeout_ms,
+            soft_cap,
+            None,
+            ctx.cancel.as_ref(),
+        ) {
+            crate::server::background_shell::CapturedForegroundResult::Finished {
+                output,
+                exit_code,
+                completeness,
+                retained_withheld,
+                notice,
+            } => (output, exit_code, completeness, retained_withheld, notice),
+            crate::server::background_shell::CapturedForegroundResult::Detached { job_id } => {
+                let text = format!(
+                    "{exec_text}{reroute_note}\n\n[heredoc remainder via ctx_shell]\n\
+                     [auto-background:{job_id} still running — passed the {}s foreground cap, not an error; output is kept and delivered by ctx_shell(background_action=\"status\", job_id=\"{job_id}\"), or background_action=\"cancel\" to stop it]",
+                    soft_cap.as_secs()
+                );
+                return Ok(ToolOutput {
+                    original_tokens: lean_ctx::core::tokens::count_tokens(&text),
+                    text,
+                    saved_tokens: 0,
+                    mode: Some("heredoc-reroute".to_string()),
+                    path: None,
+                    changed: false,
+                    shell_outcome: Some(ShellOutcome::Background(BackgroundShellOutcome {
+                        state: BackgroundJobState::Running,
+                        exit_code: None,
+                        job_id,
+                        archive_id: None,
+                        archive_truncated: None,
+                        captured_chars: None,
+                        archived_chars: None,
+                        summary: "auto-detached heredoc remainder is still running".to_string(),
+                        is_error: false,
+                        display: None,
+                    })),
+                    content_blocks: None,
+                });
+            }
+        };
+    let remainder_display = if retained_withheld {
+        "[lean-ctx gateway: retained output withheld by storage policy]".to_string()
+    } else {
+        remainder_output
     };
-
-    let shell_execution = crate::server::execute::execute_command_with_env_captured(
-        &rest_cmd,
-        &effective_cwd,
-        &extra_env,
-        timeout_ms,
-    );
-    let shell_exit = shell_execution.exit_code;
     let shell_admission = lean_ctx::core::context_admission::admit_tool_output(
-        &shell_execution.output,
-        shell_execution.completeness,
+        &remainder_display,
+        remainder_completeness,
     );
     let shell_output = redact_shell_output_secrets(&shell_admission.rendered());
     let arg_raw = get_bool(args, "raw").unwrap_or(false);
@@ -1228,15 +1294,14 @@ fn handle_interpreter_heredoc_reroute(
     let combined = format!(
         "{exec_text}{reroute_note}\n\n[heredoc remainder via ctx_shell]\n{shell_text}{exit_suffix}"
     );
-    let mut completeness = shell_execution.completeness;
+    let mut completeness = remainder_completeness;
     // ctx_execute currently exposes no raw-byte capture flags for the heredoc
     // half, so the combined output cannot claim full inspection coverage.
     completeness.reader_incomplete = true;
     let final_admission =
         lean_ctx::core::context_admission::admit_tool_output(&combined, completeness);
     // Q13: the shell half's notice goes in front last, after admission.
-    let text =
-        crate::server::execute::with_notice(shell_execution.notice, final_admission.rendered());
+    let text = crate::server::execute::with_notice(remainder_notice, final_admission.rendered());
     let token_count = lean_ctx::core::tokens::count_tokens(&text);
     Ok(ToolOutput {
         text,

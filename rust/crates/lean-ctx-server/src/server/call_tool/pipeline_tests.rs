@@ -63,7 +63,7 @@ fn triage_filter_rewrites_raw_output_and_tracks_removed_lines() {
         context_need_milli: 400,
         ..Default::default()
     };
-    let mut context = Some(lean_ctx::core::decision_loop_runtime::TaskContext {
+    let mut context = Some(lean_ctx_ext::core::decision_loop_runtime::TaskContext {
         task_id: String::new(),
         session_id: String::new(),
         triage_class: String::new(),

@@ -368,7 +368,7 @@ pub(super) fn build(sections: &mut BTreeMap<String, SectionSchema>) {
         "journal_enabled".into(),
         key(
             "bool",
-            serde_json::json!(true),
+            serde_json::json!(cfg.journal_enabled),
             "Write human-readable activity journal to ~/.lean-ctx/journal.md",
         ),
     );
@@ -376,8 +376,43 @@ pub(super) fn build(sections: &mut BTreeMap<String, SectionSchema>) {
         "auto_capture".into(),
         key(
             "bool",
-            serde_json::json!(true),
+            serde_json::json!(cfg.auto_capture),
             "Automatic knowledge capture from tool findings",
+        ),
+    );
+    root.insert(
+        "turn_fresh_limit".into(),
+        key_with_env(
+            "usize",
+            serde_json::json!(cfg.turn_fresh_limit),
+            "Maximum fresh tokens in one tool response (turn budget); larger output is compressed further. 0 = unlimited",
+            "LEAN_CTX_TURN_FRESH_LIMIT",
+        ),
+    );
+    root.insert(
+        "turn_fresh_limit_verbatim".into(),
+        key_with_env(
+            "usize",
+            serde_json::json!(cfg.turn_fresh_limit_verbatim),
+            "Turn budget for a response the caller asked to be verbatim (ctx_read raw=true or mode=\"raw\"). 0 = unlimited",
+            "LEAN_CTX_TURN_FRESH_LIMIT_VERBATIM",
+        ),
+    );
+    root.insert(
+        "progressive_disclosure".into(),
+        key_with_env(
+            "bool",
+            serde_json::json!(cfg.progressive_disclosure),
+            "First reads of large files return a compact overview (signatures or map) instead of the full content; explicit mode= or lines= always bypass it",
+            "LEAN_CTX_PROGRESSIVE_DISCLOSURE",
+        ),
+    );
+    root.insert(
+        "progressive_threshold_lines".into(),
+        key(
+            "u32",
+            serde_json::json!(cfg.progressive_threshold_lines),
+            "With progressive_disclosure, files with fewer lines than this are always delivered in full",
         ),
     );
     root.insert(
@@ -547,7 +582,7 @@ pub(super) fn build(sections: &mut BTreeMap<String, SectionSchema>) {
             key(
                 "u64",
                 serde_json::json!(cfg.graph_index_max_files),
-                "Maximum files in graph index. 0 = unlimited (default). Set >0 to cap for constrained systems",
+                "Maximum files in graph index (default 15000). 0 = unlimited. Lower it to cap constrained systems",
             ),
         );
     root.insert(
@@ -580,8 +615,8 @@ pub(super) fn build(sections: &mut BTreeMap<String, SectionSchema>) {
         "memory_cleanup".into(),
         key_enum_with_env(
             &["aggressive", "shared"],
-            "aggressive",
-            "Controls how aggressively memory is freed when idle",
+            "shared",
+            "Controls how aggressively memory is freed when idle. shared (default): cache kept for 1 hour. aggressive: cleared after 5 minutes idle, for low-memory devices",
             "LEAN_CTX_MEMORY_CLEANUP",
         ),
     );
@@ -726,9 +761,9 @@ pub(super) fn build(sections: &mut BTreeMap<String, SectionSchema>) {
     root.insert(
         "response_verbosity".into(),
         key_enum_with_env(
-            &["normal", "compact", "minimal"],
-            "normal",
-            "Controls how verbose tool responses are",
+            &["full", "headers_only"],
+            "full",
+            "Controls how verbose tool responses are. full (default): the whole tool output. headers_only: one header line per tool call instead of the output. Legacy values from older docs still load: normal and compact read as full, minimal as headers_only",
             "LEAN_CTX_RESPONSE_VERBOSITY",
         ),
     );
@@ -791,8 +826,8 @@ pub(super) fn build(sections: &mut BTreeMap<String, SectionSchema>) {
         "shell_allowlist".into(),
         key_with_env(
             "array",
-            serde_json::json!([]),
-            "Optional shell command allowlist. When non-empty, only listed binaries are permitted",
+            serde_json::Value::Null,
+            "Shell command allowlist: only listed binaries are permitted. Unset = the built-in list of common dev tools. Setting it replaces the whole built-in list; use shell_allowlist_extra to add commands. An empty list disables the allowlist",
             "LEAN_CTX_SHELL_ALLOWLIST",
         ),
     );
@@ -1248,9 +1283,8 @@ pub(super) fn build(sections: &mut BTreeMap<String, SectionSchema>) {
     sections.insert(
         "cross_agent".into(),
         SectionSchema {
-            description:
-                "Cross-agent memory sharing and semantic retrieval (LeanCTX Cloud adaptation)"
-                    .into(),
+            description: "Cross-agent memory sharing and semantic retrieval (LeanCTX adaptation)"
+                .into(),
             keys: cross_agent,
         },
     );

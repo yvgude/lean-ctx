@@ -256,7 +256,7 @@ pub fn publish(
         .with_client(|c| c.send("PUT", &path, Some(&body), &[], 64 * 1024))
         .map_err(|e| match e {
             CloudError::Server { status: 409, .. } => CloudError::Config(
-                "LeanCTX Cloud keeps only anchors for this vault; its owner turns on the full code graph on the web"
+                "The Cloud keeps only anchors for this vault; its owner turns on the full code graph on the web"
                     .into(),
             ),
             other => other,

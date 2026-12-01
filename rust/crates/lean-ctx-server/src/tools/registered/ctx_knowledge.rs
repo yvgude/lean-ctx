@@ -42,8 +42,8 @@ action=consolidate imports latest session if present, runs lifecycle, then recla
                     "content": { "type": "string", "description": "Alias for value (remember)" },
                     "sources": { "type": "array", "items": { "type": "string" }, "description": "remember: project files the fact is derived from (read now and bound to it)" },
                     "anchors": { "type": "array", "items": { "type": "string" }, "description": "remember: code the fact is about, path or path::symbol (max 16); a later change there marks the fact to verify" },
-                    "type": { "type": "string", "description": "remember: fact|decision|gotcha|procedure|finding (LeanCTX Cloud capture)" },
-                    "refs": { "type": "array", "items": { "type": "string" }, "description": "remember: references for LeanCTX Cloud capture (max 10): file:<path>[#L<a>-<b>], sym:<path>#<symbol>, test:<path>::<name>, commit:<sha>, https://…" },
+                    "type": { "type": "string", "description": "remember: fact|decision|gotcha|procedure|finding (Cloud capture)" },
+                    "refs": { "type": "array", "items": { "type": "string" }, "description": "remember: references for Cloud capture (max 10): file:<path>[#L<a>-<b>], sym:<path>#<symbol>, test:<path>::<name>, commit:<sha>, https://…" },
                     "evidence": { "type": "string", "description": "remember: observed|stated|imported" },
                     "steps": { "type": "array", "items": { "type": "string" }, "description": "remember type=procedure: steps (value = title)" },
                     "commands": { "type": "array", "items": { "type": "object", "properties": { "shell": { "type": "string" }, "cmd": { "type": "string" }, "cwd_hint": { "type": "string" } }, "required": ["shell", "cmd"] }, "description": "remember type=procedure: commands as data (never executed)" },
@@ -135,7 +135,7 @@ action=consolidate imports latest session if present, runs lifecycle, then recla
 
         // Project decisions (`.leanctx/decisions/*.toml`): read-only query.
         if action == "decisions" {
-            let text = lean_ctx::core::decisions::query_text(
+            let text = lean_ctx_ext::core::decisions::query_text(
                 std::path::Path::new(&project_root),
                 get_str(args, "path").as_deref(),
                 get_str(args, "symbol").as_deref(),
@@ -684,7 +684,7 @@ mod source_binding_tests {
     /// own worktree, as before classes.
     #[test]
     fn linked_worktrees_share_conventions_and_withhold_stale_code() {
-        use lean_ctx::core::project_link::{ProjectLink, link, link_time};
+        use lean_ctx_ext::core::project_link::{ProjectLink, link, link_time};
         let _data = governed();
         let _community = lean_ctx::core::policy::runtime::TestPolicyOverride::set(None);
         let (_main_dir, main) = project();

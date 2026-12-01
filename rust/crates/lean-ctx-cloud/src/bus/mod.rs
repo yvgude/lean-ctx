@@ -181,12 +181,12 @@ pub fn spawn() -> Option<std::thread::JoinHandle<()>> {
         return None;
     }
     let store = CloudStore::open().ok()?;
-    if !matches!(store.instance(), Ok(Some(_))) {
-        return None;
-    }
     std::thread::Builder::new()
         .name("cloud-bus".into())
         .spawn(move || {
+            // #1314: a daemon started before `cloud connect` relays once the
+            // machine is connected, as the scheduler starts its passes.
+            crate::scheduler::wait_until_connected(&store, crate::scheduler::CONNECT_POLL);
             let config = wait_for_bus();
             // A foreground `cloud bus relay --for` may hold the lock right
             // now (#252: one that ran while the daemon started left the

@@ -1262,12 +1262,12 @@ mod tests {
         let (_project, root) = project();
         let lines = [
             "Queued for @acme/main.".to_string(),
-            "Sent 1 event(s) to LeanCTX Cloud.".to_string(),
+            "Sent 1 event(s) to the Cloud.".to_string(),
         ];
         let printed = released_curation(&root, &lines);
         assert_eq!(
             printed,
-            "Queued for @acme/main.\nSent 1 event(s) to LeanCTX Cloud."
+            "Queued for @acme/main.\nSent 1 event(s) to the Cloud."
         );
         assert_eq!(lineage(&root, &printed), None);
         let leaked = released_curation(&root, &[format!("1 event(s) refused: {AWS_KEY}")]);

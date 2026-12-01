@@ -279,9 +279,9 @@ fn with_registry<T>(
         .open(&lock_path)
         .map_err(|e| format!("registry lock: {e}"))?;
     let deadline = Instant::now() + LOCK_TIMEOUT;
-    loop {
+    let _lock = loop {
         match lock.try_lock_exclusive() {
-            Ok(()) => break,
+            Ok(()) => break super::file_lock::FlockGuard::from_locked(lock),
             Err(error) if super::file_lock::is_contended(&error) && Instant::now() < deadline => {
                 std::thread::sleep(LOCK_RETRY_INTERVAL);
             }
@@ -293,17 +293,13 @@ fn with_registry<T>(
             }
             Err(error) => return Err(format!("registry lock: {error}")),
         }
-    }
+    };
 
     let mut registry = load_registry(&path)?;
     let result = f(&mut registry);
-    let persisted = if result.is_ok() {
-        persist_registry(&path, &registry)
-    } else {
-        Ok(())
-    };
-    let _ = FileExt::unlock(&lock);
-    persisted?;
+    if result.is_ok() {
+        persist_registry(&path, &registry)?;
+    }
     result
 }
 

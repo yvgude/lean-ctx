@@ -35,7 +35,7 @@ fn graph() -> (&'static str, &'static str, String) {
 
     // Community assignment (stable ids from the hardened Leiden engine). Shared
     // with the call-graph tab via the same provider, so colours stay consistent.
-    let community = lean_ctx::core::community::detect_communities_for_provider(gp, &root);
+    let community = lean_ctx_ext::core::community::detect_communities_for_provider(gp, &root);
     let community_map = community.assignment_min_size(2);
     let community_count = community
         .communities
@@ -57,11 +57,14 @@ fn graph() -> (&'static str, &'static str, String) {
 
     // Graphify-style static analyses over the *real* directed dependency edges
     // (import / reexport) — God-Nodes (most connected) and import cycles.
-    let god_nodes = lean_ctx::core::graph_analysis::compute_god_nodes(&all_edges, 12);
-    let import_cycles = lean_ctx::core::graph_analysis::find_import_cycles(&all_edges, 20);
-    let bridges = lean_ctx::core::graph_analysis::compute_bridge_centrality(&all_edges, 10);
-    let surprising_connections =
-        lean_ctx::core::graph_analysis::find_surprising_connections(&all_edges, &community_map, 10);
+    let god_nodes = lean_ctx_ext::core::graph_analysis::compute_god_nodes(&all_edges, 12);
+    let import_cycles = lean_ctx_ext::core::graph_analysis::find_import_cycles(&all_edges, 20);
+    let bridges = lean_ctx_ext::core::graph_analysis::compute_bridge_centrality(&all_edges, 10);
+    let surprising_connections = lean_ctx_ext::core::graph_analysis::find_surprising_connections(
+        &all_edges,
+        &community_map,
+        10,
+    );
 
     // Per-community cohesion (module quality): internal vs external edge ratio,
     // already computed by the community engine. Surfaced for the dashboard.
@@ -113,7 +116,7 @@ fn graph() -> (&'static str, &'static str, String) {
                 "to": e.to,
                 "kind": e.kind,
                 "weight": e.weight,
-                "confidence": (lean_ctx::core::graph_analysis::edge_confidence(&e.kind, e.weight)
+                "confidence": (lean_ctx_ext::core::graph_analysis::edge_confidence(&e.kind, e.weight)
                     * 1000.0)
                     .round()
                     / 1000.0,
@@ -325,7 +328,8 @@ fn routes(_query_str: &str) -> (&'static str, &'static str, String) {
     let gp = &open.provider;
     let file_paths = gp.file_paths();
 
-    let routes = lean_ctx::core::route_extractor::extract_routes_from_project(&root, &file_paths);
+    let routes =
+        lean_ctx_ext::core::route_extractor::extract_routes_from_project(&root, &file_paths);
     let route_candidate_count = file_paths
         .iter()
         .filter(|p| {

@@ -95,7 +95,7 @@ pub(crate) fn advance_within(
         .write(true)
         .open(dir.join(LOCK_FILE))
         .map_err(|_| "org required marker lock is unavailable")?;
-    crate::core::file_lock::acquire_exclusive_timeout(&lock, left.min(LOCK_WAIT))?;
+    let _lock = crate::core::file_lock::FlockGuard::exclusive_timeout(lock, left.min(LOCK_WAIT))?;
 
     let path = dir.join(MARKER_FILE);
     let stored = crate::core::policy::files::read(&path, false)?;

@@ -359,9 +359,9 @@ impl LeanCtxServer {
             presence_init: Arc::new(tokio::sync::Mutex::new(())),
             presence_role: Arc::new(RwLock::new(None)),
             client_name: Arc::new(RwLock::new(String::new())),
-            autonomy: Arc::new(lean_ctx::core::autonomy::AutonomyState::new()),
+            autonomy: Arc::new(lean_ctx_ext::core::autonomy::AutonomyState::new()),
             loop_detector: Arc::new(RwLock::new(
-                lean_ctx::core::loop_detection::LoopDetector::with_config(
+                lean_ctx_ext::core::loop_detection::LoopDetector::with_config(
                     &lean_ctx::core::config::Config::load().loop_detection,
                 ),
             )),
@@ -527,7 +527,7 @@ impl LeanCtxServer {
             holders.sort();
             holders.dedup();
             for holder in holders {
-                lean_ctx::core::unit_claims::release_agent(&holder);
+                lean_ctx_ext::core::unit_claims::release_agent(&holder);
             }
         }
         let stage = shutdown_stage("summary and presence", stage);

@@ -164,7 +164,9 @@ fn capture_admitted_decisions(call: &NativeEdit<'_>, old: &str, new: &str) {
         return;
     };
     if let Some((_, path)) = payload::resolve_path_field(Some(args), payload::READ_PATH_FIELDS) {
-        lean_ctx::core::solution_auto_capture::capture_edit_decisions(call.root, &path, old, new);
+        lean_ctx_ext::core::solution_auto_capture::capture_edit_decisions(
+            call.root, &path, old, new,
+        );
     }
 }
 
@@ -201,7 +203,7 @@ pub fn handle_post_commit() {
     let session_id = lean_ctx::core::session::SessionState::load_latest_for_project_root(&root)
         .map(|session| session.id)
         .unwrap_or_else(|| "git-hook".to_owned());
-    let _ = lean_ctx::core::provenance::ProvenanceTracker::new(&root)
+    let _ = lean_ctx_ext::core::provenance::ProvenanceTracker::new(&root)
         .and_then(|tracker| tracker.observe_commit(&commit_sha, &session_id));
 }
 
@@ -345,7 +347,7 @@ fn observe_native_edit(
         .and_then(Value::as_str)
         .unwrap_or("native");
 
-    let _ = lean_ctx::core::provenance::ProvenanceTracker::new(root).and_then(|tracker| {
+    let _ = lean_ctx_ext::core::provenance::ProvenanceTracker::new(root).and_then(|tracker| {
         tracker.observe_edit(
             tracked_path,
             tool,

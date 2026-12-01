@@ -59,7 +59,25 @@ pub fn meta_path(project_root: &str) -> PathBuf {
 }
 
 pub fn load_meta(project_root: &str) -> Option<PropertyGraphMetaV1> {
-    let path = meta_path(project_root);
+    load_meta_file(&meta_path(project_root))
+}
+
+/// Meta stored in `dir` (the directory that holds `graph.db`), for callers
+/// that have an open graph but not its project root.
+pub fn load_meta_from_dir(dir: &std::path::Path) -> Option<PropertyGraphMetaV1> {
+    load_meta_file(&dir.join("graph.meta.json"))
+}
+
+impl PropertyGraphMetaV1 {
+    /// `built_at` in local time (`%Y-%m-%d %H:%M:%S`), the format the legacy
+    /// index used for `last_scan`.
+    pub fn built_at_local(&self) -> Option<String> {
+        let dt = lean_ctx_time::OffsetDateTime::parse_from_rfc3339(&self.built_at).ok()?;
+        Some(dt.to_local().format("%Y-%m-%d %H:%M:%S").to_string())
+    }
+}
+
+fn load_meta_file(path: &std::path::Path) -> Option<PropertyGraphMetaV1> {
     let s = std::fs::read_to_string(path).ok()?;
     let meta: PropertyGraphMetaV1 = serde_json::from_str(&s).ok()?;
     if meta.schema_version != 1 || meta.built_at.trim().is_empty() {

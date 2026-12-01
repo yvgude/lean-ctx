@@ -146,7 +146,7 @@ pub(super) fn resolve_context_model(
     }
     (
         "unknown".to_string(),
-        lean_ctx::core::context_radar::default_window_for_client(client_id),
+        lean_ctx_ext::core::context_radar::default_window_for_client(client_id),
         "client_default",
     )
 }
@@ -180,7 +180,7 @@ fn history() -> (&'static str, &'static str, String) {
     let client_id = lean_ctx::core::client_capabilities::load_persisted(86400)
         .map_or_else(|| "cursor".to_string(), |c| c.client_id);
     let (model_name, model_window, model_source) = resolve_context_model(&introspect, &client_id);
-    let radar = lean_ctx::core::context_radar::ContextRadar::load(&data_dir, model_window);
+    let radar = lean_ctx_ext::core::context_radar::ContextRadar::load(&data_dir, model_window);
     let breakdown = radar.budget_breakdown();
 
     let recent_events: Vec<serde_json::Value> = radar

@@ -409,8 +409,7 @@ fn proposal_of(
     } = *fields;
     let identity = crate::vault::project_identity(project_root).ok_or_else(|| {
         CloudError::Config(
-            "this repository has no identity LeanCTX Cloud can link to a vault (no git remote)"
-                .into(),
+            "this repository has no identity the Cloud can link to a vault (no git remote)".into(),
         )
     })?;
     Ok(QueuedProposal {
@@ -454,7 +453,7 @@ pub enum Delivery {
     Failed(String),
 }
 
-const NO_PROPOSE_RIGHT: &str = "your LeanCTX Cloud plan does not allow task proposals";
+const NO_PROPOSE_RIGHT: &str = "your Cloud plan does not allow task proposals";
 
 fn deliver(
     session: &Session,
@@ -538,8 +537,10 @@ pub fn drain(session: &Session) -> DrainReport {
         report.problems.push(NO_PROPOSE_RIGHT.into());
         return report;
     }
-    // Never into a vault a checkout's link file or identity left.
-    let map = match crate::resolution::load_current(&data) {
+    // Never into a vault a checkout's link file or identity left, nor one
+    // of another Cloud or account (rc3-81).
+    let scope = session.instance.vault_scope();
+    let map = match crate::resolution::load_current(&data, Some(&scope)) {
         Ok((map, _)) => map,
         Err(error) => {
             report.problems.push(error.to_string());
@@ -579,8 +580,10 @@ pub fn send_now(session: &Session, id: &str) -> Option<Delivery> {
     if !session.lease.lease.grants(CloudRight::TasksPropose) {
         return Some(Delivery::Waiting(NO_PROPOSE_RIGHT.into()));
     }
-    // Never into a vault a checkout's link file or identity left.
-    let map = match crate::resolution::load_current(&data) {
+    // Never into a vault a checkout's link file or identity left, nor one
+    // of another Cloud or account (rc3-81).
+    let scope = session.instance.vault_scope();
+    let map = match crate::resolution::load_current(&data, Some(&scope)) {
         Ok((map, _)) => map,
         Err(error) => return Some(Delivery::Waiting(error.to_string())),
     };
@@ -613,10 +616,10 @@ pub fn delivery_line(delivery: Option<&Delivery>) -> String {
     match delivery {
         Some(Delivery::Sent(number, state)) => created_line(*number, *state),
         Some(Delivery::Waiting(reason)) => format!(
-            "Task proposal not sent yet ({reason}); it stays queued and the next LeanCTX Cloud sync sends it."
+            "Task proposal not sent yet ({reason}); it stays queued and the next Cloud sync sends it."
         ),
         Some(Delivery::Failed(problem)) => format!("Task proposal not sent: {problem}."),
-        None => "Task proposal went out with the last LeanCTX Cloud sync.".into(),
+        None => "Task proposal went out with the last Cloud sync.".into(),
     }
 }
 
@@ -713,49 +716,6 @@ mod tests {
         assert!(reason.contains("not linked"), "{reason}");
         assert!(!reason.contains("receipts.hmac-key"), "{reason}");
         assert_eq!(outbox.list(CHANNEL_TASKS)[0].attempts, 2);
-    }
-
-    /// bd 39657 S-a: a proposal from a folder the person unlinked is not
-    /// sent through the record of its identity; it waits for a link.
-    #[test]
-    fn a_proposal_after_unlink_waits_and_is_not_sent() {
-        let (_dir, session) = crate::auth::fixture_session();
-        let data = session.store.data_dir().to_path_buf();
-        let root = tempfile::tempdir().unwrap();
-        let root_text = root.path().to_string_lossy().into_owned();
-        let stable = "a".repeat(64);
-        let outbox = Outbox::at(&data);
-        outbox
-            .enqueue(
-                CHANNEL_TASKS,
-                serde_json::json!({
-                    "kind": "agent",
-                    "stable_identity": stable,
-                    "root": root_text,
-                    "title": "Import the emspace pages",
-                    "acceptance": "Every page is a fact",
-                }),
-                UtcDateTime::now(),
-            )
-            .unwrap();
-        let mut map = VaultMap::default();
-        map.vaults.insert(
-            stable,
-            crate::vault::VaultRecord {
-                vault_id: "vlt_1".into(),
-                ns: "acme".into(),
-                name: "payments".into(),
-                sealed: false,
-                roots: vec!["/elsewhere/checkout".into()],
-            },
-        );
-        crate::unlinked::add(&data, root.path()).unwrap();
-
-        let item = outbox.list(CHANNEL_TASKS).remove(0);
-        let delivery = deliver(&session, &outbox, &map, item, UtcDateTime::now());
-        assert_eq!(delivery, Delivery::Waiting(crate::unlinked::REFUSAL.into()));
-        assert_eq!(outbox.list(CHANNEL_TASKS).len(), 1, "still queued");
-        assert_eq!(outbox.depth(CHANNEL_TASKS).failed, 0);
     }
 
     const INSTANCE: &str = "3f1c2b6a-8d4e-4a7b-9c10-5e2f6a7b8c09";
@@ -907,5 +867,48 @@ mod tests {
             assert!(!error.is_transient(), "{reason}");
             assert!(!matches!(error, CloudError::Refused(_)), "{reason}");
         }
+    }
+
+    /// bd 39657 S-a: a proposal from a folder the person unlinked is not
+    /// sent through the record of its identity; it waits for a link.
+    #[test]
+    fn a_proposal_after_unlink_waits_and_is_not_sent() {
+        let (_dir, session) = crate::auth::fixture_session();
+        let data = session.store.data_dir().to_path_buf();
+        let root = tempfile::tempdir().unwrap();
+        let root_text = root.path().to_string_lossy().into_owned();
+        let stable = "a".repeat(64);
+        let outbox = Outbox::at(&data);
+        outbox
+            .enqueue(
+                CHANNEL_TASKS,
+                serde_json::json!({
+                    "kind": "agent",
+                    "stable_identity": stable,
+                    "root": root_text,
+                    "title": "Import the emspace pages",
+                    "acceptance": "Every page is a fact",
+                }),
+                UtcDateTime::now(),
+            )
+            .unwrap();
+        let mut map = VaultMap::default();
+        map.vaults.insert(
+            stable,
+            crate::vault::VaultRecord {
+                vault_id: "vlt_1".into(),
+                ns: "acme".into(),
+                name: "payments".into(),
+                sealed: false,
+                roots: vec!["/elsewhere/checkout".into()],
+            },
+        );
+        crate::unlinked::add(&data, root.path()).unwrap();
+
+        let item = outbox.list(CHANNEL_TASKS).remove(0);
+        let delivery = deliver(&session, &outbox, &map, item, UtcDateTime::now());
+        assert_eq!(delivery, Delivery::Waiting(crate::unlinked::REFUSAL.into()));
+        assert_eq!(outbox.list(CHANNEL_TASKS).len(), 1, "still queued");
+        assert_eq!(outbox.depth(CHANNEL_TASKS).failed, 0);
     }
 }

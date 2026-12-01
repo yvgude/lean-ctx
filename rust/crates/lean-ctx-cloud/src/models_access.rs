@@ -22,7 +22,7 @@ use super::config::CloudConfig;
 use super::keyset_v3::{KeySetV3, Purpose};
 use super::state::CloudStore;
 use super::throttle::{self, Scope};
-use lean_ctx::core::cloud_models::{
+use lean_ctx_ext::core::cloud_models::{
     CloudTokenSource, ModelsAdmission, ModelsRefusal, models_origin, set_cloud_token_source,
 };
 use lean_ctx_protocol::cloud::lease::{CloudRight, LeaseState};
@@ -59,7 +59,7 @@ fn held(store: &CloudStore, throttle: &throttle::Throttle, now: UtcDateTime) -> 
         code: code.into(),
         retry_after_s,
         line: format!(
-            "waiting for LeanCTX Cloud until {}: {}",
+            "waiting for the Cloud until {}: {}",
             throttle.until, throttle.line
         ),
     }

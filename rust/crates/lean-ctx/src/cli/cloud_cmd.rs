@@ -9,13 +9,17 @@ use lean_ctx_cloud::{CloudConfig, CloudConfigExt as _, CloudError, CloudStore, l
 use lean_ctx_protocol::cloud::lease::LeaseState;
 
 const HELP: &str = "\
-lean-ctx cloud — share what your agents learn with your team in LeanCTX Cloud
+lean-ctx cloud — share what your agents learn with your team in the cloud
 
 START HERE:
   lean-ctx cloud connect      Connect this machine and this project: sign in in the
                               browser, choose the workspace, approve. Run it again
                               in any other project. [--label <name>] [--no-browser]
                               [--url <origin>]
+                              --url connects to another cloud server than the
+                              hosted one. It needs that server's root public key:
+                              ask its admin, then add `root_key = \"<key>\"` under
+                              `[cloud]` in config.toml (`lean-ctx config path`).
                               Unattended (MDM, servers): a team admin's one-time
                               enrollment token joins without a browser, read from
                               one line of stdin with --enrollment-token-stdin or
@@ -29,8 +33,8 @@ START HERE:
                               Start the plan's one-step trial (default personal)
                               while connecting: the browser signs you in and starts
                               it. Once per address; afterwards choose a plan.
-                              A used trial ends as trial_used only with a Cloud that
-                              answers it at /device/token; an older Cloud shows it in
+                              A used trial ends as trial_used only with a cloud that
+                              answers it at /device/token; an older cloud shows it in
                               the browser and connect ends with expired or denied.
                               Ignored on a machine that is already connected.
                               --json (also without --trial) prints one JSON event
@@ -46,7 +50,7 @@ START HERE:
   lean-ctx cloud disconnect   Remove this machine from the workspace and free its
                               slot (--keep-local keeps the local copies).
   lean-ctx cloud stop --reason <text> [--json]
-                              Stop the team (contributor and up): LeanCTX Cloud
+                              Stop the team (contributor and up): the cloud
                               refuses its cloud calls, landings and running Code
                               sessions. Local agent tools keep working.
   lean-ctx cloud stop --release --confirm <team-slug> [--note <text>] [--json]
@@ -62,7 +66,7 @@ EVERYDAY (LeanCTX does these in the background; run them to do it now):
                               one connect chose.
   lean-ctx cloud unlink [--json] [--project-root <p>]
                               Stop sharing this project with its vault on this
-                              machine. The vault and its data stay in Cloud.
+                              machine. The vault and its data stay in the cloud.
 
 MORE:
   lean-ctx cloud help advanced  Review, maintenance, worker mode, tasks, the
@@ -70,7 +74,7 @@ MORE:
 
 Plans: Personal up to 3 hosts registered, up to 2 connected at once; Team and
 Enterprise up to 3 hosts registered, up to 2 connected at once per seat.
-Local tools never depend on LeanCTX Cloud: offline or a lapsed lease only pause sync.
+Local tools never depend on the cloud: offline or a lapsed lease only pause sync.
 ";
 
 /// `lean-ctx cloud help advanced`, and `--help` of the commands it lists.
@@ -118,11 +122,11 @@ capture     Run the capture gate for this repository now: only single,
             else stays local and is counted by reason. --recapture removes this
             repository's unsent session drafts and captures all local
             knowledge again.
-replica     The local replica of this repository's vault (LeanCTX Cloud
+replica     The local replica of this repository's vault (the cloud
             servers with C0 2.0 only): place, cursor, live nodes and the
             graph digest two instances that folded the same log agree on.
             Read only.
-maintain    Keep a vault healthy from this checkout (a LeanCTX Cloud server
+maintain    Keep a vault healthy from this checkout (a cloud server
             with C0 2.0, writer+): --stale re-checks every anchored claim
             against the code here and marks changed ones to_verify, missing
             ones gone (no model, no cost); --confirm <node_id> re-anchors a
@@ -135,7 +139,7 @@ runtime    install: with your consent, install the proprietary LeanCTX
 bus relay   Join this machine's agent bus to the workspace's (the daemon
             runs the same relay in the background; --for limits the run).
 graph      publish: send this repository's code graph (files, symbols, imports;
-            never code text) to LeanCTX Cloud, when the vault owner turned on the
+            never code text) to the cloud, when the vault owner turned on the
             full graph on the web.
 worker      Worker mode: your agents pull tasks you opted in for on the web,
             within its daily budget ([cloud.worker] can only lower it).
@@ -157,7 +161,7 @@ status      --json prints the cockpit shape; --json --contract local-read/1
             adds the Local Read v1 fields (plan, lease, rights, capture).
 presence    --json: the workers of other machines on this machine's vault
             buses, as the relay last recorded them.
-usage       --json: how far each LeanCTX Cloud quota of your plan is used (asked
+usage       --json: how far each cloud quota of your plan is used (asked
             only when the server offers it; otherwise \"available\": false),
             or the last answer with \"live\": false when it does not answer.
 --json      on presence, docs list|show, tasks list|show, vaults, usage and link
@@ -226,7 +230,7 @@ pub(crate) fn cmd_cloud(args: &[String]) {
             || rest.iter().any(|a| a == "--help" || a == "-h"))
     {
         println!(
-            "lean-ctx cloud docs: this checkout's docs as pages of its LeanCTX Cloud vault\n\nusage:\n  {}",
+            "lean-ctx cloud docs: this checkout's docs as pages of its cloud vault\n\nusage:\n  {}",
             cloud_docs_cmd::USAGE
         );
         return;
@@ -340,9 +344,26 @@ pub(crate) fn cmd_cloud(args: &[String]) {
         }
     };
     if let Err(error) = result {
-        eprintln!("cloud: {error}");
+        eprintln!("{}", cli_error_line(&error));
         std::process::exit(1);
     }
+}
+
+/// The line a failed `cloud` command prints. A configuration error already
+/// leads with "Cloud configuration:", so it gets no second "cloud:" (rc4-177).
+fn cli_error_line(error: &CloudError) -> String {
+    match error {
+        CloudError::Config(_) => error.to_string(),
+        _ => format!("cloud: {error}"),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn cli_error_line_names_cloud_once() {
+    let line = cli_error_line(&CloudError::Config("set it".into()));
+    assert_eq!(line, "Cloud configuration: set it");
+    assert!(cli_error_line(&CloudError::NotConnected).starts_with("cloud: "));
 }
 
 /// `cloud sync status`: the background sync's state, not a sync.
@@ -451,7 +472,7 @@ fn status(config: &CloudConfig, args: &[String]) -> Result<(), CloudError> {
     }
     if lean_ctx_cloud::disconnect::pending(&store).is_some() {
         println!(
-            "Disconnect:   pending (LeanCTX Cloud was not reachable); retried in the background, or run `lean-ctx cloud disconnect` again"
+            "Disconnect:   pending (the Cloud was not reachable); retried in the background, or run `lean-ctx cloud disconnect` again"
         );
     }
     // Release B: quota and policy throttles in force (what waits, until when).
@@ -491,7 +512,7 @@ fn status(config: &CloudConfig, args: &[String]) -> Result<(), CloudError> {
 fn stale_here(store: &CloudStore) -> Option<lean_ctx_cloud::resolution::Stale> {
     let cwd = std::env::current_dir().ok()?;
     let root = lean_ctx::core::protocol::detect_project_root_or_cwd(&cwd.to_string_lossy());
-    let map = lean_ctx_cloud::vault::VaultMap::load(store.data_dir());
+    let map = lean_ctx_cloud::vault::connected_map(store);
     lean_ctx_cloud::resolution::stale_for_root(&map, std::path::Path::new(&root))
 }
 
@@ -513,7 +534,7 @@ fn project_line_in(store: &CloudStore, root: &std::path::Path) -> Option<String>
     if let Some(damage) = lean_ctx_cloud::unlinked::damage(store.data_dir()) {
         return Some(format!("{name} → not shared: {damage}"));
     }
-    let map = lean_ctx_cloud::vault::VaultMap::load(store.data_dir());
+    let map = lean_ctx_cloud::vault::connected_map(store);
     // Dogfood 5.11.: a resolution the link file or identity no longer
     // backs is never shown as "shared" (connect and sync drop it).
     if let Some(stale) = lean_ctx_cloud::resolution::stale_for_root(&map, root) {
@@ -580,7 +601,7 @@ fn print_managed(current: &CloudStatusReport) {
     };
     println!("Managed:      yes, {carrier} {}", managed.location);
     if let Some(error) = &managed.error {
-        println!("              refused: {error} (LeanCTX Cloud and tools stay off)");
+        println!("              refused: {error} (the Cloud and tools stay off)");
     }
     for member in &managed.members {
         println!("              {} = {}", member.member, member.value);
@@ -592,14 +613,11 @@ fn print_report(current: &CloudStatusReport) {
     let Some(instance) = &current.instance else {
         if lean_ctx_cloud::CLOUD_AVAILABLE {
             println!(
-                "LeanCTX Cloud: not connected ({}). Run `lean-ctx cloud connect`.",
+                "Cloud: not connected ({}). Run `lean-ctx cloud connect`.",
                 current.url
             );
         } else {
-            println!(
-                "LeanCTX Cloud: not connected. {}",
-                lean_ctx_cloud::NOT_AVAILABLE
-            );
+            println!("Cloud: not connected. {}", lean_ctx_cloud::NOT_AVAILABLE);
         }
         return;
     };
@@ -619,7 +637,7 @@ fn print_report(current: &CloudStatusReport) {
     if current.workers >= cap || current.workers_retiring > 0 {
         let retiring = match current.workers_retiring {
             0 => String::new(),
-            n => format!("; {n} given up, waiting to be retired on LeanCTX Cloud"),
+            n => format!("; {n} given up, waiting to be retired on the Cloud"),
         };
         println!(
             "Workers:      {} of {cap} (worker_cap_reached: a new role takes the slot of the longest-unused worker without a session{retiring})",
@@ -773,10 +791,10 @@ fn disconnect(config: &CloudConfig, args: &[String]) -> Result<(), CloudError> {
         if lean_ctx_cloud::instance_key::InstanceKeys::load(&store).is_ok() {
             store.forget(keep_local)?;
             println!(
-                "Not connected to LeanCTX Cloud. Removed the instance key an unfinished connect left behind."
+                "Not connected to the Cloud. Removed the instance key an unfinished connect left behind."
             );
         } else {
-            println!("Not connected to LeanCTX Cloud.");
+            println!("Not connected to the Cloud.");
         }
         return Ok(());
     };
@@ -784,7 +802,7 @@ fn disconnect(config: &CloudConfig, args: &[String]) -> Result<(), CloudError> {
         // Cloud cannot be asked: every session passes the check that just
         // failed. The local side goes now, the seat is freed by hand.
         let seat = format!(
-            "LeanCTX Cloud could not be asked to end this instance, so remove the instance \"{}\" in LeanCTX Cloud to free its seat.",
+            "The Cloud could not be asked to end this instance, so remove the instance \"{}\" in the Cloud to free its seat.",
             instance.label
         );
         return match store.forget(keep_local) {
@@ -800,28 +818,28 @@ fn disconnect(config: &CloudConfig, args: &[String]) -> Result<(), CloudError> {
     use lean_ctx_cloud::disconnect::{self, Told};
     match disconnect::tell_cloud(&store, config, &instance) {
         Told::Revoked => println!(
-            "Disconnected {} from {}: LeanCTX Cloud revoked this host. {DISCONNECT_FREES}",
+            "Disconnected {} from {}: the Cloud revoked this host. {DISCONNECT_FREES}",
             instance.label, instance.org_name
         ),
         Told::AlreadyGone => println!(
-            "Disconnected {} from {}: LeanCTX Cloud had already revoked this host.",
+            "Disconnected {} from {}: the Cloud had already revoked this host.",
             instance.label, instance.org_name
         ),
         Told::Unreachable(error) => {
             disconnect::mark_pending(&store, keep_local)?;
             println!(
-                "LeanCTX Cloud is not reachable ({error}). Nothing was removed: the disconnect is pending, \
+                "The Cloud is not reachable ({error}). Nothing was removed: the disconnect is pending, \
                  lean-ctx retries it in the background (or run `lean-ctx cloud disconnect` again)."
             );
             return Ok(());
         }
         Told::Refused(error) if args.iter().any(|a| a == "--force") => println!(
-            "Removed the local credentials, but LeanCTX Cloud did not end this host ({error}). Revoke the host \"{}\" on the Hosts page to free it.",
+            "Removed the local credentials, but the Cloud did not end this host ({error}). Revoke the host \"{}\" on the Hosts page to free it.",
             instance.label
         ),
         Told::Refused(error) => {
             return Err(CloudError::Refused(format!(
-                "LeanCTX Cloud did not end this host ({error}); nothing was removed. Revoke the host \"{}\" on the Hosts page, or run `lean-ctx cloud disconnect --force` to remove the local credentials anyway.",
+                "The Cloud did not end this host ({error}); nothing was removed. Revoke the host \"{}\" on the Hosts page, or run `lean-ctx cloud disconnect --force` to remove the local credentials anyway.",
                 instance.label
             )));
         }
@@ -829,10 +847,10 @@ fn disconnect(config: &CloudConfig, args: &[String]) -> Result<(), CloudError> {
     store.forget(keep_local)?;
     if keep_local {
         println!(
-            "Removed the knowledge pulled from LeanCTX Cloud; the other local LeanCTX Cloud data (drafts, policy) stays on this machine for a reconnect to the same team."
+            "Removed the knowledge pulled from the Cloud; the other local Cloud data (drafts, policy) stays on this machine for a reconnect to the same team."
         );
     } else {
-        println!("Removed the local LeanCTX Cloud data and the knowledge pulled from it.");
+        println!("Removed the local Cloud data and the knowledge pulled from it.");
     }
     Ok(())
 }
@@ -850,7 +868,7 @@ fn maintain(config: &CloudConfig, args: &[String]) -> Result<(), CloudError> {
         .ok_or_else(|| CloudError::Config("name the vault as <workspace>/<vault>".into()))?;
     let cwd = std::env::current_dir().map_err(|e| CloudError::Local(e.to_string()))?;
     let root = lean_ctx::core::protocol::detect_project_root_or_cwd(&cwd.to_string_lossy());
-    let map = lean_ctx_cloud::vault::VaultMap::load(store.data_dir());
+    let map = lean_ctx_cloud::vault::connected_map(&store);
     let record = lean_ctx_cloud::resolution::vault_in(&map, std::path::Path::new(&root))?
         .filter(|r| r.ns == ns && r.name == name)
         .cloned()
@@ -902,7 +920,7 @@ fn replica_status() -> Result<(), CloudError> {
     let identity = lean_ctx_cloud::vault::project_identity(std::path::Path::new(&root))
         .ok_or_else(|| CloudError::Config("not inside a git repository".into()))?;
     let stable = lean_ctx_protocol::cloud::vault::stable_identity(&identity);
-    let record = lean_ctx_cloud::vault::VaultMap::load(store.data_dir())
+    let record = lean_ctx_cloud::vault::connected_map(&store)
         .vaults
         .get(&stable)
         .cloned()
@@ -910,7 +928,7 @@ fn replica_status() -> Result<(), CloudError> {
     let dir = lean_ctx_cloud::replica::store::place_dir(store.data_dir(), &record.vault_id);
     if !dir.join("replica.db").exists() {
         println!(
-            "No replica for @{}/{} yet (`lean-ctx cloud sync` clones it from a LeanCTX Cloud server that speaks C0 2.0).",
+            "No replica for @{}/{} yet (`lean-ctx cloud sync` clones it from a Cloud server that speaks C0 2.0).",
             record.ns, record.name
         );
         return Ok(());
@@ -1041,14 +1059,10 @@ fn metrics(config: &CloudConfig, args: &[String]) -> Result<(), CloudError> {
     if wants("delete") {
         upload::delete_local(&store);
         let remote = match upload::delete_remote(&session) {
-            Ok(true) => {
-                " LeanCTX Cloud deleted every hour it stored for this instance.".to_string()
-            }
+            Ok(true) => " The Cloud deleted every hour it stored for this instance.".to_string(),
             Ok(false) => String::new(),
             Err(error) => {
-                format!(
-                    " LeanCTX Cloud could not delete its stored hours now ({error}); run it again."
-                )
+                format!(" The Cloud could not delete its stored hours now ({error}); run it again.")
             }
         };
         println!(
@@ -1215,7 +1229,7 @@ fn sync(config: &CloudConfig) -> Result<(), CloudError> {
     let bound = lean_ctx_cloud::vault::project_identity(std::path::Path::new(&root))
         .map(|i| lean_ctx_protocol::cloud::vault::stable_identity(&i))
         .and_then(|stable| {
-            lean_ctx_cloud::vault::VaultMap::load(session.store.data_dir())
+            lean_ctx_cloud::vault::connected_map(&session.store)
                 .vaults
                 .get(&stable)
                 .cloned()
@@ -1375,9 +1389,7 @@ fn sync(config: &CloudConfig) -> Result<(), CloudError> {
             println!("Instance metrics not sent: {}.", sharing.describe());
         }
         Ok(MetricsV2Run::Waiting) => {
-            println!(
-                "Instance metrics wait for LeanCTX Cloud (rate limit or outage); retried later."
-            );
+            println!("Instance metrics wait for the Cloud (rate limit or outage); retried later.");
         }
         Ok(MetricsV2Run::NotReleased | MetricsV2Run::Empty | MetricsV2Run::NotDue) => {}
         Err(error) => say.refusal(&format!("cloud: instance metrics not sent: {error}")),
@@ -1389,7 +1401,7 @@ fn sync(config: &CloudConfig) -> Result<(), CloudError> {
             duplicates,
             ..
         }) if accepted + duplicates > 0 => {
-            println!("Sent receipts ({accepted} new, {duplicates} already in LeanCTX Cloud).");
+            println!("Sent receipts ({accepted} new, {duplicates} already in the Cloud).");
         }
         Ok(_) => {}
         Err(error) => say.refusal(&format!("cloud: receipts not sent: {error}")),
@@ -1443,7 +1455,7 @@ fn bus(config: &CloudConfig, args: &[String]) -> Result<(), CloudError> {
         report,
     )? {
         println!(
-            "bus relay: stopped after {seconds} s. LeanCTX Cloud keeps a worker on the bus only while a relay is connected; the daemon's relay takes over when the daemon runs."
+            "bus relay: stopped after {seconds} s. The Cloud keeps a worker on the bus only while a relay is connected; the daemon's relay takes over when the daemon runs."
         );
         return Ok(());
     }
@@ -1455,7 +1467,7 @@ fn bus(config: &CloudConfig, args: &[String]) -> Result<(), CloudError> {
     )) {
         Some(text) => print!("{text}"),
         None => println!(
-            "bus relay: the running relay sent no fresh hello within {} s: it is not connected to LeanCTX Cloud right now (see the last error in `lean-ctx cloud status`).",
+            "bus relay: the running relay sent no fresh hello within {} s: it is not connected to the Cloud right now (see the last error in `lean-ctx cloud status`).",
             ANNOUNCE_WAIT_SECS.min(seconds.max(1))
         ),
     }
@@ -1523,13 +1535,23 @@ fn link_project(args: &[String]) -> Result<(), CloudError> {
     // rc4-56: a vault Cloud refuses is never left linked.
     if share.unlinks() {
         link::undo(root, &outcome, prior.as_deref())?;
-        if let Err(e) = records.1.save(store.data_dir()) {
-            tracing::warn!("cloud link: vault records not restored: {e}");
+        // Only for the scope they were read in (rc3-81, bd 39540 S-a).
+        match lean_ctx_cloud::vault::restore_root(
+            store.data_dir(),
+            &records.1,
+            &root.to_string_lossy(),
+            &instance.vault_scope(),
+        ) {
+            Ok(true) => {}
+            Ok(false) => tracing::info!(
+                "cloud link: vault records not restored: they belong to another Cloud or account now"
+            ),
+            Err(e) => tracing::warn!("cloud link: vault records not restored: {e}"),
         }
         let why = share.message.as_deref().and_then(|m| shown_text(m, 300));
         return Err(CloudError::Refused(format!(
             "not linked: {}",
-            why.unwrap_or_else(|| format!("LeanCTX Cloud refused {address}"))
+            why.unwrap_or_else(|| format!("The Cloud refused {address}"))
         )));
     }
     kept()?;
@@ -1804,20 +1826,14 @@ fn worker(config: &CloudConfig, args: &[String]) -> Result<(), CloudError> {
             if workers.is_empty() {
                 println!("No workers yet: one appears when an agent session posts or captures.");
             }
-            for w in workers {
-                let name = w.name.clone().unwrap_or_else(|| {
-                    lean_ctx_cloud::workers::default_name(
-                        &instance.label,
-                        &attach::host_display(&w.host_app),
-                        &w.role,
-                    )
-                });
+            let names = lean_ctx_cloud::workers::shown_names(&instance.label, &workers);
+            for (w, name) in workers.iter().zip(names) {
                 let state = if w.registered_at.is_some() {
                     "registered"
                 } else {
                     "local"
                 };
-                let seen = attach::last_seen_ms(&w).map_or_else(
+                let seen = attach::last_seen_ms(w).map_or_else(
                     || "never seen".to_string(),
                     |ms| format!("last seen {}", seen_ago(now_ms.saturating_sub(ms))),
                 );
@@ -1898,9 +1914,7 @@ fn worker(config: &CloudConfig, args: &[String]) -> Result<(), CloudError> {
                 println!("Retired {id}");
             }
             if let Err(error) = sent {
-                println!(
-                    "LeanCTX Cloud was not told yet ({error}); the next sync retires them there."
-                );
+                println!("The Cloud was not told yet ({error}); the next sync retires them there.");
             }
         }
         "rename" => {
@@ -1969,7 +1983,10 @@ fn worker(config: &CloudConfig, args: &[String]) -> Result<(), CloudError> {
                 // The app limits task pickup to `vaults` (rc4-101).
                 let key = lean_ctx_cloud::consent::optin_key::bound_optin_key(&session.store);
                 // Vault names for the app to show at the click (rc4-16 S4).
-                let map = lean_ctx::core::vault_map::VaultMap::load(session.store.data_dir());
+                let map = lean_ctx_cloud::vault::in_scope(
+                    lean_ctx::core::vault_map::VaultMap::load(session.store.data_dir()),
+                    Some(&session.instance.vault_scope()),
+                );
                 let raw = serde_json::to_value(&optin).unwrap_or_default();
                 let name_of = |vault_id: &str| {
                     super::local_read::pickup_part::vault_name(&map, &raw, vault_id)
@@ -1984,11 +2001,7 @@ fn worker(config: &CloudConfig, args: &[String]) -> Result<(), CloudError> {
                     super::local_read::pickup_part::current_folder()
                         .ok()
                         .and_then(|root| {
-                            super::local_read::pickup_part::folder_vault(
-                                session.store.data_dir(),
-                                &root,
-                            )
-                            .ok()
+                            super::local_read::pickup_part::folder_vault(&session.store, &root).ok()
                         }),
                     &name_of,
                 );
@@ -2052,7 +2065,7 @@ fn publish_graph(config: &CloudConfig) -> Result<(), CloudError> {
     let cwd = std::env::current_dir().map_err(|e| CloudError::Local(e.to_string()))?;
     let project_root = lean_ctx::core::protocol::detect_project_root_or_cwd(&cwd.to_string_lossy());
     let record = lean_ctx_cloud::resolution::vault_for_root(
-        session.store.data_dir(),
+        &session.store,
         std::path::Path::new(&project_root),
     )?
     .ok_or_else(|| {
@@ -2074,7 +2087,7 @@ fn publish_graph(config: &CloudConfig) -> Result<(), CloudError> {
     );
     if sent.withheld_files > 0 {
         println!(
-            "{} files left out (not admitted as knowledge, or paths LeanCTX Cloud does not take).",
+            "{} files left out (not admitted as knowledge, or paths the Cloud does not take).",
             sent.withheld_files
         );
     }
@@ -2354,6 +2367,17 @@ mod stop_help_tests {
             .collect();
         for banned in ["hive", "lease", "instance", "workspace", "engine"] {
             assert!(!words.iter().any(|w| w == banned), "{banned}");
+        }
+    }
+
+    /// rc4-120: `cloud connect --help` says what `--url` needs, so a person
+    /// meets `[cloud] root_key` before the connect refuses without it.
+    #[test]
+    fn connect_help_names_root_key_for_another_server() {
+        let help = help_for("connect", &["--help".to_owned()]);
+        assert_eq!(help, HELP);
+        for needed in ["--url", "root_key", "[cloud]", "lean-ctx config path"] {
+            assert!(help.contains(needed), "{needed}");
         }
     }
 }

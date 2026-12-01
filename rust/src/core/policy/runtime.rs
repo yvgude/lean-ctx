@@ -844,7 +844,7 @@ fn cloud_filters_only() -> ResolvedPolicy {
     ResolvedPolicy {
         name: "cloud-filters".into(),
         version: "1.0.0".into(),
-        description: "content rules of the installed LeanCTX Cloud filter packs".into(),
+        description: "content rules of the installed LeanCTX filter packs".into(),
         chain: Vec::new(),
         default_read_mode: None,
         allow_tools: None,

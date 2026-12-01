@@ -668,7 +668,9 @@ fn info_labels() -> String {
 
 /// Ledger totals with a 30 s cache: `summarize()` streams the whole JSONL —
 /// fine once, wasteful for per-minute scrapes hitting `/metrics`.
-pub(crate) fn ledger_totals_cached() -> (u64, f64) {
+// pub only for lean-ctx-engine-ext; not public API
+#[doc(hidden)]
+pub fn ledger_totals_cached() -> (u64, f64) {
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
     static CACHE: Mutex<Option<(Instant, (u64, f64))>> = Mutex::new(None);

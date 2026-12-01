@@ -3,7 +3,7 @@
 //! (`.leanctx/decisions/*.toml`, docs/internal/decision-layer.md).
 //!
 //! `check` judges a change file by file and reports only what the change
-//! introduces ([`lean_ctx::core::decisions::check`]). With `--rev A..B` the
+//! introduces ([`lean_ctx_ext::core::decisions::check`]). With `--rev A..B` the
 //! decisions come from the base `A` (a change cannot weaken the rules it is
 //! judged by) and `require_regex` looks for the pattern in tree `B`.
 
@@ -11,7 +11,7 @@ use std::cell::OnceCell;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use lean_ctx::core::decisions::{
+use lean_ctx_ext::core::decisions::{
     self, Check, CheckKind, DECISIONS_DIR, Decision, DecisionSet, OtherFiles, Violation,
 };
 

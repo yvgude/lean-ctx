@@ -33,7 +33,7 @@ Commit `.lean-ctx/policy.toml`. From now on, governance changes are diffs.
 
 Domain packs (health, finance, legal, company-specific) and the
 compliance-framework packs (EU AI Act, ISO 42001, SOC 2) are part of
-LeanCTX Cloud / Enterprise and no longer ship with the Community engine. A pack
+the Cloud / Enterprise and no longer ship with the Community engine. A pack
 that `extends` a former built-in (`healthcare`, `finance-eu`, `soc2-context`,
 `iso42001-aligned`, `eu-ai-act-deployer`) now fails to load with a pointer to
 its tier: switch `extends` to `strict-redaction` and add your own patterns
@@ -106,7 +106,7 @@ lean-ctx policy show project        # the resolved, effective policy
 The engine compiles personal mask/block rules locally. It is free and needs no
 account, license or installed runtime. The resulting policy stays in the existing
 `.lean-ctx/policy.toml`, and existing regex rules remain available. Ready-made
-industry rule sets (for example healthcare or finance) are a LeanCTX Cloud
+industry rule sets (for example healthcare or finance) are a Cloud
 Personal feature; they use the same rule format.
 
 ```json

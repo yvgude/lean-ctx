@@ -18,7 +18,7 @@ impl McpTool for CtxDocTool {
     fn tool_def(&self) -> Tool {
         tool_def(
             "ctx_doc",
-            "Project documentation: pages of sections, bound to code. Stored in the linked LeanCTX Cloud vault, else locally.\n\
+            "Project documentation: pages of sections, bound to code. Stored in the linked Cloud vault, else locally.\n\
              WORKFLOW: action=list or search first, then show slug (outline=true, section=<heading-slug>).\n\
              Reads are offline. action=write slug content='# Title\\n…' creates/revises a page;\n\
              action=edit slug find replace changes one unique stretch; action=note adds an addendum.\n\

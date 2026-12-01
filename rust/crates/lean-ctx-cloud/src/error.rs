@@ -27,7 +27,7 @@ pub enum CloudError {
     /// §8.1). Nothing is charged; monthly quotas are waited out (the outbox
     /// keeps local work), counted ones need a person.
     QuotaExceeded(Box<Quota>),
-    /// The workspace's LeanCTX Cloud storage is full (`403
+    /// The workspace's Cloud storage is full (`403
     /// storage_quota_exceeded`). Waiting does not free it: the background
     /// sync parks the vault until a person frees storage or syncs by hand.
     StorageFull(Box<StorageFull>),
@@ -141,7 +141,7 @@ pub struct InstanceCap {
     pub next_step: Option<NextStep>,
 }
 
-/// A full LeanCTX Cloud storage (`storage_quota_exceeded`), in bytes.
+/// A full Cloud storage (`storage_quota_exceeded`), in bytes.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct StorageFull {
     pub limit: Option<u64>,
@@ -180,10 +180,10 @@ impl NextStep {
     #[must_use]
     pub fn hint(self) -> Option<&'static str> {
         Some(match self {
-            Self::Subscribe => "choose a plan in LeanCTX Cloud",
-            Self::TopUp => "a top-up in LeanCTX Cloud adds more",
+            Self::Subscribe => "choose a plan in the Cloud",
+            Self::TopUp => "a top-up in the Cloud adds more",
             Self::UpgradeTeam => "Team gives every seat its own allowance",
-            Self::AddSeats => "every seat you add in LeanCTX Cloud brings its own allowance",
+            Self::AddSeats => "every seat you add in the Cloud brings its own allowance",
             Self::Contact => "contact us to extend your Enterprise contract",
             Self::Wait => return None,
         })
@@ -318,7 +318,7 @@ pub fn locked_line(reason: &str, plan_word: &str) -> String {
     } else {
         "Your plan has ended".to_string()
     };
-    format!("{what}: {LOCKED_MARK}. Choose a plan in LeanCTX Cloud to sync again.")
+    format!("{what}: {LOCKED_MARK}. Choose a plan in the Cloud to sync again.")
 }
 
 /// The plans that include a feature whose lowest plan is `needed`.
@@ -350,7 +350,7 @@ fn write_plan_need(f: &mut fmt::Formatter<'_>, need: &PlanNeed) -> fmt::Result {
         }
         return match need.plans_url.as_deref().filter(|u| u.starts_with("http")) {
             Some(url) => write!(f, " at {url}, then run `lean-ctx cloud connect`"),
-            None => f.write_str(" in LeanCTX Cloud, then run `lean-ctx cloud connect`"),
+            None => f.write_str(" in the Cloud, then run `lean-ctx cloud connect`"),
         };
     }
     // A locked workspace is one line, whatever the feature (E9).
@@ -361,7 +361,7 @@ fn write_plan_need(f: &mut fmt::Formatter<'_>, need: &PlanNeed) -> fmt::Result {
         // 1.x: the plan does not include Cloud (an engine seat).
         return write!(
             f,
-            "this workspace's plan does not include LeanCTX Cloud here ({PLAN_LIMITS})"
+            "your plan does not include the Cloud on this machine ({PLAN_LIMITS})"
         );
     };
     let plans = need.plan_needed.as_deref().and_then(plans_from);
@@ -384,7 +384,7 @@ fn write_plan_need(f: &mut fmt::Formatter<'_>, need: &PlanNeed) -> fmt::Result {
             }
             write!(
                 f,
-                "{on}; remove or publish a vault in LeanCTX Cloud, or upgrade the plan"
+                "{on}; remove or publish a vault in the Cloud, or upgrade the plan"
             )
         }
         other => {
@@ -709,7 +709,7 @@ fn permit_line(refusal: TaskRefusal, detail: &CloudErrorDetailV1) -> Option<Stri
         });
     match check {
         PermitCheck::Presence => line.push_str(
-            " [check: presence] Run `lean-ctx cloud bus relay --for 30`: it says who this machine announced, or why an agent is missing. LeanCTX Cloud keeps an agent present only while a relay stays connected (the daemon's), so claim while it runs.",
+            " [check: presence] Run `lean-ctx cloud bus relay --for 30`: it says who this machine announced, or why an agent is missing. The Cloud keeps an agent present only while a relay stays connected (the daemon's), so claim while it runs.",
         ),
         PermitCheck::Role => line.push_str(" [check: role]"),
         PermitCheck::Unknown => {}
@@ -1163,10 +1163,10 @@ impl CloudError {
 impl fmt::Display for CloudError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Offline(why) => write!(f, "LeanCTX Cloud is not reachable ({why})"),
-            Self::NotConnected => f.write_str("not connected to LeanCTX Cloud (run `lean-ctx cloud connect`)"),
+            Self::Offline(why) => write!(f, "The Cloud is not reachable ({why})"),
+            Self::NotConnected => f.write_str("not connected to the Cloud (run `lean-ctx cloud connect`)"),
             Self::Unauthorized => f.write_str(
-                "LeanCTX Cloud does not accept this instance any more (run `lean-ctx cloud connect` again)",
+                "The Cloud does not accept this instance any more (run `lean-ctx cloud connect` again)",
             ),
             Self::PlanRequired(need) => {
                 write_plan_need(f, need)?;
@@ -1179,12 +1179,12 @@ impl fmt::Display for CloudError {
             Self::InstanceLimit(cap) => write_instance_cap(f, cap),
             Self::QuotaExceeded(q) => write_quota(f, q),
             Self::StorageFull(s) => {
-                f.write_str("this workspace's LeanCTX Cloud storage is full")?;
+                f.write_str("this workspace's Cloud storage is full")?;
                 if let (Some(used), Some(limit)) = (s.used, s.limit) {
                     write!(f, " ({} of {})", bytes_text(used), bytes_text(limit))?;
                 }
                 f.write_str(
-                    "; nothing is charged for more; uploads stop until storage frees (remove vaults or files in LeanCTX Cloud)",
+                    "; nothing is charged for more; uploads stop until storage frees (remove vaults or files in the Cloud)",
                 )?;
                 write_hint(f, s.next_step)
             }
@@ -1192,7 +1192,7 @@ impl fmt::Display for CloudError {
                 retry_after,
                 per_hour,
             } => {
-                f.write_str("LeanCTX Cloud's upload allowance for this hour is used up")?;
+                f.write_str("The Cloud's upload allowance for this hour is used up")?;
                 if let Some(per_hour) = per_hour {
                     write!(f, " ({} per hour)", bytes_text(*per_hour))?;
                 }
@@ -1203,7 +1203,7 @@ impl fmt::Display for CloudError {
                 f.write_str(" (a large first sync can take a few hours)")
             }
             Self::PolicyDenied(d) => {
-                f.write_str("LeanCTX Cloud policy refuses this")?;
+                f.write_str("Cloud policy refuses this")?;
                 if let Some(member) = &d.member {
                     write!(f, " ({member}")?;
                     if let Some(level) = &d.level {
@@ -1214,16 +1214,16 @@ impl fmt::Display for CloudError {
                 match &d.action {
                     Some(action) => write!(
                         f,
-                        "; a person does this on the LeanCTX Cloud web ({})",
+                        "; a person does this on the Cloud website ({})",
                         action.replace('_', " ")
                     ),
                     None => f.write_str(
-                        "; it is not retried until an admin changes the policy in LeanCTX Cloud",
+                        "; it is not retried until an admin changes the policy in the Cloud",
                     ),
                 }
             }
             Self::LeaseLapsed => {
-                f.write_str("the LeanCTX Cloud lease has lapsed (run `lean-ctx cloud connect` again)")
+                f.write_str("the Cloud lease has lapsed (run `lean-ctx cloud connect` again)")
             }
             Self::Revoked(r) => {
                 f.write_str("this instance was revoked by ")?;
@@ -1236,7 +1236,7 @@ impl fmt::Display for CloudError {
                 }
                 f.write_str("; reconnect with `lean-ctx cloud connect` after an admin allows it")
             }
-            Self::Forbidden => f.write_str("LeanCTX Cloud does not allow this for your account"),
+            Self::Forbidden => f.write_str("The Cloud does not allow this for your account"),
             Self::Vetoed => f.write_str("a workspace veto bars it until the veto is lifted"),
             Self::UploadDisabled(kind) => match kind {
                 CloudUploadKind::Metrics => {
@@ -1249,14 +1249,14 @@ impl fmt::Display for CloudError {
                     f.write_str("the workspace has switched this upload off")
                 }
             },
-            Self::NotFound => f.write_str("LeanCTX Cloud does not know that item"),
+            Self::NotFound => f.write_str("The Cloud does not know that item"),
             Self::FeatureDisabled { feature } => match feature.as_deref() {
                 Some("instance_metrics") | None => f.write_str(
-                    "this LeanCTX Cloud server has switched off instance metrics; nothing was sent",
+                    "this Cloud server has switched off instance metrics; nothing was sent",
                 ),
                 Some(other) => write!(
                     f,
-                    "this LeanCTX Cloud server has switched off {}; nothing was sent",
+                    "this Cloud server has switched off {}; nothing was sent",
                     other.replace('_', " ")
                 ),
             },
@@ -1266,14 +1266,14 @@ impl fmt::Display for CloudError {
                 }
                 _ => f.write_str("knowledge moved on"),
             },
-            Self::ScreeningBlocked => f.write_str("LeanCTX Cloud screening refused the content"),
+            Self::ScreeningBlocked => f.write_str("Cloud screening refused the content"),
             Self::UpgradeRequired { min } => match min {
-                Some(min) => write!(f, "LeanCTX Cloud needs lean-ctx {min} or newer (run `lean-ctx update`)"),
-                None => f.write_str("LeanCTX Cloud needs a newer lean-ctx (run `lean-ctx update`)"),
+                Some(min) => write!(f, "The Cloud needs lean-ctx {min} or newer (run `lean-ctx update`)"),
+                None => f.write_str("The Cloud needs a newer lean-ctx (run `lean-ctx update`)"),
             },
             Self::RateLimited { retry_after } => match retry_after {
-                Some(s) => write!(f, "LeanCTX Cloud asks to retry in {s} s"),
-                None => f.write_str("LeanCTX Cloud asks to retry later"),
+                Some(s) => write!(f, "The Cloud asks to try again in {s} s"),
+                None => f.write_str("The Cloud asks to try again later"),
             },
             Self::DeviceFlow(why) => write!(f, "connection not approved: {why}"),
             Self::TrialUnsupported { origin } => write!(
@@ -1301,7 +1301,7 @@ impl fmt::Display for CloudError {
                     None => write!(f, "{refusal}"),
                 }
             }
-            Self::Server { status, code } => write!(f, "LeanCTX Cloud answered {status} ({code})"),
+            Self::Server { status, code } => write!(f, "The Cloud answered {status} ({code})"),
         }
     }
 }
@@ -1313,7 +1313,7 @@ pub const CODE_EXPIRED: &str =
     "the code expired before it was approved; run `lean-ctx cloud connect` again for a new one";
 
 /// A `--trial` device code that ran out ([`CloudError::for_trial`]).
-pub const TRIAL_CODE_EXPIRED: &str = "the code expired before it was approved. If the browser said this address already had its trial, choose a plan in LeanCTX Cloud, then run `lean-ctx cloud connect`; otherwise run `lean-ctx cloud connect --trial` again for a new code";
+pub const TRIAL_CODE_EXPIRED: &str = "the code expired before it was approved. If the browser said this address already had its trial, choose a plan in the Cloud, then run `lean-ctx cloud connect`; otherwise run `lean-ctx cloud connect --trial` again for a new code";
 
 /// A device code the person refused in the browser.
 pub const CODE_DENIED: &str =
@@ -1383,7 +1383,7 @@ impl CloudError {
 /// Where a person frees or recovers an engine slot (P7): the recovery
 /// route (`POST /api/v1/orgs/{o}/instances/{id}/recover`, owner with a
 /// second factor) is on the web only.
-pub const RECOVER_HINT: &str = "for a lost or broken device, recover its slot now on the LeanCTX Cloud web (Hosts › Recover the slot now, with your second factor; once per 30 days)";
+pub const RECOVER_HINT: &str = "for a lost or broken device, recover its slot now on the Cloud website (Hosts › Recover the slot now, with your second factor; once per 30 days)";
 
 /// The head of a full host count, in the web's words (rc4-58, rc4-62).
 fn host_cap_head(resource: &str) -> Option<&'static str> {
@@ -1463,7 +1463,7 @@ fn write_quota(f: &mut fmt::Formatter<'_>, q: &Quota) -> fmt::Result {
         "registered_instances" => write!(f, "; {FREE_REGISTERED}, or upgrade the plan")?,
         "connected_instances" => write!(f, "; {FREE_CONNECTED}")?,
         "private_vaults" => {
-            f.write_str("; remove or publish a vault in LeanCTX Cloud, or upgrade the plan")?;
+            f.write_str("; remove or publish a vault in the Cloud, or upgrade the plan")?;
         }
         // Model credit holds like a monthly quota (mz6) but queues no upload.
         "model_credit_usd_micros" => {}
@@ -1540,7 +1540,7 @@ mod tests {
         assert_eq!(refused.event_code(), "trial_used");
         assert_eq!(
             refused.to_string(),
-            "this address already had its Personal trial; no second trial starts. Choose a plan in LeanCTX Cloud, then run `lean-ctx cloud connect`"
+            "this address already had its Personal trial; no second trial starts. Choose a plan in the Cloud, then run `lean-ctx cloud connect`"
         );
         assert_eq!(
             refused
@@ -1556,7 +1556,7 @@ mod tests {
         );
         assert_eq!(
             hostile.to_string(),
-            "this address already had its Personal trial; no second trial starts. Choose a plan in LeanCTX Cloud, then run `lean-ctx cloud connect`"
+            "this address already had its Personal trial; no second trial starts. Choose a plan in the Cloud, then run `lean-ctx cloud connect`"
         );
         // An ordinary plan refusal keeps its own code.
         let plain = CloudError::from_response(
@@ -1574,7 +1574,7 @@ mod tests {
         )
     }
 
-    const NO_PAGE: &str = "this address already had its Personal trial; no second trial starts. Choose a plan in LeanCTX Cloud, then run `lean-ctx cloud connect`";
+    const NO_PAGE: &str = "this address already had its Personal trial; no second trial starts. Choose a plan in the Cloud, then run `lean-ctx cloud connect`";
 
     /// An absolute plans page is shown only on the origin of the Cloud
     /// that answered; another host, port or scheme is dropped.
@@ -1656,11 +1656,7 @@ mod tests {
         let expired = CloudError::DeviceFlow(CODE_EXPIRED.into()).for_trial();
         assert_eq!(expired, CloudError::DeviceFlow(TRIAL_CODE_EXPIRED.into()));
         assert_eq!(expired.event_code(), "expired");
-        assert!(
-            expired
-                .to_string()
-                .contains("choose a plan in LeanCTX Cloud")
-        );
+        assert!(expired.to_string().contains("choose a plan in the Cloud"));
         assert!(
             !expired
                 .to_string()
@@ -1878,7 +1874,7 @@ mod tests {
         );
         assert_eq!(
             error.to_string(),
-            "all hosts that may be connected at once are connected (4 of 4: 2 seats, 2 per seat); to free one, disconnect a host (`lean-ctx cloud disconnect` on that machine), or upgrade the plan; every seat you add in LeanCTX Cloud brings its own allowance"
+            "all hosts that may be connected at once are connected (4 of 4: 2 seats, 2 per seat); to free one, disconnect a host (`lean-ctx cloud disconnect` on that machine), or upgrade the plan; every seat you add in the Cloud brings its own allowance"
         );
         assert!(!error.is_transient());
         let personal = CloudError::from_response(
@@ -1918,7 +1914,7 @@ mod tests {
         );
         assert_eq!(
             error.to_string(),
-            "this workspace's LeanCTX Cloud storage is full (1 GiB of 1 GiB); nothing is charged for more; uploads stop until storage frees (remove vaults or files in LeanCTX Cloud); Team gives every seat its own allowance"
+            "this workspace's Cloud storage is full (1 GiB of 1 GiB); nothing is charged for more; uploads stop until storage frees (remove vaults or files in the Cloud); Team gives every seat its own allowance"
         );
         assert!(!error.to_string().contains("unknown"));
         // Without the byte fields, `limit`/`used` stand in; an unknown next
@@ -1961,7 +1957,7 @@ mod tests {
         );
         assert_eq!(
             error.to_string(),
-            "LeanCTX Cloud's upload allowance for this hour is used up (256 MiB per hour); the rest goes out in 1200 s (a large first sync can take a few hours)"
+            "The Cloud's upload allowance for this hour is used up (256 MiB per hour); the rest goes out in 1200 s (a large first sync can take a few hours)"
         );
         // A huge wait is capped on the way in, like every retry_after_s.
         let huge = CloudError::from_response(
@@ -1990,7 +1986,7 @@ mod tests {
         );
         assert_eq!(
             quota("model_credit_usd_micros", 8_000_000, "top_up"),
-            "this workspace has used all its model credit ($8.00 of $8.00); nothing is charged for more; a top-up in LeanCTX Cloud adds more"
+            "this workspace has used all its model credit ($8.00 of $8.00); nothing is charged for more; a top-up in the Cloud adds more"
         );
         assert!(
             quota("registered_instances", 3, "contact")
@@ -2045,7 +2041,7 @@ mod tests {
         );
         assert_eq!(
             locked.to_string(),
-            "Your Personal trial has ended: this workspace is locked (read and export only). Choose a plan in LeanCTX Cloud to sync again."
+            "Your Personal trial has ended: this workspace is locked (read and export only). Choose a plan in the Cloud to sync again."
         );
     }
 
@@ -2133,7 +2129,7 @@ mod tests {
         let permit = |check: &str, agent_role: Option<&str>| permit_said(check, agent_role, "");
         assert_eq!(
             permit("presence", None),
-            "task #7: this agent is not on the bus: its session (or the relay) must be running and announce it with the task's role (the task needs role backend) [check: presence] Run `lean-ctx cloud bus relay --for 30`: it says who this machine announced, or why an agent is missing. LeanCTX Cloud keeps an agent present only while a relay stays connected (the daemon's), so claim while it runs."
+            "task #7: this agent is not on the bus: its session (or the relay) must be running and announce it with the task's role (the task needs role backend) [check: presence] Run `lean-ctx cloud bus relay --for 30`: it says who this machine announced, or why an agent is missing. The Cloud keeps an agent present only while a relay stays connected (the daemon's), so claim while it runs."
         );
         assert_eq!(
             permit("role", Some("web")),
@@ -2151,7 +2147,7 @@ mod tests {
                 None,
                 "Agent coder-1 is not on the bus: this task needs it present with role backend. Start its session (or the relay) and claim again."
             ),
-            "task #7: Agent coder-1 is not on the bus: this task needs it present with role backend. Start its session (or the relay) and claim again. [check: presence] Run `lean-ctx cloud bus relay --for 30`: it says who this machine announced, or why an agent is missing. LeanCTX Cloud keeps an agent present only while a relay stays connected (the daemon's), so claim while it runs."
+            "task #7: Agent coder-1 is not on the bus: this task needs it present with role backend. Start its session (or the relay) and claim again. [check: presence] Run `lean-ctx cloud bus relay --for 30`: it says who this machine announced, or why an agent is missing. The Cloud keeps an agent present only while a relay stays connected (the daemon's), so claim while it runs."
         );
         assert_eq!(
             permit_said(
@@ -2313,7 +2309,7 @@ mod tests {
         assert!(!repos.to_string().contains("engine"));
         assert_eq!(
             repos.to_string(),
-            "this workspace has used all its vaults (3 of 3); more are included in Personal, Team and Enterprise; this workspace has no plan; remove or publish a vault in LeanCTX Cloud, or upgrade the plan"
+            "this workspace has used all its vaults (3 of 3); more are included in Personal, Team and Enterprise; this workspace has no plan; remove or publish a vault in the Cloud, or upgrade the plan"
         );
 
         // Any other feature: the service's words (a company comes with Enterprise).
@@ -2356,11 +2352,11 @@ mod tests {
         let error = CloudError::from_response(402, &body).with_plan(CloudPlan::NoPlan);
         assert_eq!(
             error.to_string(),
-            "this workspace's plan does not include LeanCTX Cloud here (Personal up to 3 hosts registered, up to 2 connected at once; Team and Enterprise up to 3 hosts registered, up to 2 connected at once per seat)"
+            "your plan does not include the Cloud on this machine (Personal up to 3 hosts registered, up to 2 connected at once; Team and Enterprise up to 3 hosts registered, up to 2 connected at once per seat)"
         );
         assert!(
             matches!(&error, CloudError::PlanRequired(need) if need.plan.is_none()),
-            "a 1.x refusal is about LeanCTX Cloud itself, not a feature of the plan"
+            "a 1.x refusal is about the Cloud itself, not a feature of the plan"
         );
     }
 
@@ -2374,7 +2370,7 @@ mod tests {
             }
             CloudError::from_response(402, &body)
         };
-        let trial = "Your Personal trial has ended: this workspace is locked (read and export only). Choose a plan in LeanCTX Cloud to sync again.";
+        let trial = "Your Personal trial has ended: this workspace is locked (read and export only). Choose a plan in the Cloud to sync again.";
         for feature in [None, Some("read_only")] {
             let e = locked("trial_ended", feature, "personal");
             assert_eq!(e.to_string(), trial);
@@ -2387,11 +2383,11 @@ mod tests {
         }
         assert_eq!(
             locked("plan_ended", Some("read_only"), "team").to_string(),
-            "Your plan has ended: this workspace is locked (read and export only). Choose a plan in LeanCTX Cloud to sync again."
+            "Your plan has ended: this workspace is locked (read and export only). Choose a plan in the Cloud to sync again."
         );
         assert_eq!(
             locked("trial_ended", None, "team").to_string(),
-            "Your Team trial has ended: this workspace is locked (read and export only). Choose a plan in LeanCTX Cloud to sync again."
+            "Your Team trial has ended: this workspace is locked (read and export only). Choose a plan in the Cloud to sync again."
         );
         // no_plan is not a lock of an ended plan: the feature's words stay.
         let no_plan = locked("no_plan", None, "personal");

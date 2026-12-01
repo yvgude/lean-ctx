@@ -21,7 +21,7 @@ pub(super) fn get_route(
 fn architecture() -> (&'static str, &'static str, String) {
     let root = detect_project_root_for_dashboard();
     let project = super::project_basename(&root);
-    let open = match lean_ctx::core::graph_coordinator::get_or_start_build(&root) {
+    let open = match lean_ctx_ext::core::graph_coordinator::get_or_start_build(&root) {
         Ok(open) => open,
         // The building answer, plus the report fields a reader renders.
         Err(progress) => {
@@ -54,7 +54,7 @@ fn compute_report(
     root: &str,
     project: &str,
 ) -> String {
-    let community = lean_ctx::core::community::detect_communities_for_provider(gp, root);
+    let community = lean_ctx_ext::core::community::detect_communities_for_provider(gp, root);
     let community_map = community.assignment_min_size(2);
     let all_edges = gp.edges();
     let file_count = gp.file_count();
@@ -69,11 +69,14 @@ fn compute_report(
         .collect();
     let isolated = file_count - connected.len().min(file_count);
 
-    let god_nodes = lean_ctx::core::graph_analysis::compute_god_nodes(&all_edges, 10);
-    let import_cycles = lean_ctx::core::graph_analysis::find_import_cycles(&all_edges, 20);
-    let bridges = lean_ctx::core::graph_analysis::compute_bridge_centrality(&all_edges, 10);
-    let surprising =
-        lean_ctx::core::graph_analysis::find_surprising_connections(&all_edges, &community_map, 10);
+    let god_nodes = lean_ctx_ext::core::graph_analysis::compute_god_nodes(&all_edges, 10);
+    let import_cycles = lean_ctx_ext::core::graph_analysis::find_import_cycles(&all_edges, 20);
+    let bridges = lean_ctx_ext::core::graph_analysis::compute_bridge_centrality(&all_edges, 10);
+    let surprising = lean_ctx_ext::core::graph_analysis::find_surprising_connections(
+        &all_edges,
+        &community_map,
+        10,
+    );
 
     // Language breakdown from file entries.
     let mut lang_counts: HashMap<String, usize> = HashMap::new();
@@ -90,7 +93,7 @@ fn compute_report(
         .iter()
         .filter(|c| c.files.len() >= 2)
         .count();
-    let mut comms: Vec<&lean_ctx::core::community::Community> = community
+    let mut comms: Vec<&lean_ctx_ext::core::community::Community> = community
         .communities
         .iter()
         .filter(|c| c.files.len() >= 2)
@@ -134,11 +137,11 @@ fn render_markdown(
     community_count: usize,
     modularity: f64,
     langs: &[(String, usize)],
-    comms: &[&lean_ctx::core::community::Community],
-    god_nodes: &[lean_ctx::core::graph_analysis::GodNode],
-    bridges: &lean_ctx::core::graph_analysis::BridgeCentrality,
-    import_cycles: &[lean_ctx::core::graph_analysis::ImportCycle],
-    surprising: &[lean_ctx::core::graph_analysis::SurprisingConnection],
+    comms: &[&lean_ctx_ext::core::community::Community],
+    god_nodes: &[lean_ctx_ext::core::graph_analysis::GodNode],
+    bridges: &lean_ctx_ext::core::graph_analysis::BridgeCentrality,
+    import_cycles: &[lean_ctx_ext::core::graph_analysis::ImportCycle],
+    surprising: &[lean_ctx_ext::core::graph_analysis::SurprisingConnection],
 ) -> String {
     let base = |p: &str| -> String { p.rsplit('/').next().unwrap_or(p).to_string() };
     let orphan_rate = if file_count > 0 {
@@ -184,7 +187,7 @@ fn render_markdown(
         let mut kinds: Vec<(&&str, &usize)> = edge_stats.iter().collect();
         kinds.sort_by(|a, b| b.1.cmp(a.1));
         for (kind, count) in kinds {
-            let conf = lean_ctx::core::graph_analysis::edge_confidence(kind, 1.0);
+            let conf = lean_ctx_ext::core::graph_analysis::edge_confidence(kind, 1.0);
             let _ = writeln!(md, "| {kind} | {count} | {conf:.2} |");
         }
         let _ = writeln!(md);

@@ -67,7 +67,7 @@ pub fn cmd_profile(args: &[String]) {
 /// Read-only: scans the repo, prints a recommended profile + settings and the
 /// exact commands to apply them. Never writes config.
 fn cmd_profile_suggest(args: &[String]) {
-    use lean_ctx::core::profile_suggest;
+    use lean_ctx_ext::core::profile_suggest;
 
     let root = super::common::detect_project_root(args);
     let signals = profile_suggest::analyze(&root);
@@ -86,8 +86,8 @@ fn cmd_profile_suggest(args: &[String]) {
 }
 
 fn render_profile_suggestion(
-    signals: &lean_ctx::core::profile_suggest::RepoSignals,
-    suggestion: &lean_ctx::core::profile_suggest::Suggestion,
+    signals: &lean_ctx_ext::core::profile_suggest::RepoSignals,
+    suggestion: &lean_ctx_ext::core::profile_suggest::Suggestion,
 ) {
     const BOLD: &str = "\x1b[1m";
     const DIM: &str = "\x1b[2m";

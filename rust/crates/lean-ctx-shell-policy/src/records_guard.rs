@@ -55,14 +55,23 @@ const KNOWN_ENTRIES: &[&str] = &[
     "app-launch.key",
 ];
 
-/// Reserved words a command may start with.
+/// Reserved words a command may start with. `time` is one too, but it takes
+/// options (`time -p`), so it is read as a wrapper ([`Env::peel`],
+/// [`stage_program`]) and skipped with them (gh-2272).
 const RESERVED: &[&str] = &[
-    "if", "then", "else", "elif", "fi", "do", "done", "while", "until", "!", "{", "}", "time",
-    "esac", "coproc",
+    "if", "then", "else", "elif", "fi", "do", "done", "while", "until", "!", "{", "}", "esac",
+    "coproc",
 ];
 
-/// Programs that print names, not contents.
-const NAME_ONLY: &[&str] = &["ls", "echo", "printf", "basename", "dirname"];
+/// Programs that print names or metadata, not contents.
+const NAME_ONLY: &[&str] = &[
+    "ls", "echo", "printf", "basename", "dirname", "stat", "lsof",
+];
+/// Filters that, given only options, read nothing but their standard input:
+/// they cannot open the files whose names reach them (gh-2272). An option
+/// reading names from the input (`wc --files0-from=-`) makes them a
+/// consumer again.
+const STDIN_FILTERS: &[&str] = &["wc", "head", "tail", "sort", "uniq", "nl", "tr"];
 /// Programs that list names below a directory.
 const LISTERS: &[&str] = &[
     "find", "fd", "fdfind", "tree", "du", "locate", "mlocate", "plocate",
@@ -1801,7 +1810,18 @@ impl Env<'_> {
         for word in &st.heredocs {
             self.eval_subs(&word.parts)?;
         }
-        let mut k = 0;
+        // Assignments may follow a reserved word (`do n=$(ls $d)`,
+        // `then x=…`): skip those first (gh-2272).
+        let mut k = st
+            .words
+            .iter()
+            .position(|w| {
+                !self
+                    .rword(w)
+                    .lit()
+                    .is_some_and(|t| RESERVED.contains(&t.as_str()))
+            })
+            .unwrap_or(st.words.len());
         while let Some((name, value)) = st.words.get(k).and_then(|w| assignment(&w.parts)) {
             let alts = self.resolve(value);
             let word = self.rword(&st.words[k]);
@@ -1947,11 +1967,7 @@ impl Env<'_> {
         if self.depth > MAX_DEPTH {
             return Err(words.first().map(|w| w.raw.clone()).unwrap_or_default());
         }
-        let start = words
-            .iter()
-            .position(|w| !w.lit().is_some_and(|t| RESERVED.contains(&t.as_str())))
-            .unwrap_or(words.len());
-        let words = &words[start..];
+        let words = &words[leading_keywords(words)..];
         let cwds = self.cwds.clone();
         let Some(first) = words.first() else {
             return Ok(());
@@ -2046,7 +2062,8 @@ impl Env<'_> {
             || FEEDERS.contains(&program.as_str())
             || STRUCTURAL.contains(&program.as_str())
             || SHELLS.contains(&program.as_str())
-            || program == "eval";
+            || program == "eval"
+            || stdin_filter_only(&program, args);
         if literal.is_none() || !known {
             self.consumer = true;
         }
@@ -2803,6 +2820,49 @@ fn extend_cwds(cwds: &mut Vec<Pat>, dir: &RWord) {
             cwds.push(p);
         }
     }
+}
+
+/// How many words before a command's program are reserved words, the
+/// `time` keyword and its options (`then time -p ls`) included (gh-2272).
+fn leading_keywords(words: &[RWord]) -> usize {
+    let mut at = 0;
+    while let Some(t) = words.get(at).and_then(RWord::lit) {
+        if RESERVED.contains(&t.as_str()) {
+            at += 1;
+        } else if t == "time" {
+            at += 1;
+            while words
+                .get(at)
+                .and_then(RWord::lit)
+                .is_some_and(|o| o.starts_with('-'))
+            {
+                at += 1;
+            }
+        } else {
+            break;
+        }
+    }
+    at
+}
+
+/// Whether `program` with `args` is a [`STDIN_FILTERS`] filter given only
+/// literal options (and the numbers some take: `head -n 5`), none of which
+/// reads names from its input or carries a path (`sort --random-source=F`).
+/// `tr` takes character sets, never files.
+fn stdin_filter_only(program: &str, args: &[RWord]) -> bool {
+    STDIN_FILTERS.contains(&program)
+        && args.iter().all(|a| {
+            a.lit().is_some_and(|t| {
+                let long = t.split('=').next().unwrap_or_default();
+                let option = t.len() > 1
+                    && t.starts_with('-')
+                    && !t.contains(['=', '/', '~'])
+                    && !(long.len() > 2 && "--files0-from".starts_with(long));
+                program == "tr"
+                    || option
+                    || (!t.is_empty() && t.chars().all(|c| c.is_ascii_digit()))
+            })
+        })
 }
 
 /// The program a pipeline stage runs, read from its literal words.

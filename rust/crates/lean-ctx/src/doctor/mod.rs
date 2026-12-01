@@ -40,7 +40,7 @@ pub use report::{HealthCheck, HealthLevel, HealthReport, health_report};
 ///
 /// # Errors
 /// Propagates any repair-step failure (e.g. an unwritable data directory).
-pub fn run_fix_report() -> Result<lean_ctx::core::setup_report::SetupReport, String> {
+pub fn run_fix_report() -> Result<lean_ctx_ext::core::setup_report::SetupReport, String> {
     fix::fix_report()
 }
 
@@ -123,13 +123,13 @@ fn cloud_sync_outcome(cloud_connected: bool, autostart: &DaemonAutostart) -> Opt
         DaemonAutostart::On(_) => Some(Outcome {
             ok: true,
             line: format!(
-                "{BOLD}LeanCTX Cloud sync{RST}  {GREEN}in the background (supervised daemon){RST}"
+                "{BOLD}Cloud sync{RST}  {GREEN}in the background (supervised daemon){RST}"
             ),
         }),
         DaemonAutostart::Off => Some(Outcome {
             ok: false,
             line: format!(
-                "{BOLD}LeanCTX Cloud sync{RST}  {YELLOW}needs a supervised daemon{RST}  {DIM}(run: lean-ctx daemon enable){RST}"
+                "{BOLD}Cloud sync{RST}  {YELLOW}needs a supervised daemon{RST}  {DIM}(run: lean-ctx daemon enable){RST}"
             ),
         }),
         DaemonAutostart::Unsupported => None,
@@ -381,9 +381,12 @@ fn request_ledger_outcomes(
     snapshots
         .iter()
         .map(|snapshot| {
+            // #2279: a handler thread its request stopped waiting for still
+            // holds a blocking-pool slot; that is stuck too.
             let stuck = snapshot
                 .oldest_pending_age(now_ms)
-                .is_some_and(|age| age >= STUCK_REQUEST_AFTER);
+                .is_some_and(|age| age >= STUCK_REQUEST_AFTER)
+                || snapshot.orphaned_handlers > 0;
             let colour = if stuck { YELLOW } else { DIM };
             Outcome {
                 ok: !stuck,
@@ -1638,6 +1641,8 @@ mod tests {
             last_initialize: None,
             current_phase: None,
             observations: lean_ctx::core::events::DetachedObservationStats::default(),
+            orphaned_handlers: 0,
+            oldest_orphaned_handler: None,
         };
         let lines = request_ledger_outcomes(std::slice::from_ref(&snapshot), now);
         assert_eq!(lines.len(), 1);
@@ -1665,9 +1670,33 @@ mod tests {
             oldest_pending: None,
             ..snapshot
         };
-        let lines = request_ledger_outcomes(&[idle], now);
+        let lines = request_ledger_outcomes(std::slice::from_ref(&idle), now);
         assert!(lines[0].ok);
-        assert!(strip_ansi(&lines[0].line).contains("oldest pending none"));
+        let line = strip_ansi(&lines[0].line);
+        assert!(line.contains("oldest pending none"), "{line}");
+        assert!(
+            !line.contains("orphaned"),
+            "no orphan suffix when none: {line}"
+        );
+
+        // #2279: an idle server with a handler thread nobody waits for any
+        // more is flagged, with the count and the oldest one's age.
+        let orphaned = RequestLedgerSnapshot {
+            orphaned_handlers: 2,
+            oldest_orphaned_handler: Some(lean_ctx::core::request_ledger::OrphanedHandler {
+                method: "tools/call:ctx_search".into(),
+                started_at_ms: now - 300_000,
+                orphaned_at_ms: now - 180_000,
+            }),
+            ..idle
+        };
+        let lines = request_ledger_outcomes(&[orphaned], now);
+        let line = strip_ansi(&lines[0].line);
+        assert!(!lines[0].ok, "an orphaned handler is flagged: {line}");
+        assert!(
+            line.contains("orphaned handlers 2 (oldest tools/call:ctx_search 3m since abandoned)"),
+            "{line}"
+        );
     }
 
     /// Owner decision 02.11.: services this instance did not record are

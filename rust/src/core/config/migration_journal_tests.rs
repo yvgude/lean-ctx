@@ -249,6 +249,18 @@ fn pause_marker_is_keyed_by_config_path() {
 
     // The real config migrates; only its marker goes.
     load_and_migrate("terse_agent = \"full\"\n");
+    // Windows CI twice refused the config replace here (write-refused) after
+    // the journal was written: a scanner held the freshly written temp config
+    // longer than the one-second retry in `windows_move`. The product answer
+    // to that is the documented one — the interrupted journal resumes on the
+    // next command — so the test takes that next command once.
+    if cfg!(windows)
+        && super::config_migration_pause_status(&path)
+            .is_some_and(|pause| pause.label == "write-refused")
+    {
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        load_and_migrate("terse_agent = \"full\"\n");
+    }
     assert_migration_persisted(&path);
     assert!(!marker.exists());
     assert!(other_marker.exists());

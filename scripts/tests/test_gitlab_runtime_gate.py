@@ -80,7 +80,8 @@ CHEAP_GATE_NEEDS = [
     ("ip-boundary-skill-installed", True),
     ("scope-register", True),
 ]
-V4_RUNTIME_NEEDS = CHEAP_GATE_NEEDS + [("v4-provenance", False)]
+# Not v4-provenance (24.11.): it runs beside the suite, not in front of it.
+V4_RUNTIME_NEEDS = CHEAP_GATE_NEEDS
 # On merge requests the cheap gates run inside `lint` (owner 20.11.), which
 # mr-quick and mr-lint need (optional only where `lint` does not run).
 MR_GATE_NEEDS = [("lint", True)]
@@ -218,6 +219,10 @@ class GitLabRuntimeGateTests(unittest.TestCase):
         # The instrumented build stays inside the slot target and is removed.
         self.assertIn('export CARGO_TARGET_DIR="$CI_TARGET_DIR/coverage/target"', cov)
         self.assertEqual(cov.count('rm -rf --one-file-system -- "$CI_TARGET_DIR/coverage"'), 3)
+        # It runs after the build-path switch too: the fixed target is accepted
+        # by the job user's guard and cleaned by the after_script.
+        self.assertIn('/builds/.ci-cache/*/target/|/ci-build/target/) ;;', cov)
+        self.assertIn('/builds/.ci-cache/*/target|/ci-build/target) rm -rf', cov)
         self.assertIn('P5_TEST_SELECT: "1"\n', self.config)
         # mr-quick uses the map only behind the switch, and never fails on it.
         self.assertIn('if test "${P5_TEST_SELECT:-0}" = 1 || test "$select_mode" = enforce; then', self.quick)
@@ -339,11 +344,69 @@ class GitLabRuntimeGateTests(unittest.TestCase):
         check = 'cargo +stable check --locked --workspace 2>&1 | tee "$CI_PROJECT_DIR/runtime-evidence/check-default.log"'
         # Plus mr-lint's type check in fast MR mode (instead of clippy there),
         # which v4-runtime repeats so the warm farm carries its fingerprints.
-        self.assertEqual(self.config.count("cargo +stable check"), 3)
+        # The nightly Windows cross-check is another target and feature set,
+        # not a second default-feature check.
+        self.assertEqual(self.config.count("cargo +stable check --locked --workspace"), 3)
         self.assertEqual(self.lint.count("cargo +stable check"), 1)
         self.assertIn(check, self.job)
         self.assertNotIn("--features", check)
         self.assertLess(self.job.index("cargo +stable test --locked --doc"), self.job.index(check))
+
+    def test_windows_is_cross_checked_nightly(self):
+        # Windows cross-check (owner 19.11., split out of !484) in the
+        # scheduled v4-runtime (every 6 hours on main) and its Weave bisect
+        # replay: before the GitHub sync, never on a land or a merge request
+        # (lean pipelines), with the command of the Windows step of
+        # scripts/preflight.sh.
+        check = ("RUSTFLAGS=-Dwarnings cargo +stable check --locked --target x86_64-pc-windows-gnu"
+                 " --lib --tests --no-default-features --features tree-sitter,embeddings,http-server,secure-update"
+                 ' 2>&1 | tee "$CI_PROJECT_DIR/runtime-evidence/windows-check.log"')
+        preflight = (ROOT / "scripts/preflight.sh").read_text(encoding="utf-8")
+        self.assertIn('WIN_TARGET="x86_64-pc-windows-gnu"', preflight)
+        self.assertIn('WIN_FEATURES="tree-sitter,embeddings,http-server,secure-update"', preflight)
+        self.assertEqual(self.config.count(check), 1)
+        gate = ('ci_win_check=false\n'
+                '          case "$CI_PIPELINE_SOURCE:${CI_COMMIT_BRANCH:-}" in schedule:*|api:weave-bisect/*) ci_win_check=true;; esac\n'
+                '          if test "$ci_win_check" = true; then\n')
+        kept = ("            win_rc=0\n            " + check + " || win_rc=$?\n"
+                '            echo "$win_rc" > "$CI_PROJECT_DIR/runtime-evidence/windows-check.rc"\n          fi\n')
+        self.assertIn(gate + kept, self.job)
+        # Weave's schedule bisect replays v4-runtime as an API pipeline with
+        # WEAVE_SCHEDULE_BISECT=1, so a red scheduled Windows check bisects.
+        bisect = job_text(self.config, "weave-bisect-v4-runtime")
+        self.assertIn("  extends:\n    - v4-runtime\n", bisect)
+        self.assertIn('$CI_PIPELINE_SOURCE == "api" && $WEAVE_SCHEDULE_BISECT == "1" && $CI_COMMIT_BRANCH =~ /^weave-bisect\\//', bisect)
+        self.assertNotIn("script:", bisect)
+        # Not fatal in place: rustdoc, gen_docs, gen_registry and the farm
+        # publish still run; the last script step fails on the kept code.
+        for later in ("cargo +stable doc --locked", "--example gen_registry", "warm_farm.py\" publish"):
+            self.assertLess(self.job.index(check), self.job.index(later), later)
+        verdict = self.job.index("windows cross-check failed")
+        self.assertGreater(verdict, self.job.index("warm-farm: overlay unmounted, upper layer wiped"))
+        self.assertLess(verdict, self.job.rindex("\n  artifacts:\n"))
+        self.assertIn('if test -f "$win_rc_file" && ! test -L "$win_rc_file"; then', self.job)
+        # Fail-closed (review bd 36188): the verdict re-evaluates the check's
+        # gate, so a missing rc file in a run that checks Windows fails; the
+        # tests-only partition never checks and never fails on it.
+        verdict_step = self.job[self.job.index("win_rc_file=\"$CI_PROJECT_DIR/runtime-evidence/windows-check.rc\""):]
+        self.assertEqual(verdict_step.count(
+            'case "$CI_PIPELINE_SOURCE:${CI_COMMIT_BRANCH:-}" in schedule:*|api:weave-bisect/*) ci_win_check=true;; esac'), 1)
+        self.assertIn('if test "${V4_TESTS_ONLY:-0}" = 1; then ci_win_check=false; fi', verdict_step)
+        self.assertIn('elif test "$ci_win_check" = true; then\n'
+                      '        echo "windows cross-check left no rc file', verdict_step)
+        self.assertIn("export V4_NEXTEST_PARTITION V4_TESTS_ONLY", self.job)
+        self.assertLess(self.job.index("set -o pipefail"), self.job.index(check))
+        # After the default-feature check (v4-runtime only, not the tests-only
+        # part), before the farm publish copies the target.
+        self.assertLess(self.job.index("check-default.log"), self.job.index(check))
+        self.assertLess(self.job.index(check), self.job.index('ci_farm_min_age="${CI_WARM_FARM_MIN_AGE_MIN:-60}"'))
+        # The image carries the MinGW C compiler the cc build scripts need
+        # even under `cargo check`.
+        self.assertIn(" x86_64-w64-mingw32-gcc; do", self.job)
+        packages = (ROOT / "ci/images/rust/packages.txt").read_text(encoding="utf-8").splitlines()
+        self.assertIn("gcc-mingw-w64-x86-64", packages)
+        dockerfile = (ROOT / "ci/images/rust/Dockerfile").read_text(encoding="utf-8")
+        self.assertIn("rustup target add x86_64-pc-windows-gnu --toolchain stable", dockerfile)
 
     def test_mr_lint_uploads_no_junit_report(self):
         # It runs no tests; v4-runtime (and mr-quick) keep theirs.

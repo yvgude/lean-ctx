@@ -20,20 +20,14 @@ pub const JEMALLOC_CONF: &[u8] = if cfg!(target_os = "linux") {
 // ---------------------------------------------------------------------------
 // Pillar: Engine — context compression, MCP tools, agent hooks, local UX
 // ---------------------------------------------------------------------------
-pub mod compound_lexer;
 pub mod core;
 pub mod daemon;
 pub mod daemon_autostart;
 pub mod daemon_client;
 pub mod dropin;
-/// Protected GitLab source bootstrap for agent launches.
-pub mod gitlab_bootstrap;
-pub mod heatmap;
 pub mod instructions;
 pub mod lsp;
 pub mod marked_block;
-pub mod mcp_stdio;
-pub mod rewrite_registry;
 pub mod rules_inject;
 pub mod shell;
 pub mod shell_hook;
@@ -55,6 +49,5 @@ pub mod telemetry_transport;
 pub mod config_io;
 pub mod ipc;
 pub mod kits;
-pub mod report;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_env;

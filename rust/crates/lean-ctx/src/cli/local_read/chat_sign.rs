@@ -386,7 +386,7 @@ fn bus_frame(store: &CloudStore, args: &[String]) -> Result<Map<String, Value>, 
             "a signed bus post goes to a vault (#team/vault)",
         ));
     };
-    let map = lean_ctx_cloud::vault::VaultMap::load(store.data_dir());
+    let map = lean_ctx_cloud::vault::connected_map(store);
     let record = map
         .vaults
         .values()
@@ -711,13 +711,13 @@ pub(crate) fn signed_outcome(status: u16, body: Value) -> Result<Value, Failure>
     if status == 409 && names(&body, "client_msg_id_reused") {
         return Err(Failure::new(
             Code::FrameUnknown,
-            "LeanCTX Cloud already has another message under this frame's id; prepare it again",
+            "The Cloud already has another message under this frame's id; prepare it again",
         ));
     }
     if status == 400 && names(&body, "client_msg_id") {
         return Err(Failure::new(
             Code::Internal,
-            "LeanCTX Cloud refused the prepared message id",
+            "The Cloud refused the prepared message id",
         ));
     }
     chat_part::outcome(status, body)

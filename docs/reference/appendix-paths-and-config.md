@@ -102,6 +102,7 @@ var always wins.
 |----------|---------|---------|
 | `LEAN_CTX_DISABLED=1` | Bypass ALL compression + disable shell hook | unset |
 | `LEAN_CTX_RAW=1` | Uncompressed output for one command | unset |
+| `LEAN_CTX_COMPRESS_FILE_STDOUT=1` | `lean-ctx -c` also compresses when its stdout is a regular file. For agents whose shell tool captures output into a file (Claude Code's Bash tool); a redirect inside the command stays verbatim. Set it yourself, only in the environment of an agent's shell tool (e.g. the `env` block of Claude Code's `settings.json`), never globally: with it set, every regular file on stdout is compressed, so `lean-ctx -c "git diff" > patch.diff` writes lossy output. Only a redirect inside the command string stays verbatim. `lean-ctx setup` does not set it | unset (file output stays byte-faithful) |
 | `LEAN_CTX_DATA_DIR` | Explicit data dir; a *custom* path also forces legacy single-dir mode (a standard-path pin is **data-only**, see §1) | `$XDG_DATA_HOME/lean-ctx` |
 | `LEAN_CTX_CONFIG_DIR` | Explicit config dir (`config.toml`, hooks) | `$XDG_CONFIG_HOME/lean-ctx` |
 | `LEAN_CTX_STATE_DIR` | Explicit state dir (events, logs, ledgers) | `$XDG_STATE_HOME/lean-ctx` |

@@ -62,7 +62,7 @@ pub(super) const KNOWLEDGE: CommandNode = CommandNode {
 pub(super) const TASKS: CommandNode = CommandNode {
     name: "tasks",
     aliases: &[],
-    description: "The project's tasks (local, or its LeanCTX Cloud vault)",
+    description: "The project's tasks (local, or its cloud vault)",
     subcommands: &[],
     flags: &[],
     positional: None,
@@ -72,7 +72,7 @@ pub(super) const TASKS: CommandNode = CommandNode {
 pub(super) const DOCS: CommandNode = CommandNode {
     name: "docs",
     aliases: &[],
-    description: "The project's doc pages (local, or its LeanCTX Cloud vault)",
+    description: "The project's doc pages (local, or its cloud vault)",
     subcommands: &[],
     flags: &[],
     positional: None,

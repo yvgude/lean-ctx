@@ -83,7 +83,9 @@ impl ChunkOrigins {
         self.0.is_empty()
     }
 
-    pub(crate) fn get(&self, source: &str) -> Option<&ChunkOrigin> {
+    // pub only for lean-ctx-engine-ext; not public API
+    #[doc(hidden)]
+    pub fn get(&self, source: &str) -> Option<&ChunkOrigin> {
         self.0.get(source)
     }
 }
@@ -122,7 +124,9 @@ impl BM25Index {
     /// Keep `origin` on record for the chunks of `source`. An origin that
     /// does not fit the source, exceeds a bound or cannot be serialized is
     /// not kept and removes an earlier one: the source is then originless.
-    pub(crate) fn record_origin(&mut self, source: &str, origin: ChunkOrigin) {
+    // pub only for lean-ctx-engine-ext; not public API
+    #[doc(hidden)]
+    pub fn record_origin(&mut self, source: &str, origin: ChunkOrigin) {
         let bounded = origin.fits(source)
             && (self.provider_origins.len() < MAX_ORIGINS
                 || self.provider_origins.get(source).is_some())
@@ -172,13 +176,17 @@ impl BM25Index {
     /// [`Self::with_provider_origins`] for the artifact index stored at
     /// `index_file`.
     #[must_use]
-    pub(crate) fn with_artifact_origins(self, index_file: &Path) -> Self {
+    // pub only for lean-ctx-engine-ext; not public API
+    #[doc(hidden)]
+    pub fn with_artifact_origins(self, index_file: &Path) -> Self {
         self.with_origins_at(&index_file.with_file_name(ARTIFACT_FILE))
     }
 
     /// [`Self::save_provider_origins`] for the artifact index stored at
     /// `index_file`. Call after the index file is in place.
-    pub(crate) fn save_artifact_origins(&self, index_file: &Path) {
+    // pub only for lean-ctx-engine-ext; not public API
+    #[doc(hidden)]
+    pub fn save_artifact_origins(&self, index_file: &Path) {
         if let Some(dir) = index_file.parent() {
             self.save_origins_at(dir, ARTIFACT_FILE);
         }

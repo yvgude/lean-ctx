@@ -270,7 +270,7 @@ fn the_installed_floor_maps_every_engine_member_and_files_are_private() {
         r.filters
             .blocked_labels
             .contains(&"CONFIDENTIAL".to_string()),
-        "a LeanCTX Cloud label list adds to the built-in labels, never replaces them"
+        "a Cloud label list adds to the built-in labels, never replaces them"
     );
     assert_eq!(
         r.routing.model_ceiling_groups,
@@ -340,17 +340,17 @@ fn local_settings_only_tighten_and_looser_ones_are_reported() {
     let active = lean_ctx::core::policy::runtime::ActivePolicy::from_resolved(merged);
     assert!(
         !active.tool_allowed("ctx_shell"),
-        "LeanCTX Cloud denies ctx_shell"
+        "The Cloud denies ctx_shell"
     );
     assert!(active.tool_allowed("ctx_read"));
     let ignored = effective_floor::local_overrides(dir.path(), project.path());
     assert_eq!(
         ignored,
         [
-            "context.max_context_tokens: local 200000, LeanCTX Cloud 64000 applies",
-            "filters.pii: local warn, LeanCTX Cloud redact applies",
-            "egress.block_secrets: local false, LeanCTX Cloud true applies",
-            "context.allow_tools: local allows ctx_shell, LeanCTX Cloud does not",
+            "context.max_context_tokens: local 200000, LeanCTX 64000 applies",
+            "filters.pii: local warn, LeanCTX redact applies",
+            "egress.block_secrets: local false, LeanCTX true applies",
+            "context.allow_tools: local allows ctx_shell, LeanCTX does not",
         ]
     );
     // A stricter local setting stays.
@@ -575,7 +575,7 @@ fn status_lines_are_deterministic_and_show_ack_unenforced_and_expiry() {
         [
             "Policy:       v3 sha256:309839a13391 (valid), applied until 2026-11-08T12:00:00Z",
             "Policy ack:   pending",
-            "By Cloud:     security.excluded_paths, sharing.consent_required_for, sharing.cross_team_sharing (LeanCTX Cloud refuses, this instance does not check)",
+            "By Cloud:     security.excluded_paths, sharing.consent_required_for, sharing.cross_team_sharing (the Cloud refuses, this instance does not check)",
             "Unenforced:   none",
         ]
     );

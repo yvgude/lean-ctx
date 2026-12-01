@@ -15,7 +15,7 @@ pub(super) fn get_route(
 
 fn call_graph() -> (&'static str, &'static str, String) {
     let root = detect_project_root_for_dashboard();
-    let provider = match lean_ctx::core::graph_coordinator::get_or_start_build(&root) {
+    let provider = match lean_ctx_ext::core::graph_coordinator::get_or_start_build(&root) {
         Ok(open) => open.provider,
         Err(progress) => return super::building_response(&progress),
     };
@@ -27,7 +27,7 @@ fn call_graph() -> (&'static str, &'static str, String) {
             // file_path → community_id, shared with the deps tab for a consistent
             // colour palette across both graph views.
             let communities =
-                lean_ctx::core::community::detect_communities_for_provider(&provider, &root)
+                lean_ctx_ext::core::community::detect_communities_for_provider(&provider, &root)
                     .assignment_min_size(2);
             let payload = serde_json::json!({
                 "status": "ready",
@@ -102,7 +102,7 @@ fn call_graph_status() -> (&'static str, &'static str, String) {
 
 fn symbols(query_str: &str) -> (&'static str, &'static str, String) {
     let root = detect_project_root_for_dashboard();
-    let provider = match lean_ctx::core::graph_coordinator::get_or_start_build(&root) {
+    let provider = match lean_ctx_ext::core::graph_coordinator::get_or_start_build(&root) {
         Ok(open) => open.provider,
         Err(progress) => return super::building_response(&progress),
     };

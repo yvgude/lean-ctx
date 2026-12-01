@@ -251,6 +251,11 @@ impl AgentRegistry {
             ));
         }
         let now = UtcDateTime::now();
+        let parent_client = self
+            .agents
+            .iter()
+            .find(|a| a.agent_id == parent_id)
+            .and_then(|parent| parent.transport.clone().or(parent.parent_client.clone()));
         if let Some(child) = self.agents.iter_mut().find(|a| {
             a.parent.as_deref() == Some(parent_id)
                 && a.role.as_deref() == Some(role)
@@ -259,12 +264,16 @@ impl AgentRegistry {
             child.last_active = now;
             child.status = AgentStatus::Active;
             child.project_root = project_root.to_string();
+            if parent_client.is_some() {
+                child.parent_client = parent_client;
+            }
             return Ok(child.agent_id.clone());
         }
         let agent_id = format!("{}-{}-{}", agent_type, pid, generate_short_id());
+        let agent_type = self.child_agent_type(agent_type, parent_id);
         self.agents.push(AgentEntry {
             agent_id: agent_id.clone(),
-            agent_type: agent_type.to_string(),
+            agent_type,
             role: Some(role.to_string()),
             project_root: project_root.to_string(),
             started_at: now,
@@ -278,12 +287,43 @@ impl AgentRegistry {
             transport: None,
             role_source: Some(RoleSource::Declared),
             parent: Some(parent_id.to_string()),
+            parent_client,
             app_session_id: crate::core::activity::session_id_from_env(),
             display_name: crate::core::activity::session_name_from_env(),
         });
         self.updated_at = now;
         crate::core::events::emit_agent_action(&agent_id, "register", None);
         Ok(agent_id)
+    }
+
+    /// The agent type a subagent is recorded with: the one it named, or,
+    /// when it named none that says which app runs it (`subagent`,
+    /// `unknown`, `mcp`, empty), the app of the parent whose MCP connection
+    /// it shares, from the parent's handshake or the type the parent
+    /// declared (rc4-39: such a subagent was announced as `unknown`).
+    pub(crate) fn child_agent_type(&self, agent_type: &str, parent_id: &str) -> String {
+        let vague = |t: &str| {
+            let t = t.trim();
+            t.is_empty()
+                || ["subagent", "unknown", "mcp"]
+                    .iter()
+                    .any(|v| t.eq_ignore_ascii_case(v))
+        };
+        if !vague(agent_type) {
+            return agent_type.to_string();
+        }
+        self.agents
+            .iter()
+            .find(|a| a.agent_id == parent_id)
+            .and_then(|parent| {
+                parent
+                    .transport
+                    .as_ref()
+                    .map(|t| t.host.as_str())
+                    .filter(|host| !vague(host))
+                    .or_else(|| Some(parent.agent_type.as_str()).filter(|t| !vague(t)))
+            })
+            .map_or_else(|| agent_type.to_string(), str::to_string)
     }
 
     /// The oldest broadcast `agent_id` still receives: its registration less
@@ -469,6 +509,7 @@ impl AgentRegistry {
             transport: meta.transport,
             role_source: meta.role_source,
             parent: None,
+            parent_client: None,
             app_session_id: crate::core::activity::session_id_from_env(),
             display_name: crate::core::activity::session_name_from_env(),
         });
@@ -577,7 +618,19 @@ impl AgentRegistry {
             agent.transport = Some(transport.clone());
             updated += 1;
         }
-        if updated > 0 {
+        // Subagents share this process's connection: their copy of the
+        // client follows the handshake too (rc4-39 review).
+        let mut children = 0;
+        for agent in self.agents.iter_mut().filter(|agent| {
+            agent.parent.is_some()
+                && agent.transport.is_none()
+                && agent.status != AgentStatus::Finished
+                && owned_by_current_process(agent)
+        }) {
+            agent.parent_client = Some(transport.clone());
+            children += 1;
+        }
+        if updated + children > 0 {
             self.updated_at = UtcDateTime::now();
         }
         updated
@@ -757,121 +810,6 @@ impl AgentRegistry {
             agent.agent_status_message = message.map(std::string::ToString::to_string);
         }
         Ok(())
-    }
-    /// Records explicit logical-session presence supplied by an owning editor
-    /// integration. Tool activity is deliberately never treated as a session.
-    pub(crate) fn open_or_heartbeat_logical_session(
-        &mut self,
-        source: &str,
-        workspace: &str,
-        session_id: &str,
-    ) {
-        let now = UtcDateTime::now();
-        self.logical_session_telemetry_seen = true;
-        if let Some(session) = self.logical_sessions.iter_mut().find(|session| {
-            session.source == source
-                && session.workspace == workspace
-                && session.session_id == session_id
-        }) {
-            session.last_heartbeat = now;
-        } else {
-            self.logical_sessions.push(LogicalSessionPresence {
-                source: source.to_string(),
-                workspace: workspace.to_string(),
-                session_id: session_id.to_string(),
-                opened_at: now,
-                last_heartbeat: now,
-            });
-        }
-        self.updated_at = now;
-    }
-
-    pub(crate) fn close_logical_session(
-        &mut self,
-        source: &str,
-        workspace: &str,
-        session_id: &str,
-    ) -> bool {
-        self.logical_session_telemetry_seen = true;
-        let previous_len = self.logical_sessions.len();
-        self.logical_sessions.retain(|session| {
-            session.source != source
-                || session.workspace != workspace
-                || session.session_id != session_id
-        });
-        let removed = self.logical_sessions.len() != previous_len;
-        self.updated_at = UtcDateTime::now();
-        removed
-    }
-
-    pub fn cleanup_stale_logical_sessions(&mut self, max_age_seconds: u64) {
-        let seconds = i64::try_from(max_age_seconds).unwrap_or(i64::MAX);
-        let cutoff = UtcDateTime::now() - lean_ctx_time::Duration::seconds(seconds);
-        self.logical_sessions
-            .retain(|session| session.last_heartbeat >= cutoff);
-        self.updated_at = UtcDateTime::now();
-    }
-
-    pub fn record_logical_session_presence(
-        event: &str,
-        source: &str,
-        workspace: &str,
-        session_id: &str,
-    ) -> Result<(), String> {
-        let valid_field = |value: &str, max_bytes: usize| {
-            !value.is_empty() && value.len() <= max_bytes && !value.chars().any(char::is_control)
-        };
-        if !valid_field(source, LOGICAL_SESSION_SOURCE_MAX_BYTES)
-            || !valid_field(workspace, LOGICAL_SESSION_WORKSPACE_MAX_BYTES)
-            || !valid_field(session_id, LOGICAL_SESSION_ID_MAX_BYTES)
-        {
-            return Err(
-                "presence fields are empty, too long, or contain control characters".to_string(),
-            );
-        }
-        if !matches!(event, "open" | "heartbeat" | "close") {
-            return Err("event must be open, heartbeat, or close".to_string());
-        }
-
-        let ttl = crate::core::config::Config::load()
-            .agents
-            .logical_session_ttl_seconds;
-        mutate_persistent(|registry| {
-            registry.cleanup_stale_logical_sessions(ttl);
-            match event {
-                "open" | "heartbeat" => {
-                    registry.open_or_heartbeat_logical_session(source, workspace, session_id);
-                }
-                "close" => {
-                    registry.close_logical_session(source, workspace, session_id);
-                }
-                _ => unreachable!("event validated above"),
-            }
-        })
-    }
-
-    /// Gate operations for an explicitly bound presence. Legacy unbound
-    /// entries retain their prior behavior until a migration enables a
-    /// mandatory-binding mode.
-    pub fn require_active_for_presence(
-        &self,
-        agent_id: &str,
-        operation: &str,
-    ) -> Result<(), String> {
-        let Some(agent) = self.agents.iter().find(|agent| agent.agent_id == agent_id) else {
-            return Ok(());
-        };
-        let Some(durable_id) = agent.durable_identity_id.as_deref() else {
-            return Ok(());
-        };
-        if agent.status == AgentStatus::Finished {
-            return Err(format!(
-                "agent presence '{agent_id}' is finished; cannot {operation}"
-            ));
-        }
-        crate::core::agent_registry::require_active(durable_id).map_err(|error| {
-            format!("agent presence '{agent_id}' is not authorized for {operation}: {error}")
-        })
     }
 
     pub fn list_active(&self, project_root: Option<&str>) -> Vec<&AgentEntry> {
@@ -1451,3 +1389,6 @@ mod logical_session_tests;
 #[cfg(test)]
 #[path = "registry_presence_tests.rs"]
 mod presence_tests;
+
+#[path = "registry_logical_session.rs"]
+mod logical_session;

@@ -285,3 +285,16 @@ fn a_failed_download_is_not_reported_as_not_installed() {
         CockpitUnavailable::NotInstalled
     );
 }
+
+/// A build without the channel does not offer the Cockpit: the install
+/// reports a source build, not "not installed" with the command that just
+/// failed.
+#[test]
+fn a_build_without_the_channel_is_a_source_build_not_not_installed() {
+    let reason = install_failure(&InstallError::NotOffered);
+    assert_eq!(reason, CockpitUnavailable::SourceBuild);
+    assert_eq!(reason.as_str(), "source_build");
+    let message = reason.message();
+    assert!(!message.contains("not installed"), "{message}");
+    assert!(!message.contains("lean-ctx cockpit install"), "{message}");
+}

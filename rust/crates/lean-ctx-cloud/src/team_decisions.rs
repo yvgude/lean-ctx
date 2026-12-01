@@ -473,7 +473,7 @@ pub fn briefing(project_root: &Path, fits: impl Fn(&str) -> bool) -> Option<Stri
     }
     let store = crate::CloudStore::open().ok()?;
     store.instance().ok()??;
-    let record = crate::resolution::vault_for_root(store.data_dir(), project_root).ok()??;
+    let record = crate::resolution::vault_for_root(&store, project_root).ok()??;
     let cache: RuleCache = peek_state(store.data_dir(), CACHE_FILE);
     let rules = cache.vaults.get(&record.vault_id)?;
     (1..=MAX_BRIEFED)

@@ -15,7 +15,9 @@ use zeroize::Zeroizing;
 /// Own the only reader of an anonymous pipe and poll available bytes before
 /// reading. No other thread may use or duplicate this synchronous read handle.
 /// The child joins the existing kill-on-close Job Object before it can execute.
-pub(crate) fn read_secret_stdout(
+/// Public for `lean-ctx-engine-ext` (GitLab bootstrap on Windows), its only
+/// caller since the crate split.
+pub fn read_secret_stdout(
     command: &mut Command,
     timeout: Duration,
     limit: usize,

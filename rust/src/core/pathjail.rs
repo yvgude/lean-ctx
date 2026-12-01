@@ -341,7 +341,7 @@ pub fn enforce_writable(candidate: &Path) -> Result<(), String> {
     // Cloud policies and limits are never changed by an agent (Release B).
     if crate::core::policy::cloud_floor::is_policy_path(&canonical_target(candidate)) {
         return Err(format!(
-            "LeanCTX Cloud policy files are written by the instance only; agents cannot change them: {}",
+            "LeanCTX policy files are written by the instance only; agents cannot change them: {}",
             candidate.display()
         ));
     }
@@ -681,6 +681,13 @@ const LANGUAGE_CACHE_PATTERNS: &[(&str, &str, &str)] = &[
         "/.pyenv/versions/",
         "pyenv Python installations",
         "~/.pyenv/versions",
+    ),
+    // Embedded frameworks, toolchains and libraries PlatformIO installs for
+    // every project; agents read their headers and sources like a registry.
+    (
+        "/.platformio/packages/",
+        "PlatformIO packages",
+        "~/.platformio/packages",
     ),
 ];
 

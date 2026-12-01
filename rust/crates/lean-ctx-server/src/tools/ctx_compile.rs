@@ -11,9 +11,9 @@ use lean_ctx::core::context_compiler::{
     CompileMode, CompileResult, compile, format_compile_result,
 };
 use lean_ctx::core::context_field::TokenBudget;
-use lean_ctx::core::context_handles::HandleRegistry;
 use lean_ctx::core::context_ledger::ContextLedger;
-use lean_ctx::core::context_policies::PolicySet;
+use lean_ctx_ext::core::context_handles::HandleRegistry;
+use lean_ctx_ext::core::context_policies::PolicySet;
 
 const DEFAULT_BUDGET: usize = 12_000;
 

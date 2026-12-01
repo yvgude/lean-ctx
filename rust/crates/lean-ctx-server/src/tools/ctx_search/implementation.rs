@@ -10,8 +10,8 @@ use regex::RegexBuilder;
 
 use crate::tools::CrpMode;
 use lean_ctx::core::protocol;
-use lean_ctx::core::symbol_map::{self, SymbolMap};
 use lean_ctx::core::tokens::count_tokens;
+use lean_ctx_ext::core::symbol_map::{self, SymbolMap};
 
 pub(crate) use lean_ctx::core::search_walk::{
     MAX_FILE_SIZE, MAX_WALK_DEPTH, is_binary_ext, is_generated_file,
@@ -412,7 +412,7 @@ fn search_compiled_pattern(
         Err(e) => {
             return SearchOutcome::error(format!(
                 "ERROR: [I/O BOUNDARY] search refused: {e}; reads stay refused until a valid \
-                 LeanCTX Cloud policy is installed."
+                 Cloud policy is installed."
             ));
         }
     }
@@ -601,7 +601,7 @@ fn search_compiled_pattern(
                     matches.push(format!(
                         "{short_path}:{}:{} {}{}",
                         i + 1,
-                        lean_ctx::core::anchor::line_hash(line),
+                        lean_ctx_ext::core::anchor::line_hash(line),
                         shown,
                         tag
                     ));

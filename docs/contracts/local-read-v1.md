@@ -28,13 +28,17 @@ Changes after 3.12.6 (additive):
 - `cloud.cpao` (§31) `by_agent[].cost_usd_micros` may be `null` (Cloud does not price per agent yet).
 - `cloud.cpao` (§31) periods add `settled` (bool, absent when the cloud sent none);
   `cloud cpao` without `--json` prints lines for people instead of exiting 2.
+- New kind `hotspots.report` (§39, `hotspots --json`, `GET /v1/local/hotspots`, listed in
+  capabilities under `hotspots`) with the report format `hotspots-v1`, which Weave may
+  write to `.leanctx/hotspots.json`; `ctx_read` / `ctx_compose` add a `--- Hotspot ---`
+  suffix for a hotspot file.
 - New kinds `cloud.computers`, `cloud.computer` and `cloud.computer.ack` (§44; `cloud.computers` and `cloud.computer.ack` also on the local service socket for LeanCTX Code; listed in
   capabilities under `cloud.computer`: `list`, `show`, `add`, `create`, `start`, `stop`), and the
   error codes `no_computer`, `balance_empty`, `computer_exists`, `computer_busy`,
   `computer_provider_unavailable`, `computer_not_available` and `confirmation_required` (§1). An `error` document
   may carry `error.details`: `confirmation_required` carries the terms
   `{billing, usd_per_hour, free_hours_left, topup_usd}`. `create` and `start` without
-  `--yes` send nothing to LeanCTX Cloud.
+  `--yes` send nothing to the Cloud.
 - New kinds `run.ack`, `run.list`, `run.status` and `run.events` (§35, CLI only, listed in
   capabilities under `run`: `list`, `status`, `events`, `stop`, `fetch`); `run --cloud`
   sends no paid start without a terminal ("Starting a paid computer needs you at a terminal
@@ -42,7 +46,9 @@ Changes after 3.12.6 (additive):
   `confirmation_required` with the run's terms in `error.details`; a run whose computer
   stopped ends with `stop_reason` `balance_empty` or `computer_stopped` (§35).
 - New kind `cloud.exchange.audit` (§40, CLI only, listed in capabilities under
-  `cloud.exchange`: `audit`): the audit of the agent exchange through LeanCTX Cloud.
+  `cloud.exchange`: `audit`): the audit of the agent exchange through the Cloud.
+- New kinds `cloud.runners` and `cloud.runner.ack` (§45, CLI only, listed in capabilities
+  under `cloud.computer.runner`: `list`, `add`, `remove`); new error code `step_up_required` (§1, §45).
 
 
 Changes in 3.12.3 (additive unless marked):
@@ -55,8 +61,8 @@ Changes in 3.12.3 (additive unless marked):
   the local service (`/v1/local/cloud/sync`, `/v1/local/cloud/policy/sessions[/{id}]`) and
   listed in capabilities. `policy.sessions` `installed` adds `vaults`: one row per vault the
   policy reaches here, with its `vault_id` and which policy applies. `installed` adds
-  `enforcement`: the version enforced here, when LeanCTX Cloud acknowledged it, the live sessions
-  under it and when this Instance reported it to LeanCTX Cloud (§23.2).
+  `enforcement`: the version enforced here, when the Cloud acknowledged it, the live sessions
+  under it and when this Instance reported it to the Cloud (§23.2).
 - Local tasks (§3c): a project linked to no vault keeps its tasks on this Instance;
   `lean-ctx tasks list|show|propose|decide|claim|update|submit|amend|release|verify|stop --json`
   (`tasks.list`, `tasks.task`, `tasks.ack`), the same on the local service under
@@ -86,7 +92,7 @@ Changes in 3.12.3 (additive unless marked):
   machine (§18). `--request-id` makes a post idempotent.
 - Writes (`bus.post`, `bus.claim`, `bus.release`, knowledge writes, every `tasks` write of
   §3c and the local `docs write|move|delete` of §2c): the request passes the release point
-  before anything is written or sent to LeanCTX Cloud; a withheld write writes nothing.
+  before anything is written or sent to the Cloud; a withheld write writes nothing.
 - `policies.list` (§15b) adds `pack_sources.org_policy` with the signature state.
 - `agents.list` (§16) is a route and is released like every kind; `agents list --json` = `agents --json`.
 - New `daemon.status` (§17).
@@ -97,7 +103,7 @@ Changes in 3.12.3 (additive unless marked):
 
 LeanCTX | OSS prints these JSON documents for a local reader on the same
 machine, such as LeanCTX Code, so the reader never parses private
-state files or human text and never holds a LeanCTX Cloud token. The reader spawns
+state files or human text and never holds a Cloud token. The reader spawns
 `lean-ctx` and reads stdout. Everything is read only, except the writes named
 below (§3c, §5b, §11, §12, §13, §20, §21): local task transitions, the project's link (`cloud link` without `--dry-run`), bus posts, reads marked, leases, knowledge
 writes (freshness clean-up included) and the evidence package, each through the store's own lock and
@@ -129,7 +135,7 @@ and agent messages (`ctx_agent`).
   ```json
   {"contract":"local-read/1","kind":"error","error":{"code":"not_connected","message":"human text"}}
   ```
-  `code` ∈ `invalid_argument` | `no_project` | `not_connected` | `no_vault` | `not_found` | `forbidden` | `withheld` | `anchor_gone` (`knowledge verify`: the code an anchor names is gone) | `conflict` (a local task's state does not allow the write, §3c) | `unavailable` | `rate_limited` (3.12.3: LeanCTX Cloud holds this machine's requests for the seconds the message names; never reported as `not_found`) | `plan_required` (3.12.3, team chat §28: the team's plan does not include it, or the team is locked) | `invalid_state` (3.12.3, team chat §28: the channel's or message's state does not allow it) | `invalid_field` (3.12.3, team chat §28: LeanCTX Cloud refused a field of the request) | `sso_required` (3.12.3, team billing §27: the team requires SSO for the person; sign in with SSO in the browser) | `email_unverified` (top-up §33: the person has not confirmed their email address; the link is in the confirmation email) | `policy_denied` (next release, §26.2: LeanCTX Cloud's policy refuses it; the error object adds `cloud_code`, `member`, `level` and `action`) | `not_offered` (team stop §34: LeanCTX Cloud does not offer the feature; a refusal, not an outage to retry) | `internal` | `no_computer`, `balance_empty`, `computer_exists`, `computer_busy`, `computer_provider_unavailable` (LeanCTX computers §44: LeanCTX Cloud's own refusal, its message passed on) | `computer_not_available` (§44: LeanCTX Cloud offers no computers yet; the message is "LeanCTX computers are not available yet.") | `confirmation_required` (§44: a write that can cost money was asked without `--yes`, or by a caller that is neither at a terminal nor LeanCTX Code, so nothing was sent, or LeanCTX Cloud answered `428` to a confirmed one; the message says who would pay and `error.details` carries the terms `{billing: free|billed|null, usd_per_hour, free_hours_left, topup_usd}`; the refusal of a caller without a person has no `details`). | `app_only` (§26.4, §26.5, §26.6: a route only LeanCTX Code may ask for, asked without its app key; nothing was done) | `signature_required` (§28a: a person post without the chat key's signature; nothing was sent) | `chat_key_missing` (§28a: no chat key is bound to this machine) | `signature_invalid` (§28a: wrong `key_id`, or the signature does not verify) | `frame_expired` (§28a: the prepared frame is older than 120 s) | `frame_unknown` (§28a: not prepared by this process, already sent, or LeanCTX Cloud has another message under its `client_msg_id`). Only `confirmation_required` carries `error.details`.
+  `code` ∈ `invalid_argument` | `no_project` | `not_connected` | `no_vault` | `not_found` | `forbidden` | `withheld` | `anchor_gone` (`knowledge verify`: the code an anchor names is gone) | `conflict` (a local task's state does not allow the write, §3c) | `unavailable` | `rate_limited` (3.12.3: the Cloud holds this machine's requests for the seconds the message names; never reported as `not_found`) | `plan_required` (3.12.3, team chat §28: the team's plan does not include it, or the team is locked) | `invalid_state` (3.12.3, team chat §28: the channel's or message's state does not allow it) | `invalid_field` (3.12.3, team chat §28: the Cloud refused a field of the request) | `sso_required` (3.12.3, team billing §27: the team requires SSO for the person; sign in with SSO in the browser) | `email_unverified` (top-up §33: the person has not confirmed their email address; the link is in the confirmation email) | `policy_denied` (next release, §26.2: the Cloud's policy refuses it; the error object adds `cloud_code`, `member`, `level` and `action`) | `not_offered` (team stop §34: the Cloud does not offer the feature; a refusal, not an outage to retry) | `internal` | `no_computer`, `balance_empty`, `computer_exists`, `computer_busy`, `computer_provider_unavailable` (LeanCTX computers §44: the Cloud's own refusal, its message passed on) | `computer_not_available` (§44: the Cloud offers no computers yet; the message is "LeanCTX computers are not available yet.") | `confirmation_required` (§44: a write that can cost money was asked without `--yes`, or by a caller that is neither at a terminal nor LeanCTX Code, so nothing was sent, or the Cloud answered `428` to a confirmed one; the message says who would pay and `error.details` carries the terms `{billing: free|billed|null, usd_per_hour, free_hours_left, topup_usd}`; the refusal of a caller without a person has no `details`). | `app_only` (§26.4, §26.5, §26.6: a route only LeanCTX Code may ask for, asked without its app key; nothing was done) | `step_up_required` (CI runners §45: the Cloud asks the person to confirm again; sign in again in the browser, then repeat) | `signature_required` (§28a: a person post without the chat key's signature; nothing was sent) | `chat_key_missing` (§28a: no chat key is bound to this machine) | `signature_invalid` (§28a: wrong `key_id`, or the signature does not verify) | `frame_expired` (§28a: the prepared frame is older than 120 s) | `frame_unknown` (§28a: not prepared by this process, already sent, or the Cloud has another message under its `client_msg_id`). Only `confirmation_required` carries `error.details`.
 An error may carry `error.reason`, a stable word that tells refusals sharing a `code` apart (additive; a reader that does not know it ignores it). Today only `forbidden` from Cloud billing (§27, §33) carries one: `reason: "company_billed"` when the team is billed through its company. A plain `forbidden` has no `reason`.
   A document withheld as a whole at the release point is this `withheld` error document on stdout (exit 1; its message is the content-free reason). Only when not even that refusal could be receipted is nothing printed on stdout, and the reason goes to stderr.
 - Read-only, except:
@@ -138,7 +144,7 @@ An error may carry `error.reason`, a stable word that tells refusals sharing a `
   - `knowledge stale` writes back stored anchor marks that disagree with the live check (§21a);
   - the other writes named above.
 
-  Never prints a LeanCTX Cloud token.
+  Never prints a Cloud token.
 - `knowledge.list` (§1) adds `withheld`: facts are released one by one, and a fact the release
   point would withhold no longer withholds the whole list (#1298).
 - Money is USD as a JSON number rounded to 6 decimals; never a string.
@@ -207,7 +213,7 @@ Sorted by `updated` descending.
     a field outside `facts`).
 - `id`: `"<category>/<key>"` (what `ctx_knowledge` addresses); a second current fact on the same key gets `"<category>/<key>@<version>"`.
 - `type` ∈ `fact` | `decision` | `gotcha` | `procedure` | `reference`.
-- `status`: for facts that came from a LeanCTX Cloud vault ∈ `verified` | `provisional` | `outdated` | `conflicting`; else `"local"`.
+- `status`: for facts that came from a Cloud vault ∈ `verified` | `provisional` | `outdated` | `conflicting`; else `"local"`.
 - `origin` ∈ `local` | `vault` | `provider` | `derived` | `unverified`.
 - `source`: `{ "kind": "session" | "vault" | "provider" | "import", "ref": string }` or `null`.
   For `vault`, `ref` is the vault address `ws/vault`.
@@ -281,11 +287,11 @@ The project's linked vault docs, read from the local replica (as `ctx_doc` does)
 ## 2c. Local docs: `lean-ctx docs list|show|history|write|move|delete --json`
 
 A project's pages on this Instance alone, for a checkout no vault is linked to (owner 4 Nov: docs
-work locally; LeanCTX Cloud adds sharing). `cloud docs list|show --json` print the same documents there.
+work locally; the Cloud adds sharing). `cloud docs list|show --json` print the same documents there.
 On a linked checkout `docs list|show --json` print the vault documents (§2a/2b) and the writes
 answer `forbidden`. All take `--project-root P`.
 
-The vault map alone decides whether a checkout is linked. A LeanCTX Cloud state or vault map that cannot be
+The vault map alone decides whether a checkout is linked. A Cloud state or vault map that cannot be
 read is neither: every docs document answers `unavailable` and `ctx_doc` refuses, so a linked
 checkout's pages are never written locally by mistake. Signed out, a linked checkout stays linked:
 reads answer `not_connected`, writes are refused, and nothing is kept locally to share later.
@@ -356,12 +362,12 @@ Same source as today's `cloud tasks list` (through this Instance; Desktop never 
 }
 ```
 
-- `partial` (3.12.3): `true` when a LeanCTX Cloud answer came back full (100 tasks), so older tasks of
+- `partial` (3.12.3): `true` when a Cloud answer came back full (100 tasks), so older tasks of
   these filters may be missing from `tasks`; the plain text then ends with a `(partial: …)`
   line. Never silently incomplete; narrow the list with `--state` or `--role`.
 - `stale` (3.12.3, optional, also on `tasks.task`): present only when the answer is not
   current. Task reads are shared by every process of the Instance for 15 s and fetched once
-  for all callers; when LeanCTX Cloud holds the Instance's reads (429) or is not reachable, the last
+  for all callers; when the Cloud holds the Instance's reads (429) or is not reachable, the last
   good answer is served with `stale: {age_s, reason: "rate_limited"|"unavailable",
   retry_after_s?}` instead of an error. Without a kept answer the error is `rate_limited`.
 - `local_not_shared`: this project's local tasks that were neither brought into the vault nor
@@ -373,10 +379,10 @@ Same source as today's `cloud tasks list` (through this Instance; Desktop never 
   (`claimed_by` is `{label:null, agent:null, mine:true|false}` while claimed, else `null`). `show` fills them.
 - `state` ∈ `proposed` | `open` | `claimed` | `submitted` | `done` | `rejected` | `cancelled` | `failed`.
 - `lifecycle`: `null` | `queued` | `claimed` | `running` | `submitted` | `completed` | `failed` | `cancelled`.
-- `priority` ∈ `high` | `normal` (always printed; a task LeanCTX Cloud sends without one is `normal`).
+- `priority` ∈ `high` | `normal` (always printed; a task the Cloud sends without one is `normal`).
 - `labels`: 0–16 unique `[a-z0-9-]{1,32}`, always an array.
 - `fields_version`: `int` | `null`, +1 on every priority or labels write (C0 2.2 E47);
-  `null` from a LeanCTX Cloud server that sends none. It is the `base_version` of the next write.
+  `null` from a Cloud server that sends none. It is the `base_version` of the next write.
 - Order: `high` first, then by `number` ascending (the board order, 3.12.3).
 - `origin.kind` ∈ `person` | `agent` | `contradiction` | `question`. `person`: a person
   created it on the web, or proposed it in LeanCTX Code (§3c-1); `agent`: an agent proposed it
@@ -420,7 +426,7 @@ Same fields as a list item, filled, plus:
 The order of work on a board: a person sets a vault task's priority and labels
 (C0 2.2 E47 `PATCH /v1/vaults/{vault}/tasks/{n}` at the task's `fields_version`; on
 `409 stale_base` the Instance reads the task again and sends the write once more).
-LeanCTX Cloud answers `GET …/tasks` as one page, the newest 100 tasks by number. So that an
+The Cloud answers `GET …/tasks` as one page, the newest 100 tasks by number. So that an
 older high task is never cut off, the Instance also asks for `?priority=high` with the
 same filters, merges both answers (each task once) and then sorts: high first, then by
 number, before any display limit. Either answer coming back full (100 tasks) marks the
@@ -455,14 +461,14 @@ lean-ctx cloud tasks labels <n> --clear --json
 
 ## 3c. Local tasks: `lean-ctx tasks … --json [--project-root P]`
 
-A project linked to no LeanCTX Cloud vault keeps its tasks on this Instance (same task
-model and states as LeanCTX Cloud). For such a project `cloud tasks list|show --json`
+A project linked to no Cloud vault keeps its tasks on this Instance (same task
+model and states as the Cloud). For such a project `cloud tasks list|show --json`
 and `tasks list|show --json` answer from the local store with `"vault": null`
-(a linked project answers from LeanCTX Cloud as in 3a/3b, `vault` = its address).
-`lean-ctx tasks` routes a linked project to LeanCTX Cloud exactly like `cloud tasks`.
+(a linked project answers from the Cloud as in 3a/3b, `vault` = its address).
+`lean-ctx tasks` routes a linked project to the Cloud exactly like `cloud tasks`.
 With `--local` it acts on the project's own local tasks that were not brought into the vault
 (`local_not_shared` in 3a): list, show and every write but `propose` (new tasks of a linked
-project go to LeanCTX Cloud); a task that was brought is refused (`forbidden`, naming the vault task).
+project go to the Cloud); a task that was brought is refused (`forbidden`, naming the vault task).
 MCP `ctx_tasks` takes the same as `local: true`, the local service as the body key `local: true`.
 
 Local differences from 3a/3b (additive):
@@ -477,13 +483,13 @@ Local differences from 3a/3b (additive):
   `submitted` | `failed` | `verified` | `rejected` | `stopped` | `amended` | `shared` | `fields`
   (priority and/or labels set; no state change, no bus notice).
   A declined proposal and a stopped task both end in the state `cancelled`
-  (LeanCTX Cloud's state names; the event tells them apart).
+  (the Cloud's state names; the event tells them apart).
 - `--agent ID` reads as that bus agent (`claimed_by.mine`); `--mine` needs it.
 
 Writes, each printing one `tasks.ack`:
 
-On a project linked to a LeanCTX Cloud vault, `decide` and `stop` (3.12.3)
-are a person's: the engine calls LeanCTX Cloud's engine routes
+On a project linked to a Cloud vault, `decide` and `stop` (3.12.3)
+are a person's: the engine calls the Cloud's engine routes
 (`POST /v1/vaults/{vault_id}/tasks/{n}/decide` `{accept, reason?}` and
 `…/stop` `{reason}`) with its instance token, and the Cloud acts as the person
 the machine is linked to. A reason is cut at 280 characters; a decline reason
@@ -533,9 +539,9 @@ lean-ctx tasks labels <n> <a,b,...>|--clear [--priority high|normal] --json     
     Reads are unaffected.
 - The CLI does not authenticate bus identities: a process on this machine can
   name any agent with `--agent`, so the local rules (no self-verify, holder-only
-  writes) hold for honest callers only. For a linked vault, LeanCTX Cloud checks the
+  writes) hold for honest callers only. For a linked vault, the Cloud checks the
   identity on the server.
-- When the LeanCTX Cloud link of the checkout cannot be read, every `tasks` command fails
+- When the Cloud link of the checkout cannot be read, every `tasks` command fails
   `unavailable`; it never falls back to local tasks.
 - The action and the number are positionals; flags may stand anywhere
   (`tasks --json show 1`).
@@ -574,16 +580,16 @@ lean-ctx tasks labels <n> <a,b,...>|--clear [--priority high|normal] --json     
     (`not_submitter`). The state does not change (event `amended`); the task's
     `updates` get one `kind: "amendment"` entry with `amended_from` (evidence
     before) and `amended_to` (evidence after, or the merge commit): old → new SHA.
-  - On a linked vault it needs LeanCTX Cloud's `POST /v1/vaults/{id}/tasks/{n}/amend`
-    (`leanctx.cloud.task-amend/v1`), which no LeanCTX Cloud serves yet: the CLI checks the
-    request and reads the task, then fails closed with `not supported by LeanCTX Cloud
+  - On a linked vault it needs the Cloud's `POST /v1/vaults/{id}/tasks/{n}/amend`
+    (`leanctx.cloud.task-amend/v1`), which no Cloud serves yet: the CLI checks the
+    request and reads the task, then fails closed with `not supported by the Cloud
     yet` and sends no write (nothing changed).
   - On the local service: `POST /v1/local/tasks/{n}/amend`
     `{evidence?, summary?, merge_commit?, reason?, agent?, by?, local?}`.
 - `change` is `null` when a claim only renewed. For a linked project `claim`,
-  `update`, `submit`, `amend`, `release` and `verify` (`--agent` required) go to LeanCTX Cloud;
+  `update`, `submit`, `amend`, `release` and `verify` (`--agent` required) go to the Cloud;
   `change.seq` and `task` are `null` there.
-- Refusals: `conflict` (the state does not allow it; the message names LeanCTX Cloud's
+- Refusals: `conflict` (the state does not allow it; the message names the Cloud's
   reason, e.g. `task_claimed`, `not_submitted`), `forbidden` (`self_verify`,
   `not_holder`, `not_submitter`, `agents_claim`, `agents_stop`), `not_found`, `invalid_argument`.
 - Every local transition posts on the local bus (category `status`, from
@@ -702,7 +708,7 @@ same instance id, team and Cloud) keeps each key kind it does not offer (the Clo
 bound); a new enrollment, or an unreadable local record, forgets it. A task-only re-bind does
 not learn of a chat key removed on the web: this computer keeps that key's public part until
 the next chat-key pairing replaces it, so `chat.prepare` stays listed and still prepares and
-signs frames, and LeanCTX Cloud refuses their sends (a `person_unproven` refusal maps to
+signs frames, and the Cloud refuses their sends (a `person_unproven` refusal maps to
 `signature_required`, §28a).
 
 ## 4. `lean-ctx cloud presence --json`
@@ -735,8 +741,8 @@ Remote workers seen on the workspace bus (local `presence.json` the relay mainta
 ```
 
 - `name`: string or `null` (only when this Instance knows the worker, e.g. its own).
-- `kind` ∈ `agent` | `person` (`agent` when the LeanCTX Cloud server does not say). `display_name`,
-  `session_name`, `instance.id`, `instance.name`: what the LeanCTX Cloud server relayed with the presence
+- `kind` ∈ `agent` | `person` (`agent` when the Cloud server does not say). `display_name`,
+  `session_name`, `instance.id`, `instance.name`: what the Cloud server relayed with the presence
   (optional `presence.update` fields `display_name`, `session_name`, `instance_id`,
   `instance_name`, `kind`; bounded single lines), else `null` — `display_name` falls back to
   `name`. A reader shows display name → role → short id and invents nothing.
@@ -795,7 +801,7 @@ The local agent bus (registry scratchpad), for the reader's project: messages of
 - `task_id`: the task the message names, or `null`.
 - `kind` (QN0, additive): the Queen-network kind (§18a), or `null` for an ordinary message,
   for a message stored before QN0 and for a kind this reader does not know.
-- `remote_address`: for a message another machine's worker delivered through LeanCTX Cloud, the bus address it came from (`#ws/vault`); `null` for local messages.
+- `remote_address`: for a message another machine's worker delivered through the Cloud, the bus address it came from (`#ws/vault`); `null` for local messages.
 - `task_action` (rc3-57, additive, optional): present only on a task notice (sender `cloud` or
   `local-tasks`): `{"task": 7, "actions": ["show", "claim"]}`, the task number and what may be
   done with it, `show` first; actions ∈ `show` | `claim` | `verify` | `accept` | `decline`. The
@@ -885,11 +891,12 @@ Also printed (`[--project-root P]` picks the project, default from the cwd):
   "seats_limit": 2,
   "org_settings": { "metrics_upload": true, "receipts_upload": true },
   "receipts": { "queued": 0, "off": null },
-  "workers": { "active": 1, "retiring": 0 }
+  "workers": { "active": 1, "retiring": 0 },
+  "app_keys": { "chat": true, "task_propose": true, "optin": "accepted" }
 }
 ```
 
-- `enabled`: `[cloud] enabled` (`false` pauses all LeanCTX Cloud traffic). `problem`: why the stored
+- `enabled`: `[cloud] enabled` (`false` pauses all the Cloud traffic). `problem`: why the stored
   enrollment cannot be used, or `null`.
 - `workspace`, `seats_limit`, `org_settings`: `null` without a lease (`org_settings` also `null`
   when the lease does not carry it). `workspace.name` from the enrollment, or `null`.
@@ -902,6 +909,13 @@ Also printed (`[--project-root P]` picks the project, default from the cwd):
   trial end, else `null` (a lease without one may come from a Cloud that names no trials; a
   Personal plan is not a trial).
 - `receipts.off`: why receipts are not sent, or `null`. `workers`: durable workers in the book / retiring.
+- `app_keys` (#1317): which LeanCTX Code keys this computer has bound, read from the local
+  records only (no network call): `chat` (person posts, `person_publish.v1`) and `task_propose`
+  (person task proposals) are `true` when the record is a consistent ed25519 key; `optin` is
+  `"accepted"` once the Cloud took the opt-in key's bind, `"pending"` before, `null` without one.
+  An unreadable or inconsistent record reads as not bound. Only booleans and a state: never a
+  key, key id or path. An engine without the field predates it; the app then falls back to the
+  `chat_key_missing` error of the first post.
 
 ## 6a. `lean-ctx cloud connect --json [--trial [--plan personal|team]] [--yes] [--url O] [--label L] [--no-browser]`
 
@@ -1261,7 +1275,7 @@ writes the registry file. Message rows are the `agent.messages` rows (§5a).
   presence takes over the new role and name. The answer says what was stored:
   `Agent registered: <id> (type: <t>, role: <role|none>, name: <name|none>)`, then one line
   per warning. `host`: the agent host from the MCP
-  handshake, `null` until identified. `instance`: this machine — the LeanCTX Cloud Instance id when
+  handshake, `null` until identified. `instance`: this machine — the Cloud Instance id when
   enrolled (else `null`) and its name (the enrollment label, else the hostname).
   `project.vault`: `ns/name` of the vault linked to the agent's project, else `null`.
 
@@ -1513,7 +1527,7 @@ only tighten a higher one. Read only; nothing is created.
 }
 ```
 
-- `cloud`: the installed LeanCTX Cloud policy floor, read and checked exactly as enforcement does.
+- `cloud`: the installed Cloud policy floor, read and checked exactly as enforcement does.
   `state` ∈ `in_force` | `offline_last_known` (past `not_after`: the last valid policy still
   restricts) | `none` | `invalid` (damaged or refused: fails closed, `covers_everything: true`).
   `signature` ∈ `verified` | `invalid` | `none`. `vault`: the vault whose entry applies to
@@ -1574,7 +1588,7 @@ A refusal is a document too (`applied: false`, exit 0); nothing is written:
 
 - `refused.reason`:
   - `policy.cloud_locked`: the rule is a Cloud rule (`cloud:` id, `layer: "cloud"`, or
-    `--level cloud`); Cloud rules change in LeanCTX Cloud only.
+    `--level cloud`); Cloud rules change in the Cloud only.
   - `policy.locked`: a security default; it cannot be changed or removed.
   - `policy.revision_changed`: `expected_revision` is not the layer's revision;
     `current_revision` names it.
@@ -1608,7 +1622,7 @@ A refusal is a document too (`applied: false`, exit 0); nothing is written:
   (digests only; `evidence_ref` names the entry) and appended to
   `<data_dir>/policy-layers/history.jsonl` (last 1000 kept) before the layer is written. If
   either fails, nothing is written; if the layer write fails, the history entry is taken
-  back (the audit entry stays; its `after_digest` names no revision the layer had). The write's release receipt goes to LeanCTX Cloud through the existing receipt
+  back (the audit entry stays; its `after_digest` names no revision the layer had). The write's release receipt goes to the Cloud through the existing receipt
   outbox, content-free and only where receipt uploads are allowed.
 
 ### 15e. `policies.history` (`GET /v1/local/policies/history`, CLI `policy history --json --project-root P [--limit N]`)
@@ -1696,18 +1710,18 @@ answer:
 
 - `state` ∈ `queued` (goes to the vault bus) | `local_only` (stays on this machine) |
   `withheld` (the contract keeps it here) | `held` (waits under a hold, reason
-  `bus_on_hold`: a LeanCTX Cloud hold or stop on the whole bus, or the control replay after a damaged
+  `bus_on_hold`: a Cloud hold or stop on the whole bus, or the control replay after a damaged
   relay state; it goes once the hold ends). `reason`: `null` | `awaiting_cloud` (queued; the
-  LeanCTX Cloud has not accepted a person's publish on the last connection yet) |
+  Cloud has not accepted a person's publish on the last connection yet) |
   `not_vault_address` | `not_enrolled` | `unknown_vault` (a vault this Instance does not
-  follow) | `vault_denied` (withheld: LeanCTX Cloud denied this Instance the vault's bus) |
+  follow) | `vault_denied` (withheld: the Cloud denied this Instance the vault's bus) |
   `type_unsupported` (withheld: answers, findings, offers and handoffs need their own
   fields) | `screened` (withheld: the relay's screen blocks the text). Decided as the relay
   decides.
 - The relay publishes it as `place.publish {schema, client_msg_id, to, type, body,
-  sender: {"kind": "person"}}` without `worker_id`, only once the LeanCTX Cloud server's `hello.ack` lists
+  sender: {"kind": "person"}}` without `worker_id`, only once the Cloud server's `hello.ack` lists
   the feature `person_publish` on the current connection (a new connection waits for its
-  own `hello.ack`). The LeanCTX Cloud attributes it to the account that owns this
+  own `hello.ack`). The Cloud attributes it to the account that owns this
   Instance's enrollment (the frame names no user and no handle) and refuses it when that
   account is not a member of the vault's workspace; it does not deliver it back to the
   connection that sent it. Delivered elsewhere as `sender: {kind: "person", user_id, handle,
@@ -1746,27 +1760,27 @@ without the new inputs is filed and relayed byte for byte as before.
   again per worker at the relay (an excess post waits for the next minute; it is never
   dropped).
 - **Relay (HN0):** of this Instance's agents only the registered Queen's posts are
-  published to a vault's LeanCTX Cloud bus; every other worker's post is decided local (one carrying
+  published to a vault's Cloud bus; every other worker's post is decided local (one carrying
   a kind counts as withheld). A person's own post keeps §18.
 - **Frame:** a post is published as `place.publish` with the top-level fields `kind`,
   `task_id` and `thread`, each independently when set and well formed (a task or thread
   travels without a kind too), next to the C0 2.0 publish fields; a post with none of them
   is published without them. A delivered
   `message.deliver` that carries them lands on the local row with the same fields; a
-  malformed one is dropped field by field, never the message. The LeanCTX Cloud must accept the three
+  malformed one is dropped field by field, never the message. The Cloud must accept the three
   fields on `place.publish` and refuses a kind from an id that is no registered Queen
   (`not_queen`); that check is the Cloud's.
 - **Presence:** each `hello.presence` entry and `presence.update` frame also carries
   `display_name` (the worker's agent name), `instance_id` and `instance_name` (this
   Instance's id and enrollment label), each only when known; display only, never used to
-  address or authorize. The LeanCTX Cloud reads the C0 2.0 fields and ignores the rest.
+  address or authorize. The Cloud reads the C0 2.0 fields and ignores the rest.
 
 ---
 
 ## 19. `lean-ctx cloud vaults --json [--project-root P]`
 
 The vaults of the connected workspace this Instance knows, for choosing where to share a
-project. Local state only: no request leaves the machine. LeanCTX Cloud has no Instance route that lists
+project. Local state only: no request leaves the machine. The Cloud has no Instance route that lists
 a workspace's vaults (the full list is on the web), so `complete` is always `false`: the rows are
 the vaults this Instance has shared with plus the vault the project's link file names.
 `not_connected` when this Instance is not connected.
@@ -1810,7 +1824,7 @@ name of a vault from section 19 (`not_found` when unknown, `invalid_argument` wh
 ambiguous). Writes the link file `.lean-ctx-cloud.json` (and `.lean-ctx-id` when the project has
 no identity); `--dry-run` writes nothing and contacts nobody. The consent rules are unchanged: a
 first share that waits for the person's yes comes back as `consent_required`; nothing here
-approves. Creating a vault under a chosen name is not offered: LeanCTX Cloud creates a project's own
+approves. Creating a vault under a chosen name is not offered: the Cloud creates a project's own
 vault (named after its folder) only through the first-share consent or `cloud connect`.
 
 ```json
@@ -1836,7 +1850,7 @@ vault (named after its folder) only through the first-share consent or `cloud co
 }
 ```
 
-**Unsettled local tasks refuse every link.** Once linked, a project's tasks are LeanCTX Cloud's, so a
+**Unsettled local tasks refuse every link.** Once linked, a project's tasks are the Cloud's, so a
 local task that is only proposed, claimed or submitted (and not brought yet) would be stranded.
 While there is one, every path that links a project refuses and writes nothing: this command
 (with or without `--bring-local`) answers error `conflict` naming them (`#3 (proposed), #5
@@ -1849,17 +1863,17 @@ A link file that arrives through git cannot be refused: its local tasks that wer
 stay reachable the same way and are listed as `local_not_shared` (§3a).
 
 - `share.state` ∈ `not_checked` (dry run) | `not_connected` (linked locally; shared once the
-  Instance connects) | `other_cloud` (the address names another LeanCTX Cloud server than this Instance's) |
+  Instance connects) | `other_cloud` (the address names another Cloud server than this Instance's) |
   `shared` (`vault_id` set) | `consent_required` | `declined` | `waiting` (a consent in another
-  state, see `message`) | `pending` (LeanCTX Cloud unreachable; the background sync retries) | `refused`.
-- An address without `@<server>` is on the LeanCTX Cloud this Instance is connected to (not
+  state, see `message`) | `pending` (Cloud unreachable; the background sync retries) | `refused`.
+- An address without `@<server>` is on the Cloud this Instance is connected to (not
   connected: the hosted one), so `vault.address` then names that server.
 - `refused` and `other_cloud` leave nothing linked: the link file is removed (or its previous
   content restored), a `.lean-ctx-id` the link created is removed, and this machine's vault
   records stay as they were; `created_identity` is then `false`. A vault of another account is
   `refused` with a `message` that names it and the way forward (Team plan).
 - `answer_web` runs the browser flow: it opens the consent page, prints its URL and waits up to
-  10 minutes for the answer. The URL exists only once that command asked LeanCTX Cloud for it.
+  10 minutes for the answer. The URL exists only once that command asked the Cloud for it.
   A local app may run it, since the person answers in the browser. `answer_terminal` is for the
   person's own terminal: a local app shows it and never spawns it (that would answer the consent
   on the person's behalf). Both are `null` unless `consent_required`.
@@ -1899,7 +1913,7 @@ stay reachable the same way and are listed as `local_not_shared` (§3a).
     sync; `message` names what waits). Pages that wait are listed as the plan from local state
     alone, where a page the vault already holds still shows as `import`. Linking again with
     `--bring-local` finishes what waits and skips what went.
-  - `tasks[].action` ∈ `propose` | `skip`. Only an **open** local task is brought: LeanCTX Cloud opens
+  - `tasks[].action` ∈ `propose` | `skip`. Only an **open** local task is brought: the Cloud opens
     every task an Instance proposes (there is no way to send a proposal that waits for
     acceptance), so it arrives open in the vault with the same title, acceptance and role; its
     goal ends with `Local task #<n>`, the local number as the reference. `reason` ∈
@@ -1910,12 +1924,12 @@ stay reachable the same way and are listed as `local_not_shared` (§3a).
     brought task is marked shared in the local store with its vault number, so a second run
     skips it; the local task keeps its own state.
   - Before a task is sent, this Instance records it (with its proposal key) in a ledger in its
-    config; LeanCTX Cloud's number is recorded as soon as it answers. A link interrupted after LeanCTX Cloud
-    answered only marks the task on the next run, never sends it again; a send LeanCTX Cloud never
-    answered is repeated with the same key within 6 days (LeanCTX Cloud replays the first answer for 7)
+    config; the Cloud's number is recorded as soon as it answers. A link interrupted after the Cloud
+    answered only marks the task on the next run, never sends it again; a send the Cloud never
+    answered is repeated with the same key within 6 days (Cloud replays the first answer for 7)
     and after that is not sent again: `error` then asks the person to look for
     `Local task #<n>` in the vault. An entry for another vault (a re-link) is not reused. A task
-    refused for good (screened text, an invalid request, a 4xx from LeanCTX Cloud) leaves the ledger: no
+    refused for good (screened text, an invalid request, a 4xx from the Cloud) leaves the ledger: no
     vault task exists, so `error` says it was not created and the next link sends it again
     once it is changed locally. `error` (else `null`) says why a task did not finish this
     time.
@@ -1924,7 +1938,7 @@ stay reachable the same way and are listed as `local_not_shared` (§3a).
     left alone). Links between brought pages point at their new vault pages, links to a slug the
     vault holds point at that page. Each brought page is marked shared in the local store
     (journaled, by the person, labelled "cloud link"), so a second run skips it.
-  - The pages reach LeanCTX Cloud with the next push; the background sync retries what fails.
+  - The pages reach the Cloud with the next push; the background sync retries what fails.
 
 ---
 
@@ -1999,7 +2013,7 @@ command takes `--json` and `--project-root P`.
   `source_removed`. The anchor fields are `null` for the last two.
 - **One source of truth for anchors**: the live check of the anchored code on disk. Only
   files this Instance may read for knowledge are read.
-  - The stored *to verify* mark is what `knowledge list`, AGENTS.md and LeanCTX Cloud read. It follows
+  - The stored *to verify* mark is what `knowledge list`, AGENTS.md and the Cloud read. It follows
     the live check: an agent's edit through this Instance marks it, a reverted edit clears it,
     and `stale` writes back every stored mark that disagrees before it lists.
   - A `contradiction` or `source_removed` mark is never cleared by a check; it needs a person.
@@ -2110,7 +2124,7 @@ Contradictions to show a person:
 
 Nodes and typed edges of the project knowledge.
 
-- **Edge kinds**: only the LeanCTX Cloud protocol's.
+- **Edge kinds**: only the Cloud protocol's.
   - Recorded relations are printed as stored: `depends_on` | `related_to` | `supports` | `contradicts` | `supersedes`.
   - Derived edges are computed on every read and never stored:
     - `supersedes` (an update of a key → the version it replaced),
@@ -2177,7 +2191,7 @@ connected nodes (degree desc, then current first, then id).
 
 ## 23. Policy and sync: `cloud sync status`, `cloud policy sessions|session`
 
-Read only, from local files; nothing contacts LeanCTX Cloud. Served on the local service
+Read only, from local files; nothing contacts the Cloud. Served on the local service
 (Local Service v1 §2) and listed in capabilities (`cloud.sync`: `status`;
 `cloud.policy`: `sessions`, `session`).
 
@@ -2232,7 +2246,7 @@ matches on). They are different strings for the same vault: do not join the two 
 - `vaults[]`, in the order of the status file. `vault_id`: place id (see above); `vault`:
   `@ns/name`; `last_sync_at` / `last_ok_at`: the last attempt / the last success;
   `last_trigger`: `local` | `bus` | `periodic` | `manual`; `pending`: signed events waiting in
-  the replica for LeanCTX Cloud; `stored` / `pushed`: counts of the last successful sync; `failures`:
+  the replica for the Cloud; `stored` / `pushed`: counts of the last successful sync; `failures`:
   failures in a row; `error`: the last error (`null` after a success); `next_attempt_at`: the
   backoff's or recheck's next try (`null`: no backoff, or a vault parked until its plan
   changes).
@@ -2240,7 +2254,7 @@ matches on). They are different strings for the same vault: do not join the two 
   (the token mint or a request; repeated ones back off exponentially), `upload_rate_limited`,
   `plan_required` (the vault is parked until the plan state changes or a manual sync
   succeeds), `storage_full` (parked, rechecked every 6 h), `not_found` (only with
-  `parked: true`: LeanCTX Cloud answered `404` three times in a row, each at least 10 min after
+  `parked: true`: the Cloud answered `404` three times in a row, each at least 10 min after
   the last counted one; rechecked every 6 h, ended early by a reconnect or another
   `[cloud] url`; a `404` before the third is an `error` that backs off), `needs_login` (always
   with `needs_login: true`, see below), `quota_exceeded`, `policy_denied`, `offline`, `upgrade_required`, or `error`.
@@ -2298,7 +2312,7 @@ matches on). They are different strings for the same vault: do not join the two 
 }
 ```
 
-- `installed`: the signed policy installed here; **`null` when no LeanCTX Cloud policy is installed**.
+- `installed`: the signed policy installed here; **`null` when no Cloud policy is installed**.
   - `version`, `digest`: the installed policy (`null` when `signature` is `invalid`).
   - `key_id`: the signing key of the effective policy (`null` when not known for this
     version, or `invalid`).
@@ -2307,12 +2321,12 @@ matches on). They are different strings for the same vault: do not join the two 
     refused).
   - `state`: `in_force` | `expired` (past its `not_after`: sensitive operations refused) |
     `none` (with `signature: "invalid"`).
-  - `acked`, `acked_at`: whether this Instance acknowledged this version and digest to LeanCTX Cloud,
+  - `acked`, `acked_at`: whether this Instance acknowledged this version and digest to the Cloud,
     and when (`null`: not acknowledged).
   - `pulled_via`: what started the last policy pull: `nudge` (a bus hint) | `poll` (the
     periodic pull) | `manual` (`lean-ctx cloud sync`); `null`: no pull recorded.
     `last_pull_at`: when (`null`: never).
-  - `nudges`: LeanCTX Cloud sends policy nudges to this Instance, so a change applies at once;
+  - `nudges`: the Cloud sends policy nudges to this Instance, so a change applies at once;
     `false`: the periodic pull brings it (within `pull_interval_minutes`).
   - `vaults`: one row per vault the policy reaches on this machine, sorted by `vault_id`
     (raw vault id, see above): every vault linked here and every vault with a vault-level
@@ -2330,12 +2344,12 @@ matches on). They are different strings for the same vault: do not join the two 
     - `applied_version`: the version enforced, only when `signature` is `verified`, `state`
       is `in_force` and `acked` is `true`; `null` otherwise (an expired, unverified or
       unacknowledged policy is never shown as enforced).
-    - `acknowledged_at`: when LeanCTX Cloud acknowledged `applied_version` (`null` with it).
+    - `acknowledged_at`: when the Cloud acknowledged `applied_version` (`null` with it).
     - `sessions`: the live app sessions enforcing the installed policy, sorted: those whose
       newest receipt (within the last 15 minutes) was made under this version and digest,
       verified and in force. Empty for an expired or invalid policy.
-    - `reported_at`: when this Instance reported `applied_version` to LeanCTX Cloud on the bus
-      (frame `policy.applied`, once per version and digest, sent only when LeanCTX Cloud's
+    - `reported_at`: when this Instance reported `applied_version` to the Cloud on the bus
+      (frame `policy.applied`, once per version and digest, sent only when the Cloud's
       `hello.ack.features` names `policy_applied`); `null` until then.
 - `sessions[]`, sorted by `session_id`: one row per app session with recorded evidence
   (at most 256 sessions, the most recently written). The row names the policy of the
@@ -2447,7 +2461,7 @@ The durable workers this machine's instance keeps (the local worker book). Conte
 
 - `connected`: an instance is enrolled here; `false` → `workers` is empty.
 - `cap`: how many durable workers one instance keeps. Rows sorted by `worker_id`, at most `cap`.
-- `name`: `null` → the default name. `registered`: LeanCTX Cloud registered the worker
+- `name`: `null` → the default name. `registered`: the Cloud registered the worker
   (`registered_at`). `last_seen` is `last_attached`, else `registered_at`; all times RFC 3339
   (seconds, UTC), `null` when unknown.
 - `per_session`: the worker of one app session; it ends with that session.
@@ -2504,7 +2518,7 @@ A content-free revision of the agent bus per project, so a reader polls cheaply 
 ## 25. Plan lease: `cloud lease refresh` (3.12.3)
 
 `cloud.lease.refresh` (`POST /v1/local/cloud/lease/refresh`, CLI `cloud lease refresh --json`,
-no body, no project) renews this computer's plan lease with LeanCTX Cloud now, instead of at
+no body, no project) renews this computer's plan lease with the Cloud now, instead of at
 the scheduler's next renewal (the app asks after a checkout or a plan change). The engine sends
 the scheduler's own request, `POST /v1/instances/{id}/lease/renew` with its instance token,
 verifies the signed lease against the stored key set and stores it. Nothing else leaves the
@@ -2542,7 +2556,7 @@ Checkout and billing-portal links are served since 3.12.3 as `cloud.billing.chec
 
 `decisions.list` (`GET /v1/local/cloud/decisions?project_root=P`, CLI
 `cloud decisions list --json --project-root P`, project required) lists the decisions of the
-project's LeanCTX Cloud vault. The repo's own records (`.leanctx/decisions/*.toml`) are not in
+project's Cloud vault. The repo's own records (`.leanctx/decisions/*.toml`) are not in
 this document; a reader takes them from the worktree. The engine sends
 `GET /v1/vaults/{vault_id}/decisions` with its instance token and passes the Cloud's `items`
 (`leanctx.cloud.decisions/v1`) through unchanged. Nothing is written. Released under
@@ -2570,7 +2584,7 @@ first (next release).
 
 ### 26.1 `decisions.create` (`POST /v1/local/cloud/decisions/create`, CLI `cloud decisions create --json --decision '<JSON>' [--project-root P]`)
 
-Records a team decision in LeanCTX Cloud as the person the instance is linked to: the engine
+Records a team decision in the Cloud as the person the instance is linked to: the engine
 sends `POST /v1/decisions` (Cloud API §17.2) with its instance credential, and the Cloud acts as
 that person in the engine's own team, with the person's role, plan and rate budgets; its audit
 log names the person and the engine. Released under `ctx_knowledge` as a write; project optional.
@@ -2602,7 +2616,7 @@ answer without the decision).
 
 ### 26.2 Policy refusals: `policy_denied` (next release)
 
-LeanCTX Cloud enforces its sharing policy. A refusal by policy is never `forbidden`, `internal`
+The Cloud enforces its sharing policy. A refusal by policy is never `forbidden`, `internal`
 or an empty list: `decisions.list` and `decisions.create` answer the error `policy_denied`
 (socket `403`) for each of these Cloud answers:
 
@@ -2613,14 +2627,14 @@ or an empty list: `decisions.list` and `decisions.create` answer the error `poli
 | `403 sharing_not_confirmed` | `sharing_not_confirmed` | a person has not confirmed sharing yet |
 
 ```json
-{"contract":"local-read/1","kind":"error","error":{"code":"policy_denied","message":"LeanCTX Cloud policy refuses this: this vault is not among the vaults the policy allows (policy sharing.allowed_vaults, set at the team level); it is not retried until an admin changes the policy in LeanCTX Cloud","cloud_code":"policy_denied","member":"sharing.allowed_vaults","level":"workspace"}}
+{"contract":"local-read/1","kind":"error","error":{"code":"policy_denied","message":"Cloud policy refuses this: this vault is not among the vaults the policy allows (policy sharing.allowed_vaults, set at the team level); it is not retried until an admin changes the policy in the Cloud","cloud_code":"policy_denied","member":"sharing.allowed_vaults","level":"workspace"}}
 ```
 
 - `cloud_code`: the Cloud's code. `member`: the dotted policy member as the Cloud sent it
   (`member`, else `field`): `sharing.allowed_vaults`, `sharing.task_claim_min_role`,
   `sharing.consent_required_for`, `sharing.cross_team_sharing`, `sharing.personal_workspace`.
   `level`: the Cloud's level (`org`, `workspace`, `vault`, `instance`), passed through as data.
-  `action`: the action a person confirms on the LeanCTX Cloud web. Each is present only when the
+  `action`: the action a person confirms on the Cloud web. Each is present only when the
   Cloud sent it as a plain token (`[a-z0-9_.-]`); readers ignore fields they do not know.
 - `message` is LeanCTX's own text (deterministic for one answer); the Cloud's text is not
   repeated. A reader shows `message` and keys on `member` and `level`.
@@ -2657,7 +2671,7 @@ removed. Nothing is written. Released under `ctx_knowledge`; no project.
 ### 26.4 Send to agents: `decisions.send` (`POST /v1/local/cloud/decisions/send`, socket only)
 
 After the person's confirmed "Send to agents" click in LeanCTX Code, the app asks the engine to
-have LeanCTX Cloud send one team decision to the team's agents. The engine sends
+have the Cloud send one team decision to the team's agents. The engine sends
 `POST /v1/decisions/{decision_id}/send` with `{"confirm": true}`, plus `"updated_at"` when the
 app gave one, and its instance token (never an `X-Cloud-Agent` header: the send is the
 person's); the
@@ -2780,7 +2794,7 @@ team's policy does not allow),
 ## 27. Team billing: `cloud billing checkout | portal` (3.12.3)
 
 LeanCTX Code holds no Cloud token, so it opens the team's Stripe checkout or billing portal
-through these kinds. Each is one call of LeanCTX Cloud's engine billing routes
+through these kinds. Each is one call of the Cloud's engine billing routes
 (`POST /v1/billing/checkout`, `POST /v1/billing/portal`, Cloud API §17.2): the engine calls them
 with its instance credential and the Cloud acts as the person the instance is linked to, in the
 engine's own team, with that person's role (owner or admin), two-factor rule and rate budgets.
@@ -2808,12 +2822,12 @@ sell comes back as `invalid_argument` with the Cloud's words.
 
 Refusals (the Cloud's billing state is read from `error.code`, `error.state` or `error.reason`):
 
-| LeanCTX Cloud | code | message |
+| Cloud | code | message |
 |---|---|---|
 | `invalid_state` `subscribed` | `conflict` | already subscribed, open the portal |
 | `invalid_state` `no_customer` | `not_found` | this team has no subscription yet, start one with checkout |
 | `invalid_state` `company_billed` | `forbidden`, `reason` `company_billed` | billed through your company |
-| `not_configured` (503) | `unavailable` | billing is not configured on LeanCTX Cloud |
+| `not_configured` (503) | `unavailable` | billing is not configured on the Cloud |
 | `upstream` (502) | `unavailable` | the payment provider did not answer, retry later |
 | `totp_required`, `step_up_required` (`totp_not_enrolled`) | `forbidden` | confirm with two-factor in the browser |
 | `sso_required` (403), `step_up_required` (`sso_required`) | `sso_required` | sign in with SSO in the browser |
@@ -2834,7 +2848,7 @@ message, so a reader that also matches the message works with both.
 ### 27.1 Model credit: `cloud billing credit` (mz16)
 
 LeanCTX Code shows the team's model credit for the month in agent-hours. `cloud.billing.credit`
-is one call of LeanCTX Cloud's engine route `GET /v1/billing` (Cloud API §17.2), which answers
+is one call of the Cloud's engine route `GET /v1/billing` (Cloud API §17.2), which answers
 like the web's `GET /api/v1/orgs/{o}/billing` for the person the instance is linked to: only an
 owner or admin of the team sees it, and a team that requires SSO for the person refuses it. It is
 a read released under `ctx_knowledge`; no project. Of the Cloud's answer the document keeps only
@@ -2895,7 +2909,7 @@ cannot be read (a missing or malformed field is never guessed).
 ## 28. Team chat: `cloud chat channels | messages | replies | post | read | dm | mentions` (3.12.3)
 
 LeanCTX Code holds no Cloud token, so it reaches the team chat through these kinds. Each is
-one call of LeanCTX Cloud's engine chat routes (`/v1/chat/…`): the engine calls them with its
+one call of the Cloud's engine chat routes (`/v1/chat/…`): the engine calls them with its
 instance credential and the Cloud acts as the person the instance is linked to, in that
 person's team only, with that person's membership, role, plan, rate budgets and errors. No
 project is named (`project: false`).
@@ -2965,12 +2979,12 @@ sent). The app signs
 (ed25519, a 32-byte key, its `key_id`) and the bind signature before anything is sent, adds
 it as `chat_key` to the device-token request, and after the enrollment keeps the public part
 only (`chat_key.json`: `alg`, `key_id`, `public_key`). A new enrollment replaces it; one
-without `--chat-key` removes it. LeanCTX Cloud's `400 invalid_field` on such a pairing is the
-local error "LeanCTX Cloud refused the chat key of LeanCTX Code (invalid_field chat_key). Pair
+without `--chat-key` removes it. The Cloud's `400 invalid_field` on such a pairing is the
+local error "The Cloud refused the chat key of LeanCTX Code (invalid_field chat_key). Pair
 this computer again from LeanCTX Code." An enrollment with a token carries no chat key
 (f3129, "Announced and signed" below). canonical_json: sorted keys, no whitespace.
 `chat_key.json` is not a security boundary: whoever can write it changes only what this
-engine checks locally; LeanCTX Cloud verifies every signed post against the key bound at
+engine checks locally; the Cloud verifies every signed post against the key bound at
 pairing.
 
 **All keys in one pairing (`--app-keys -`).** To bind the chat key, the task-propose key
@@ -3039,7 +3053,7 @@ then emits `connected` with `reason`: `bound` (a new key) or `unchanged` (the sa
 already bound). Without `--chat-key` a connected computer stays a no-op. Refusals, as an
 `error` event (exit 1) with a fixed `message`:
 
-| LeanCTX Cloud answers | `reason` | message |
+| Cloud answers | `reason` | message |
 |---|---|---|
 | `409` `chat_key_bound` | `chat_key_bound` | "Another chat key is bound to this computer; remove it on the computer's page, then pair again." |
 | `409` `chat_key_cleared` | `chat_key_cleared` | "This chat key was removed; LeanCTX Code makes a new one and pairs again." |
@@ -3070,7 +3084,7 @@ An answer for another computer or organization is refused and nothing is stored.
   CLI verb `cloud chat prepare` is refused with `app_only`. The signed sends check the
   prepared frame and the signature, not the app key.
 - Prepared frames live in the local service's memory only: at most 64, 120 s each, usable
-  once. A frame whose send LeanCTX Cloud answered (`2xx` or `4xx`) stays used until it
+  once. A frame whose send the Cloud answered (`2xx` or `4xx`) stays used until it
   expires: sending or preparing the same bytes again is `frame_unknown` with "this post was
   already sent; check the chat before sending it again". A send that never reached it (no
   connection, a timeout, a `5xx`) releases the frame, which can then be sent again; an unsent
@@ -3105,7 +3119,7 @@ An answer for another computer or organization is refused and nothing is stored.
 - Refusals: `chat_key_missing`, `signature_invalid`, `frame_expired`, `frame_unknown`,
   `signature_required`. `signature_required` says "Update LeanCTX Code to send team
   messages." to a request with the app key (the wording only, never proof) and "Team chat
-  posts are sent from the LeanCTX Code app." to every other caller. LeanCTX Cloud's
+  posts are sent from the LeanCTX Code app." to every other caller. The Cloud's
   `403 person_unproven` (code or reason) maps to `signature_required` with the same rule; its
   `409 client_msg_id_reused` to `frame_unknown`; a repeat within 24 h is answered with the
   original message, passed on unchanged.
@@ -3120,7 +3134,7 @@ An answer for another computer or organization is refused and nothing is stored.
 
 ## 29. `lean-ctx cloud usage --json` (kind `cloud.usage`)
 
-LeanCTX Cloud quotas of the connected plan (`GET /v1/usage`), for a local reader.
+The Cloud quotas of the connected plan (`GET /v1/usage`), for a local reader.
 Asked only when the server announced the `usage` feature; otherwise no request
 leaves the machine. CLI only (no local service route yet).
 
@@ -3145,7 +3159,7 @@ leaves the machine. CLI only (no local service route yet).
 }
 ```
 
-- `available: false`, `usage: null`: the server does not offer usage (older LeanCTX Cloud).
+- `available: false`, `usage: null`: the server does not offer usage (older Cloud).
 - `live: false`: the server did not answer; `usage` is the last answer of that
   server, read at `as_of`. With no earlier answer the command prints the `error` document.
 - `usage` is the cloud's answer: `quotas` are interpreted (warnings in `cloud status`);
@@ -3281,9 +3295,9 @@ otherwise no request leaves the machine. CLI only (no local service route yet).
 
 ## 32. `lean-ctx cloud models catalog --json` (kind `cloud.models.catalog`, 3.12.7)
 
-The models LeanCTX Cloud lists for your plan (Personal or team), for a local reader such
+The models the Cloud lists for your plan (Personal or team), for a local reader such
 as LeanCTX Code. `cloud.models.catalog` (`GET /v1/local/cloud/models/catalog`, CLI `cloud
-models catalog --json`, also `lean-ctx models --json`) is one call of the LeanCTX Cloud
+models catalog --json`, also `lean-ctx models --json`) is one call of the Cloud
 route `GET /v1/models/catalog`, made with this computer's Cloud credential. It is a read
 released under `ctx_knowledge`; no project.
 
@@ -3360,7 +3374,7 @@ released under `ctx_knowledge`; no project.
 
 LeanCTX Code holds no Cloud token, so it opens a top-up's Stripe checkout through this kind.
 A top-up pays model use once the plan's model credit is used up, and computer minutes after
-the free hours; computer minutes beyond the free hours come from the top-up only. It is one call of LeanCTX Cloud's engine route `POST /v1/billing/credit-topup`
+the free hours; computer minutes beyond the free hours come from the top-up only. It is one call of the Cloud's engine route `POST /v1/billing/credit-topup`
 (Cloud API §17.2): the engine calls it with its instance credential and the Cloud acts as the
 person the instance is linked to, in the engine's own team, with that person's role, plan,
 confirmed-email rules and rate budgets; a top-up asks no two-factor step-up. The engine never talks to Stripe. The
@@ -3393,7 +3407,7 @@ and the call is as before.
 
 Refusals:
 
-| LeanCTX Cloud | code | message |
+| Cloud | code | message |
 |---|---|---|
 | `plan_required` (402), reason `trial` | `plan_required` | no top-up during the trial |
 | `plan_required` (402), other reasons | `plan_required` | a top-up needs a paid plan in effect, choose a plan first |
@@ -3403,8 +3417,8 @@ Refusals:
 | other 409 | `conflict` | the Cloud's message |
 | `invalid_field` `packs` (400) | `invalid_argument` | the Cloud's message |
 | `sso_required` (403) | `sso_required` | as §27 |
-| 404 (a Cloud without the engine route) | `unavailable` | this LeanCTX Cloud does not sell top-ups to the app yet, open billing in the browser |
-| `not_configured` (503) | `unavailable` | top-ups are not on sale on this LeanCTX Cloud right now |
+| 404 (a Cloud without the engine route) | `unavailable` | this Cloud does not sell top-ups to the app yet, open billing in the browser |
+| `not_configured` (503) | `unavailable` | top-ups are not on sale on this Cloud right now |
 | `upstream` (502) | `unavailable` | the payment provider did not answer, retry later |
 | 429 | `rate_limited` | |
 | other 5xx | `unavailable` | |
@@ -3425,7 +3439,7 @@ with the same exit status.
 
 ## 34. Team stop: `cloud stop` (kinds `cloud.stop`, `cloud.stop.release`, `cloud.stop.status`)
 
-The team's kill switch (owner decision 19.11.). LeanCTX Cloud holds the stop and
+The team's kill switch (owner decision 19.11.). The Cloud holds the stop and
 enforces it: while a team is stopped, its engines get `423 team_stopped` on cloud
 calls, landings and running Code sessions. **Nothing on this machine is gated by it.**
 Local agent tools, reads and the local service keep working. Each kind is one call of
@@ -3625,14 +3639,14 @@ task is one argument, or `-` for stdin; at most 64 KiB. `--base <ref>` (default 
 ### `run --cloud`
 
 LeanCTX computers are not available yet (owner decision for this release): until
-LeanCTX Cloud offers them (`GET /v1/computers` answers `available: false`, or a cloud
+the Cloud offers them (`GET /v1/computers` answers `available: false`, or a cloud
 without the route, or `503 computer_not_available`), `run --cloud` ends with
 `computer_not_available` ("LeanCTX computers are not available yet.", as in §44) before
 any start is sent. The steps below hold once computers are offered.
 
 1. The CLI lists the computers (`GET /v1/computers`) and picks the chosen one
    (`--computer <name|id>`, or the only one). A run is billed from its first minute at the
-   price LeanCTX Cloud lists; `purpose: "run"` is always `billing: billed`. The terms come from the list row alone, in the §44 vocabulary: `billing: billed`,
+   price the Cloud lists; `purpose: "run"` is always `billing: billed`. The terms come from the list row alone, in the §44 vocabulary: `billing: billed`,
    `usd_per_hour` (the row's `price`, else its `balance`), `topup_usd` (the row's
    `balance.usd`) and `topup_state` (its `balance.state`).
 2. Only a person starts a paid computer (owner rule, as for `cloud computer create|start`
@@ -3653,7 +3667,7 @@ any start is sent. The steps below hold once computers are offered.
    the CLI send `POST /v1/computers/{id}/start` with the body
    `{"request_id": "<id>", "purpose": "run", "confirm": true}`; `confirm` is always
    `true` (an unconfirmed start is never sent). Nothing else: no code, no diff, no task
-   text, no repository name. LeanCTX Cloud decides role, price and top-up; a
+   text, no repository name. The Cloud decides role, price and top-up; a
    `428 confirmation_required` in answer to this confirmed start is an error
    (`confirmation_required`, its `error.details` the cloud's terms), never asked again.
    Other refusals map as in §44 (`balance_empty`, `computer_busy`, `forbidden`, …).
@@ -3675,23 +3689,23 @@ any start is sent. The steps below hold once computers are offered.
 
 #### Model access `balance` on the computer
 
-The agent on the computer gets its gateway key (§30) from the LeanCTX Cloud session of the
+The agent on the computer gets its gateway key (§30) from the Cloud session of the
 computer user it runs as: the person's own `lc-…` user (§44), connected there with the
 person's own login (`lean-ctx cloud connect` over SSH). The key, and the balance it draws
 on, are that person's. A team's, a service's or another person's login is never used:
-LeanCTX Cloud issues the key only for the session's own person (`403` otherwise). When the
+The Cloud issues the key only for the session's own person (`403` otherwise). When the
 computer user has no cloud session, the run fails to start with `stop_reason:
 model_access` and the message "--model-access balance needs this machine connected to
-LeanCTX Cloud as you …, or use --model-access own". A used-up balance names a top-up only
-when LeanCTX Cloud offers one (`next_step: top_up`); in a trial it points to
+the Cloud as you …, or use --model-access own". A used-up balance names a top-up only
+when the Cloud offers one (`next_step: top_up`); in a trial it points to
 `--model-access own`.
 
 #### When the computer stops
 
-A run on the computer ends when the computer stops: LeanCTX Cloud stops it when the
+A run on the computer ends when the computer stops: the Cloud stops it when the
 person's balance (plan credit and top-up for models, top-up for a run's computer
 minutes) is at $0, or the person stops it. While the computer is out of reach, `run
-status` asks LeanCTX Cloud for the computer's row: when it is `stopped`, `stopping`,
+status` asks the Cloud for the computer's row: when it is `stopped`, `stopping`,
 `failed` or `deleted`, the run is recorded `stopped` with `stop_reason: balance_empty`
 (the row's `stop_reason` is `balance_empty`) or `computer_stopped` (any other reason); the
 agent's commits after the last fetch stay on the computer's disk for `run fetch` once it
@@ -3735,12 +3749,152 @@ that has already ended is printed unchanged. The computer keeps running
 
 ### Security
 
-- No code, diff, task text or repository name reaches LeanCTX Cloud; only the start
+- No code, diff, task text or repository name reaches the Cloud; only the start
   request above. Code moves over SSH with the pinned host keys (`StrictHostKeyChecking
   yes`, `ForwardAgent no`).
 - A `balance` run's agent gets a gateway key (§30) in its environment only
   (`ANTHROPIC_BASE_URL`/`ANTHROPIC_AUTH_TOKEN` or `OPENAI_BASE_URL`/`OPENAI_API_KEY`); it is
   never written to the record, the events or a document.
+
+## 36. Trace per change: `lean-ctx task trace --json` (kind `task.trace`) and the task evidence
+
+A landed change joins six things: its goal (the Cloud task), the instructions the
+session started with, the context its agent saw, the action, the rule that permitted
+it, and the outcome. Cloud already links a task to its change (§31, CPAO). This
+section is the engine half: what the engine pins of the context and the rule. Content
+stays on the machine; Cloud receives ids, digests and counts only.
+
+### 36.1 `task.trace` (`GET /v1/local/task/{id}/trace[?session=…]`, CLI `task trace <id> --json [--session ID …]`)
+
+```json
+{
+  "contract": "local-read/1",
+  "kind": "task.trace",
+  "task": "42",
+  "vault": "vault_1",
+  "sessions": ["app-session-1", "app-session-2"],
+  "brief_digest": "sha256:…",
+  "receipt_digest": "sha256:…"
+}
+```
+
+- `receipt_digest` is `sha256:` and the hex sha256 of the exact bytes
+  `lean-ctx task receipt <id> --json --session S1 --session S2 …` prints for the
+  listed `sessions`, in that order, final newline included
+  (`lean-ctx task receipt 42 --json --session app-session-1 --session app-session-2 | shasum -a 256`).
+  It is the digest the task evidence (36.2) sends.
+- `sessions`: the named `--session`s; without any, the sessions this machine's work
+  trace records for the task (the app session that claimed it, then the one that
+  submitted it), then the calling process's `LEAN_CTX_SESSION_ID`, each once, at most
+  64. None known: `invalid_argument`.
+- `vault`: the Cloud vault of the current checkout, when Cloud resolved it on this
+  machine; `null` otherwise (and on the socket, which has no checkout). The work trace
+  and brief are looked up only for a numeric task id in a resolved vault.
+- `brief_digest`: recorded by `lean-ctx tasks update <n> --summary … --agent … --brief-digest sha256:<64 hex>`
+  (Cloud tasks only; a local board refuses the flag). The app sends the digest of the
+  brief it started the session with; the brief itself is never stored or sent. At most
+  500 digests are kept (the newest), in the Cloud data dir (`task-briefs.json`).
+- Deterministic: a function of the local chains, sessions and request; one trace or
+  receipt is built at a time (`unavailable` while another runs). Free for everyone.
+
+### 36.2 Task evidence (`leanctx.cloud.task-evidence/v1`)
+
+When this engine's agent submits (`tasks submit`, `ctx_tasks submit`) or verifies a
+Cloud task successfully, the engine queues the task's evidence, and the receipts run
+(`cloud sync` / the scheduler) sends it:
+
+`POST /v1/vaults/{vault}/tasks/{n}/evidence`, idempotency key = first 16 bytes of
+sha256(body) as hex, body:
+
+```json
+{
+  "evidence": {
+    "schema": "leanctx.cloud.task-evidence/v1",
+    "vault": "vault_1",
+    "task_id": "42",
+    "brief_digest": "sha256:…",
+    "receipt_digest": "sha256:…",
+    "chain_broken": false,
+    "sessions": [
+      {"session_ref": "hs_<32 hex>", "ledger_last_hash": "…", "audit_last_hash": null,
+       "deliveries": 2, "withheld": 3, "agents": 1, "gaps": ["no_outcome"]}
+    ],
+    "policy_digests": ["sha256:…"]
+  },
+  "key_id": "<16 hex>",
+  "signature": "<ed25519 hex>"
+}
+```
+
+- Signed with the instance key over `"leanctx.cloud.task-evidence.v1\n"` and the
+  canonical JSON of `{"evidence", "key_id"}`.
+- `task_id` is the decimal task number, and `{vault}` and `{n}` of the route are the
+  signed `vault` and `task_id`: the client refuses to send evidence whose queued task
+  differs from the signed one, and Cloud refuses evidence whose `vault`/`task_id`
+  differ from the route. `session_ref` is `hs_` and the first 32 hex
+  characters of HMAC-SHA256 under the engine's receipts key over the app session id:
+  the same ref the session's receipts envelope carries, never the id.
+- Per session: the receipt's ledger/audit `last_hash` (when 1–128 hex), the number of
+  governed deliveries of its MCP tasks, the items they withheld, the number of distinct
+  agents (by `agent_id`, else `client`),
+  and the session's receipt gaps (at most 16). `policy_digests`: the distinct
+  `sha256:` policy digests of those deliveries, sorted, at most 16 — the rule that
+  permitted the context.
+- Gates: queued only while receipts are queued (`[cloud] receipts_upload`, the lease's
+  `receipts.upload` right, "Share instance metrics", the release switch, a live lease)
+  and the enrolled Cloud announces the feature `change_trace`; sent only after every
+  receipts gate allowed the run, never from before the sharing period nor for a vault
+  whose policy turns sharing off. Any switch going off drops the queue. A newer close
+  of the same task replaces its queued evidence. When nothing was sent, Cloud shows the
+  gap `no_receipt`; that is never an error and never blocks a task or a landing.
+- A failure to build, queue or send never fails the task call or the receipts run.
+
+### 36.3 Decision → change link
+
+A decision is joined to a change by ids only, through the task; no record carries the
+decision's text.
+
+- change → task: the change envelope (`refs/notes/eccp` on the merge request head,
+  [change-envelope-v1](change-envelope-v1.md)) names the task in `intent.task`, the
+  decimal Cloud task number. The change is identified by its head commit (40 or 64 hex);
+  Cloud's CPAO link (§31) maps that task to its merge request.
+- task → decision: the Cloud task names the decisions it carries out as
+  `decision_ids`, a list of at most 16 decision ids as `decisions.list` (§26) and
+  `decisions.create` (§26.1) return them (`[a-z0-9][a-z0-9._-]{0,63}`), or the id of a
+  repo record `.leanctx/decisions/<id>.toml`. Cloud owns and serves the field; the engine
+  passes it through and never derives it.
+- A reader resolves decision → changes as: tasks whose `decision_ids` contain the id →
+  their task numbers → envelopes whose `intent.task` is that number (or Cloud's task→MR
+  link) → head commits. A change without an envelope, or a task without `decision_ids`,
+  has no decision link; that is a gap, never an error.
+- The task evidence (36.2) carries no decision ids: the link is Cloud's task record, so a
+  decision added to a task later does not change the signed evidence.
+
+### 36.4 ECCP notes: fetch and verification
+
+The envelope (`refs/notes/eccp`) and the attestation (`refs/notes/eccp-attest`) are git
+notes; git neither pushes nor fetches notes by default. LeanCTX does not fetch or sync the
+user's repository (the task gate works on a private copy and never fetches notes), so a
+reader that shows a change's trace fetches the notes itself, with an explicit refspec:
+
+```sh
+git fetch origin '+refs/notes/eccp*:refs/notes/eccp*'
+# or once per clone:
+git config --add remote.origin.fetch '+refs/notes/eccp*:refs/notes/eccp*'
+```
+
+The forced `+` follows the remote's notes (they are rewritten by `git notes add -f`). A
+missing note is the gap `no_envelope` / `no_attestation`, never an error.
+
+The attestation is verified by `scripts/eccp-attest verify --note <commit> --pubkey
+<key.pub> [--require-accept]` (Python 3 with the `cryptography` package): it checks the
+ed25519 DSSE signature, the in-toto Statement, that the decision follows from the
+recorded checks and budget, and the envelope digest; it prints one JSON line
+(`valid`, `keyid`, `head`, `decision`, `residual_risk`, `budget`, `class`,
+`envelope_checked`) and exits 0 valid, 1 invalid, 2 usage. There is no `lean-ctx`
+command for it yet: a `lean-ctx` verify needs the same DSSE PAE check and acceptance
+recomputation in Rust, plus a PEM SubjectPublicKeyInfo reader for the ed25519 public key,
+and a rule where the trusted public key comes from (today the reader passes it).
 
 ## 37. Plan updates to running agents (bus feature `plan_updates`)
 
@@ -3875,7 +4029,7 @@ digests.
   exactly the confirmed body of 37.9 and nothing else:
 
   ```text
-  LeanCTX Cloud: plan <plan_id> v<n>, sent by the person from LeanCTX Code.
+  LeanCTX: plan <plan_id> v<n>, sent by the person from LeanCTX Code.
   Goal:
   <goal>
   Your part (<slot>):
@@ -4161,7 +4315,7 @@ to, as for the other `cloud` commands; there is no project flag.
   `role`, `brief`, `folder` (`null` when not given). The digest and the
   base64 are of exactly these bytes, which are Cloud's signed test vector
   (`crates/lean-ctx-cloud/tests/fixtures/plan.vector.json`, byte for byte
-  LeanCTX Cloud's `contracts/cloud-v2/fixtures/vectors/plan_statement.vectors.json`,
+  the Cloud's `contracts/cloud-v2/fixtures/vectors/plan_statement.vectors.json`,
   sha256 `7d1fa2bb03457bf1db78ddc59da0bcd8bffa75f49829189435c9d3ae9681ef26`). It
   sends `POST /v1/vaults/{vault_id}/plans` (the bound vault) with the header `Idempotency-Key: <uuid>`, at most
   400 KiB:
@@ -4342,9 +4496,165 @@ trust = "confirmed"         # confirmed | reconstructed
   later `suggest` re-checks the record's evidence (see `records`).
 - Without `--json`, `suggest` prints the same read as lines for people; not a contract.
 
+## 39. Hotspot hints: `lean-ctx hotspots --json` (kind `hotspots.report`)
+
+A hotspot is a file that changes often, is changed by merges and reverted, and is
+large. One report format, `hotspots-v1`, has two producers:
+
+- **Weave** writes `.leanctx/hotspots.json` at the root of the work tree. It sees every
+  branch and merge request, so its report wins whenever the file is present and valid.
+- **git**: otherwise this machine computes the report from the local history reachable
+  from `HEAD`: the last 1000 non-merge commits and the last 200 merge commits.
+
+Nothing is written and nothing is sent; the report is a function of the history, the
+work tree and the Weave file (no timestamps, no counters).
+
+### 39.1 Format `hotspots-v1`
+
+```json
+{
+  "schema": "hotspots-v1",
+  "repo": "leanctx/lean-ctx",
+  "generated_from": "7a8e6f095021c4cf00fc7a7cde8f0963d2dcbc9f",
+  "entries": [
+    {
+      "path": "rust/crates/lean-ctx/src/cli/dispatch/mod.rs",
+      "churn": 112,
+      "conflicts": 9,
+      "reverts": 2,
+      "size": 1480,
+      "score": 100,
+      "refactor_hint": "9 merges changed it against every parent: move the regions parallel branches both edit (registration lists, match arms, shared tables) into separate files"
+    }
+  ]
+}
+```
+
+| field | type | meaning |
+|---|---|---|
+| `schema` | string | exactly `"hotspots-v1"` |
+| `repo` | string \| null | the repository as the producer names it (Weave: project path; git: the work tree's directory name); ≤ 200 chars |
+| `generated_from` | string \| null | the commit the report was computed from: 40 or 64 hex chars (lowercased on read) |
+| `entries` | array | at most 2000 entries; hottest first |
+| `entries[].path` | string | relative to the work tree root, `/`-separated; no leading `/`, no `\`, no `:`, no empty, `.` or `..` segment, no control chars; ≤ 512 chars; unique |
+| `entries[].churn` | integer | commits that changed the file, 0 … 2³²−1 |
+| `entries[].conflicts` | integer | merges that changed the file relative to every parent (the merge result differs from each parent's version; not necessarily a textual conflict — the field name is kept for `hotspots-v1`) |
+| `entries[].reverts` | integer | revert commits that changed the file; a revert is a commit whose subject is `Revert "<title>"` (non-empty title) **and** whose body has a line `This reverts commit <sha>.` (`<sha>` 7–64 hex digits) — Weave's postland form, as `git revert` writes it; neither alone counts |
+| `entries[].size` | integer | lines of the file |
+| `entries[].score` | integer | 0 … 100, relative to the hottest entry **emitted in this report** (it scores 100); files the producer leaves out — deleted, binary, lockfiles, past the entry limit — never set the scale |
+| `entries[].refactor_hint` | string \| null | one short refactor suggestion; ≤ 200 chars (absent reads as `null`) |
+
+Reading the Weave file is checked, not repaired:
+
+- The file must be a regular file (not a link) of at most 1 MiB, UTF-8 JSON with
+  `schema: "hotspots-v1"` and `entries` a list. Otherwise it is ignored (`weave_file:
+  "invalid"`) and the git report is used.
+- An entry that breaks the table (missing or negative count, `score` > 100, unsafe
+  `path`, non-string `refactor_hint`) is left out; so is a repeated `path` (the first
+  wins). Control characters in `refactor_hint` and `repo` become spaces, bidi controls
+  and zero-width characters (U+061C, U+200B–U+200F, U+202A–U+202E, U+2060–U+2069,
+  U+FEFF) are dropped; a longer text is cut to its limit with `…`. Unknown fields are
+  ignored. Both texts belong to the repository: they are data, shown by `lean-ctx
+  hotspots` labelled as repository-supplied (`hint (from .leanctx/hotspots.json): …`),
+  and never put into a read hint (§39.4).
+- Entries are ordered by `score` descending, then `path`.
+
+A git report counts `churn` and `reverts` (the revert rule above) from the non-merge
+commits (`git log --no-merges --name-only`) and `conflicts` from the merges (`git log
+--merges --cc --name-only`: the files a merge changed relative to every parent). It lists files
+with `churn` ≥ 3 that exist now as text files, except lockfiles (`*.lock`,
+`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `go.sum`, …) and `.leanctx/`. The
+weight is `churn × (1 + conflicts + reverts) × (⌊log2(size + 2)⌋ + 1)`; entries are
+sorted by weight descending, ties by `path`, and cut to the limit; then `score` is
+`round(100 × weight / max weight)`, at least 1, where `max weight` is taken over the
+emitted entries only. `refactor_hint` is the
+reason of the first planned action (§39.3).
+
+### 39.2 `lean-ctx hotspots --json [--limit N] [--project-root P]`
+
+`GET /v1/local/hotspots?project_root=P&limit=N`. `limit` is 1–200 (default 20).
+
+```json
+{
+  "contract": "local-read/1",
+  "kind": "hotspots.report",
+  "project_root": "/work/lean-ctx",
+  "source": "git",
+  "weave_file": "absent",
+  "window": {"commits": 1000, "merges": 200},
+  "report": {"schema": "hotspots-v1", "repo": "lean-ctx", "generated_from": "7a8e…", "entries": [ … ]},
+  "plan": [
+    {
+      "path": "rust/crates/lean-ctx/src/cli/dispatch/mod.rs",
+      "score": 100,
+      "actions": [
+        {"action": "isolate_conflicts", "reason": "9 merges changed it against every parent: …"},
+        {"action": "add_regression_tests", "reason": "2 reverts: …"},
+        {"action": "split_file", "reason": "1480 lines: …"}
+      ]
+    }
+  ]
+}
+```
+
+- `source`: `weave` or `git`. `weave_file`: `absent`, `used` or `invalid`. `window` is
+  `null` for a Weave report.
+- The report is the one of the git work tree that holds `project_root`. Outside a work
+  tree: `error` with code `no_project`; git unusable: `unavailable`.
+- `lean-ctx hotspots` without `--json` prints the same plan for people; not a contract.
+
+### 39.3 Refactor plan
+
+Derived from an entry's numbers only, so a Weave and a git report plan alike; in this
+order, each when its condition holds:
+
+| action | when |
+|---|---|
+| `isolate_conflicts` | `conflicts` ≥ 2 |
+| `add_regression_tests` | `reverts` ≥ 1 |
+| `split_file` | `size` ≥ 800 |
+| `keep_changes_small` | none of the above |
+
+`reason` is English text for people; a reader shows it and does not parse it.
+
+### 39.4 Read hints
+
+A `ctx_read` of a file whose entry has `score` ≥ 50 (relative to the hottest emitted
+entry, §39.1, so a deleted top file cannot suppress every hint), and a `ctx_compose` answer naming
+such files (at most 8), end with:
+
+```
+--- Hotspot ---
+<path>: hotspot, score <band>; plan: <action>[, <action>…]
+Refactor plan: lean-ctx hotspots
+```
+
+`<band>` is `75–100` for `score` ≥ 75, else `50–74`; the actions are the ids of the
+entry's plan (§39.3), in plan order. The line carries no count, no commit and no text
+from the repository: `refactor_hint` and `repo` never reach a read (they are
+repository-supplied and could carry instructions); `lean-ctx hotspots` shows them.
+
+Prompt cache (#498): the suffix is a function of the read file's path, its band and its
+plan ids only, under a stable header. A commit that moves `HEAD` changes the suffix
+only when it moves the file across a band edge (50, 75) or across a plan condition
+(§39.3); otherwise the bytes stay the same. It is a state-triggered suffix: the first
+read of a work tree has no hint until a report exists, later reads do. So the
+`--- Hotspot ---` suffix can break the provider prompt cache for a read at most once
+per `HEAD` change (when the new report moves the file into, out of or across a band or
+plan condition), and once when the first report of a work tree appears; between such
+changes it is byte-stable.
+
+The hint uses the Weave file when valid (read again when its size or modification
+time changes), else the last git report of the work tree, refreshed in the background
+when `HEAD` moved, at most once every 10 minutes; a failed computation counts as an
+attempt and throttles alike. git runs without a shell or prompt, with system config,
+fsmonitor, external diff and textconv off, `--end-of-options` before the revision, and a
+30 s timeout; file sizes are counted without following symlinks or leaving the work
+tree. No hint while a gateway policy is active.
+
 ## 40. Agent exchange: `lean-ctx cloud exchange audit --json` (kind `cloud.exchange.audit`)
 
-Agents exchange knowledge and tasks through the vault bus of LeanCTX Cloud across
+Agents exchange knowledge and tasks through the vault bus of the Cloud across
 machines and with people: a knowledge item is a `finding` (a statement with at
 least one ref, for example `node:<id>`, `file:<path>`, `commit:<sha>`), a task
 hand-over is a `handoff` to a worker (`resource` such as `task:<n>`), answered by an
@@ -4426,14 +4736,70 @@ record cannot be written is not applied (it is delivered again).
 - `cloud exchange audit` without `--json` prints the same records as lines for
   people; not a contract.
 
+## 42. Partner SDK: partner key and usage reports (`leanctx_sdk.preview`)
+
+Not a CLI document: the wire contract between an embedding SDK and the cloud for
+partners whose Thinkery agreement is priced as a licence or by usage. Python
+reference: `sdk/src/leanctx_sdk/partner.py` (Preview); the other bindings follow
+this section. Spec: `reports/partner-sdk-spec-2026-11-19.md`.
+
+- **Partner key**, issued by the cloud to a partner-org admin and shown once:
+  `lcpk_<key_id>_<secret>`, `key_id` `[a-z0-9]{16}`, `secret` `[A-Za-z0-9]{32,128}`.
+  The SDK reads it from the host or `LEANCTX_PARTNER_KEY`, sends it only as
+  `Authorization: Bearer` to the configured cloud origin (`https`; `http` only on
+  loopback; redirects not followed), and never prints, logs or stores it.
+- **Agreement** `GET /v1/partner/contract` →
+  `{"schema": "leanctx.cloud.partner_contract.v1", "key_id", "pricing":
+  "license"|"usage", "usage_reporting": bool}`. `key_id` must be the key's; extra
+  fields are ignored; anything else is `invalid_contract`. `usage_reporting` is the
+  opt-in, set per agreement by the cloud.
+- **Usage report** `POST /v1/partner/usage`, only when the host calls `report()`
+  and the agreement has `usage_reporting: true`:
+
+```json
+{
+  "schema": "leanctx.partner.usage.v1",
+  "key_id": "k3j9x0a1b2c3d4e5",
+  "meter": "default",
+  "period": "2026-11-19",
+  "sdk": {"language": "python", "version": "1.3.0"},
+  "counts": {"egress_admissions": 0, "original_tokens": 48211, "output_tokens": 9120,
+             "saved_tokens": 39091, "sessions": 3, "tool_calls": 57},
+  "report_id": "sha256:…"
+}
+```
+
+- Counts only: exactly these six counters, integers 0 … 2^53 − 1, all present. No
+  paths, prompts, arguments, results, host or user names, timestamps. `period` is the
+  UTC date; `meter` a host label `[a-z0-9_.-]{1,64}`.
+- Deterministic: canonical JSON (sorted keys, no whitespace); `report_id` is
+  `sha256:` + hex SHA-256 of the canonical body without `report_id`.
+- Cumulative per `(key_id, meter, period)`: the cloud keeps the per-counter maximum,
+  so retries and late reports never double-count. One meter object per `meter`
+  label and process: two reporters sharing a label overwrite each other (the
+  smaller counts are lost). Ack: `202
+  {"schema": "leanctx.cloud.partner_usage_ack.v1", "report_id"}` (an ack with another
+  `schema` or `report_id`, or none, is `invalid_ack`). A past period is dropped after
+  its ack. The cloud takes a period from today (UTC) back 35 days; an older pending
+  period is dropped unsent and listed in the result's `expired`.
+- Result states: `sent`, `nothing_to_report`, `not_opted_in` (agreement says no, or
+  `409 {"error": "not_opted_in"}`), `rejected` (any `401` is `invalid_key`; `403`
+  with `reason: no_agreement` is `no_agreement`, other `403` `forbidden`;
+  `400 invalid_report`, `invalid_contract`, `invalid_ack`), `unavailable` (network,
+  `5xx`, `404`/`503 not_configured`, `429 rate_limited`; `retry_after_s` from
+  `Retry-After`, capped at 86400). Counts are kept on every failure. Errors arrive
+  in the cloud's envelope `{"error": {"code", "reason"?, "message"}}`, except the flat
+  `409`; only `code` and `reason` are read, the cloud's text is never passed on.
+  Cloud side: p37 `docs/API.md` §25 (p37 !193).
+
 ## 44. `lean-ctx cloud computer list|create|start|stop|show|add … --json` (kinds `cloud.computers`, `cloud.computer.ack`, `cloud.computer`)
 
-The LeanCTX computers of the person and their teams, as LeanCTX Cloud runs them
-(`/v1/computers`, cloud design `cloud-computer.md` §4.3). LeanCTX Cloud decides who may
+The LeanCTX computers of the person and their teams, as the Cloud runs them
+(`/v1/computers`, cloud design `cloud-computer.md` §4.3). The Cloud decides who may
 create or start a computer, its role, the free hours, the top-up and the trial; the CLI
 passes the request on and the cloud's refusal back. Computer minutes after the free
 hours are paid from the top-up only. No code and no file content is sent: the bodies
-carry the request id, the name, the role, the team and `confirm`. LeanCTX Cloud picks
+carry the request id, the name, the role, the team and `confirm`. The Cloud picks
 the size and the region and does not stop an idle computer: a computer runs, and is
 billed, until you stop it (`lean-ctx cloud computer stop <name>`).
 
@@ -4459,12 +4825,12 @@ is **not a security boundary**. The socket is bound `0600` to the person's own u
 has no token, so any process of that user (an agent's shell with `curl --unix-socket`
 included) can send `yes: true` to `…/start`, and a CLI run under a pseudo-terminal
 (`script`) passes the terminal check. A real boundary (a peer check of the socket
-client, or the confirmation in LeanCTX Cloud) is required before computers are offered.
+client, or the confirmation in the Cloud) is required before computers are offered.
 
 Dependency: `confirm` and `428 confirmation_required` on `POST /v1/computers` and
 `POST /v1/computers/{id}/start` are not yet in the cloud design (§4.3). This CLI never
 relies on them: without `--yes` it sends no create or start at all. It must not ship
-before LeanCTX Cloud has `confirm` and the `428` on production.
+before the Cloud has `confirm` and the `428` on production.
 
 ### `list` (kind `cloud.computers`)
 
@@ -4507,7 +4873,7 @@ before LeanCTX Cloud has `confirm` and the `428` on production.
 - The document has no local clock (#498): the same cloud answer gives the same bytes.
 - `scope.team` is the team's org id, the same id `--team` takes and `create` sends; the
   CLI matches scopes by that id, never by a team's display name.
-- `available: false`, `live: false`, `computers: []`: LeanCTX Cloud offers no computers
+- `available: false`, `live: false`, `computers: []`: the Cloud offers no computers
   yet. It answers `200 {available: false, computers: []}` without prices while it has no
   provider; it may also answer `503 computer_not_available`, and an older cloud answers
   `404` without an error code or `503 not_configured`. All of them give this document,
@@ -4519,13 +4885,13 @@ before LeanCTX Cloud has `confirm` and the `428` on production.
 
 - `create [--name <name>] [--role weave_host|general] [--team <id> | --personal]
   --yes`: `POST /v1/computers` with `{request_id, name, team?, role, confirm: true}` and
-  nothing else (LeanCTX Cloud refuses unknown fields). The default role follows the
+  nothing else (Cloud refuses unknown fields). The default role follows the
   scope: `weave_host` on a machine connected to a team (default name `weave-host`),
   `general` on a machine connected to a personal account (a name is needed). A
-  `weave_host` is for teams only (LeanCTX Cloud answers `400 invalid_field`), so
+  `weave_host` is for teams only (Cloud answers `400 invalid_field`), so
   `--role weave_host` on a personal machine is `invalid_argument` (exit 2) before
   anything is sent and before any terms are shown. The scope is the one this machine is
-  connected to, because LeanCTX Cloud creates the computer there whatever the request
+  connected to, because the Cloud creates the computer there whatever the request
   names: a team machine sends its team's org id, a machine connected to a personal
   account sends no `team`. `--team <id>` must be that connected team's org id, and
   `--personal` is accepted only on a machine connected to a personal account; anything
@@ -4533,7 +4899,7 @@ before LeanCTX Cloud has `confirm` and the `428` on production.
   `invalid_argument` (exit 2) before anything is sent, so a person never confirms a
   personal computer that would be created and billed as a team's. There are no size,
   region or idle-stop options (`--size`, `--region`, `--idle-stop` are unknown options)
-  until LeanCTX Cloud takes and enforces them.
+  until the Cloud takes and enforces them.
 - `start <name|id>` and `stop <name|id>`: the computer is found in `GET /v1/computers`
   by id (`cmp_…`) or by name (a name in several scopes picks the team this machine is
   connected to, else `invalid_argument`), then `POST /v1/computers/{id}/start|stop`. An unknown name:
@@ -4571,7 +4937,7 @@ before LeanCTX Cloud has `confirm` and the `428` on production.
   missing price is unknown and never prints `$0.00` for it. The cloud decides what is
   charged; `billing` only names it.
 - `create` and `start` can cost money and fail closed: **without `--yes` nothing is sent
-  to LeanCTX Cloud but the list** (`GET /v1/computers`, which changes nothing). The CLI
+  to the Cloud but the list** (`GET /v1/computers`, which changes nothing). The CLI
   prints the `error` document with code `confirmation_required` (exit 1), the terms in
   `error.details`:
 
@@ -4588,7 +4954,7 @@ before LeanCTX Cloud has `confirm` and the `428` on production.
   }
   ```
 
-  The terms come from data LeanCTX Cloud already sent (the cloud design has no
+  The terms come from data the Cloud already sent (the cloud design has no
   non-mutating quote route): for `start`, the listed row (`billing` as the ack's
   `basis`: `free` or `billed`; `usd_per_hour` from `price`, else the balance;
   `free_hours_left` and `topup_usd` (`balance.usd`) from its `balance`); for `create`, the `balance` of
@@ -4604,7 +4970,7 @@ before LeanCTX Cloud has `confirm` and the `428` on production.
   fields are released inside the CLI tool run before anything is sent, and a withheld
   release sends nothing (`withheld`). Then `create` and `start` are sent with
   `confirm: true`; an unconfirmed request is never sent, so a cloud can never run one.
-  A LeanCTX Cloud that still answers `428 confirmation_required` (a second guard) gives
+  A Cloud that still answers `428 confirmation_required` (a second guard) gives
   the same `confirmation_required` document with the terms of its `error.details`
   (`billing`, `usd_per_hour`, `free_hours_left`, `topup_usd`, read from `balance_usd`
   when the cloud sends that name instead); since `--yes` was already
@@ -4612,7 +4978,7 @@ before LeanCTX Cloud has `confirm` and the `428` on production.
   (`lean-ctx cloud computer list`) before trying again.
   `stop` takes no confirmation and always runs.
 - The cloud's refusal is the `error` document with its code, and its `error.message`
-  followed by `(LeanCTX Cloud: <status> <code>)`:
+  followed by `(Cloud: <status> <code>)`:
   `402 balance_empty` → `balance_empty` (message adds "Add a top-up to continue." when the cloud
   names `next_step: top_up`); `402 plan_required` → `plan_required`; `403 forbidden` →
   `forbidden`; `403 sso_required` → `sso_required`; `404 no_computer` → `no_computer`;
@@ -4625,7 +4991,7 @@ before LeanCTX Cloud has `confirm` and the `428` on production.
   computer_not_available` (no provider yet, on `POST /v1/computers`, `…/start`, `…/stop`),
   a list with `available: false`, `404` without a code and `503 not_configured` →
   `computer_not_available` with only the message "LeanCTX computers are not available
-  yet." (no cloud text, no `(LeanCTX Cloud: …)` suffix); not connected → `not_connected`. An unknown code takes the
+  yet." (no cloud text, no `(Cloud: …)` suffix); not connected → `not_connected`. An unknown code takes the
   code of its status.
 - No command has a `sudo` or root path: a `weave_host` computer is a locked appliance.
 
@@ -4675,6 +5041,117 @@ rows; `cloud.computers` does not.
   known_hosts, keyed by `host_alias`).
 - `show` of an unknown name: the `error` document with code `not_found`; a bad name or
   flag: `invalid_argument` (exit 2).
+
+## 45. `lean-ctx cloud computer runner add|list|remove … --json` (kinds `cloud.runners`, `cloud.runner.ack`)
+
+CI runners for GitHub Actions and GitLab CI on LeanCTX computers, as the Cloud runs
+them (`/v1/runners`). A runner binds an existing computer of the person's account or of
+a team: the Cloud registers the runner on the live computer of that scope, which
+keeps its own role, state and price; the runner adds no cost of its own. Removing a
+runner unbinds it; the computer stays. The Cloud picks the computer, registers the
+runner with the forge and decides who may do this; the CLI passes the request on and
+the cloud's refusal back. CLI only (no local service route).
+
+### `list` (kind `cloud.runners`)
+
+```json
+{
+  "contract": "local-read/1",
+  "kind": "cloud.runners",
+  "available": true,
+  "runners": [
+    {
+      "id": "cmp_01J0R",
+      "name": "gh-lean-ctx",
+      "scope": {"kind": "team", "team": "8f0c1a52-1111-4222-8333-944455556666", "slug": "acme"},
+      "state": "running",
+      "role": "weave_host",
+      "created_at": "2026-11-19T12:00:00Z",
+      "runner": {"forge": "github", "target": "leanctx/lean-ctx", "labels": ["linux"],
+                 "status": "registered", "registered": true,
+                 "last_seen_at": "2026-11-23T08:00:00Z"}
+    }
+  ]
+}
+```
+
+- Rows are the cloud's rows, passed on unchanged, with the row rules of §44 (string `id`,
+  `name` and `state`; at most 64, in the cloud's order) and one more: a member named
+  `token` or `registration_token`, at any depth, is left out.
+- `state` and `role` are the computer's; `scope` is the computer's scope (`kind`
+  `personal` or `team`, `team` the org id, `slug` when the cloud sends one);
+  `created_at` is when the runner was bound.
+- `runner.status` is the runner's progress as the cloud reports it (`pending`,
+  `registered`, `removed`, …); `runner.registered` whether the forge has accepted it;
+  `runner.last_seen_at` when the forge last saw it; `runner.forge` is `gitlab` or
+  `github`; `runner.target` the GitLab origin or the GitHub `owner/repo`; further
+  `runner` members are the cloud's.
+- There is no `balance`: a runner costs nothing beyond its computer, whose price §44
+  lists.
+- `available: false`, `runners: []`: this cloud does not offer runners (`404` without an
+  error code, or `503 not_configured`).
+
+### `add`, `remove` (kind `cloud.runner.ack`)
+
+- `add (--gitlab https://<host>[:port] | --github <owner/repo>) [--name <name>]
+  [--label <label>]… [--team <id> | --personal] [--token-stdin] [--request-id <id>]
+  [--yes]`: `POST /v1/runners` with `request_id`, `name`, `role: "ci_runner"`, `forge`,
+  `target`, `labels`, `team` (absent for the person's account) and
+  `registration_token`. There is no computer flag: the cloud binds the live computer of
+  the scope. The scope is `--personal` (the person's account, also on a machine
+  connected to a team), `--team` (the team's org id; a slug is passed on as given), or
+  else the scope this machine is connected to. `--gitlab` is your GitLab server's
+  origin only (no path, query or credentials; the runner token decides the project or
+  group); `--github` follows GitHub's owner and repository names. The default name is
+  `gl-<first host label>` or `gh-<repo>` (lowercased, other characters as `-`, at most
+  32). Names follow §44. Labels (GitHub) or tags (GitLab): at most 16 of
+  `[A-Za-z0-9_.-]{1,64}`, repeats dropped.
+- `remove <name|id> [--request-id <id>] [--yes]`: a name is found in `GET /v1/runners`
+  as in §44 `start`; then `POST /v1/runners/{id}/remove` with `request_id`. The cloud
+  deregisters the runner from the forge and unbinds it; the computer stays.
+- Both run only with `--yes`. Without it nothing is sent: the `error` document
+  `confirmation_required` (exit 1) says what would happen (which scope's computer `add`
+  binds; that `remove` unbinds and the computer stays). It carries no `details` and no
+  price.
+- The registration token is never a flag. It is read only after `--yes`: the first line
+  (at most 1024 bytes) of standard input with `--token-stdin`, else a hidden prompt on
+  the terminal; neither gives `invalid_argument`. It must be 20-255 characters with the
+  forge's shape: GitLab `glrt-` followed by `[A-Za-z0-9_-]`, GitHub `[A-Za-z0-9]` only
+  (messages never repeat it). Pass it from a file or a secret store
+  (`--token-stdin < token-file`), not with `echo <token> |`, which can leave it in the
+  shell history. It is sent once, in the `add` body, to the connected the Cloud over
+  TLS, and is never printed, logged, stored or part of any document. The encoded body
+  is wiped after sending. A cloud answer or refusal that repeats the token has it
+  replaced by `[token]` before any text is shortened, so no cut-off start of it remains.
+
+```json
+{
+  "contract": "local-read/1",
+  "kind": "cloud.runner.ack",
+  "action": "add",
+  "id": "cmp_01J0R",
+  "name": "gh-lean-ctx",
+  "state": "running",
+  "role": "weave_host",
+  "forge": "github",
+  "target": "leanctx/lean-ctx",
+  "status": "pending",
+  "registered": false,
+  "request_id": "req_6f0b7c3e9a2d4b1c8e7f6a5b4c3d2e1f"
+}
+```
+
+- `id`, `name`, `state`, `role`, `status`, `registered` are the cloud's answer (`null`
+  when it sent none); `forge` and `target` are the cloud's, else (`add`) what was sent.
+  `state` and `role` are the computer's; `status` is `pending` after `add` and `removed`
+  after `remove`.
+- Refusals map as in §44, plus: `403 step_up_required` → `step_up_required` (sign in
+  again in the browser, then repeat); `409 runner_exists` → `computer_exists`;
+  `422 runner_token_rejected` (the forge refused the token) → `invalid_field`;
+  `409 invalid_state` (e.g. reason `runner_limit`) → `invalid_state`; `404 no_computer`
+  (the scope has no live computer to bind) → `no_computer`. A cloud that does not offer
+  runners answers `add` and `remove` with `not_offered`. Every `error` document exits
+  non-zero.
 
 ## 46. Task pickup switch: `cloud.pickup`, `cloud.pickup.set`, `cloud.pickup.key` (socket only), `cloud worker on --json`
 

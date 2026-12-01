@@ -115,9 +115,10 @@ pub(super) fn generate_short_id() -> String {
 }
 
 pub struct FileLock {
-    file: std::fs::File,
-    // Dropped after `Drop` unlocked `file`: the next thread of this process
-    // in line only starts once the file lock is free.
+    // Unlocked explicitly when dropped, before `_turn` (fields drop in
+    // order): the next thread of this process in line only starts once the
+    // file lock is free.
+    _file: crate::core::file_lock::FlockGuard,
     _turn: crate::core::file_lock::Turn,
 }
 
@@ -136,7 +137,9 @@ impl FileLock {
         Self::acquire_with_timeout(path, ACQUIRE_TIMEOUT)
     }
 
-    pub(crate) fn acquire_with_timeout(
+    // pub only for lean-ctx-engine-ext; not public API
+    #[doc(hidden)]
+    pub fn acquire_with_timeout(
         path: &std::path::Path,
         timeout: std::time::Duration,
     ) -> Result<Self, String> {
@@ -170,7 +173,10 @@ impl FileLock {
         loop {
             match file.try_lock_exclusive() {
                 Ok(()) => {
-                    return Ok(Self { file, _turn: turn });
+                    return Ok(Self {
+                        _file: crate::core::file_lock::FlockGuard::from_locked(file),
+                        _turn: turn,
+                    });
                 }
                 Err(error)
                     if crate::core::file_lock::is_contended(&error)
@@ -188,12 +194,6 @@ impl FileLock {
                 Err(error) => return Err(format!("lock {}: {error}", path.display())),
             }
         }
-    }
-}
-
-impl Drop for FileLock {
-    fn drop(&mut self) {
-        let _ = self.file.unlock();
     }
 }
 

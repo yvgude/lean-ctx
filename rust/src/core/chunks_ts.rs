@@ -116,7 +116,9 @@ fn get_cached_query(file_ext: &str) -> Option<&'static Query> {
 /// `start_line` / `end_line` are **1-based** inclusive line numbers (matching [`CodeChunk`]).
 /// Returns `None` if the extension is unsupported or parsing fails.
 #[cfg(feature = "tree-sitter")]
-pub(crate) fn for_each_chunk_node(
+// pub only for lean-ctx-engine-ext; not public API
+#[doc(hidden)]
+pub fn for_each_chunk_node(
     content: &str,
     file_ext: &str,
     mut visitor: impl FnMut(Node, &str, ChunkKind, usize, usize),

@@ -401,6 +401,7 @@ pub(crate) fn engine_on_record(
         transport: None,
         role_source: None,
         parent: None,
+        parent_client: None,
         app_session_id: None,
         display_name: None,
     };

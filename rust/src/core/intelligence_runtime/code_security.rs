@@ -68,8 +68,7 @@ pub fn note(path: &str, source: &str) -> Option<String> {
         || source.contains('\0')
     {
         return Some(
-            "LeanCTX Cloud code hints: not analyzed (source exceeds the supported text bounds)."
-                .into(),
+            "LeanCTX code hints: not analyzed (source exceeds the supported text bounds).".into(),
         );
     }
     Some(match invoke(&config, language, source) {
@@ -93,7 +92,7 @@ fn unavailable(
     error: &InstallError,
 ) -> String {
     format!(
-        "LeanCTX Cloud code hints unavailable ({}); existing read protections are unchanged.",
+        "LeanCTX code hints unavailable ({}); existing read protections are unchanged.",
         unavailable_cause(lease, now, error)
     )
 }
@@ -107,7 +106,7 @@ fn unavailable_cause(
         CloudLeaseEnvelopeV1, CloudPlan, CloudRight, LeaseState,
     };
     let Some(bytes) = lease else {
-        return "no LeanCTX Cloud lease".into();
+        return "no LeanCTX lease".into();
     };
     let Some(lease) = serde_json::from_slice::<serde_json::Value>(bytes)
         .ok()
@@ -116,7 +115,7 @@ fn unavailable_cause(
         })
         .and_then(|envelope| envelope.lease().ok())
     else {
-        return "the LeanCTX Cloud lease is invalid".into();
+        return "the LeanCTX lease is invalid".into();
     };
     // The runtime admits until the lease's grace ends, at most 24 h after expiry.
     let runtime_grace_passed =
@@ -124,27 +123,26 @@ fn unavailable_cause(
             .is_ok_and(|expires| now >= expires + lean_ctx_time::Duration::hours(24));
     if runtime_grace_passed || matches!(lease.state_at(now.fixed_offset()), Ok(LeaseState::Lapsed))
     {
-        return "the LeanCTX Cloud lease has expired".into();
+        return "the LeanCTX lease has expired".into();
     }
     if matches!(lease.plan, CloudPlan::NoPlan | CloudPlan::Unknown) {
-        return "requires LeanCTX Cloud Personal".into();
+        return "requires LeanCTX Personal".into();
     }
     if !lease.grants(CloudRight::Runtime) {
-        return "the LeanCTX Cloud lease does not include the runtime".into();
+        return "the LeanCTX lease does not include the runtime".into();
     }
     format!("runtime error: {error}")
 }
 
 fn render(hints: &Hints) -> String {
     if !hints.supported {
-        return "LeanCTX Cloud code hints: no checks available for this language.".into();
+        return "LeanCTX code hints: no checks available for this language.".into();
     }
     if hints.findings.is_empty() {
-        return "LeanCTX Cloud code hints: no matching patterns in inspected source (limited static checks)."
+        return "LeanCTX code hints: no matching patterns in inspected source (limited static checks)."
             .into();
     }
-    let mut text =
-        String::from("LeanCTX Cloud code hints (limited static checks; review required):");
+    let mut text = String::from("LeanCTX code hints (limited static checks; review required):");
     for finding in &hints.findings {
         let message = match finding.rule_id {
             Rule::TlsVerificationDisabled => {
@@ -303,11 +301,10 @@ mod tests {
         let cause = |lease: Option<&[u8]>, at| unavailable(lease, at, &error);
         assert_eq!(
             cause(None, now),
-            "LeanCTX Cloud code hints unavailable (no LeanCTX Cloud lease); existing read protections are unchanged."
+            "LeanCTX code hints unavailable (no LeanCTX lease); existing read protections are unchanged."
         );
         assert!(
-            cause(Some(b"not a lease".as_slice()), now)
-                .contains("(the LeanCTX Cloud lease is invalid)")
+            cause(Some(b"not a lease".as_slice()), now).contains("(the LeanCTX lease is invalid)")
         );
         let personal = document("personal", &["runtime"], fresh);
         assert!(
@@ -319,18 +316,18 @@ mod tests {
                 Some(personal.as_slice()),
                 fresh + lean_ctx_time::Duration::hours(48)
             )
-            .contains("(the LeanCTX Cloud lease has expired)")
+            .contains("(the LeanCTX lease has expired)")
         );
         assert!(
             cause(Some(document("none", &["runtime"], fresh).as_slice()), now)
-                .contains("(requires LeanCTX Cloud Personal)")
+                .contains("(requires LeanCTX Personal)")
         );
         assert!(
             cause(
                 Some(document("team", &["knowledge.read"], fresh).as_slice()),
                 now
             )
-            .contains("(the LeanCTX Cloud lease does not include the runtime)")
+            .contains("(the LeanCTX lease does not include the runtime)")
         );
     }
 

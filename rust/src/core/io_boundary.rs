@@ -240,7 +240,7 @@ pub fn check_cloud_io_for_tool(
             ),
         },
         Err(e) => format!(
-            "[I/O BOUNDARY] {} refused: {e}; reads stay refused until a valid LeanCTX Cloud policy is installed.",
+            "[I/O BOUNDARY] {} refused: {e}; reads stay refused until a valid LeanCTX policy is installed.",
             path.display()
         ),
     };

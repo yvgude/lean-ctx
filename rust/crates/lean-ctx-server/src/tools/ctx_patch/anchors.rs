@@ -2,7 +2,7 @@
 //! Anchored-edit operations: the `AnchorOp` vocabulary, JSON parsing and the
 //! per-anchor staleness check (epic #1008).
 //!
-//! An *anchor* is `(line, hash)` where `hash` is [`lean_ctx::core::anchor::line_hash`]
+//! An *anchor* is `(line, hash)` where `hash` is [`lean_ctx_ext::core::anchor::line_hash`]
 //! of the line the model was shown by `ctx_read(mode="anchored")`. The edit side
 //! re-derives the hash from the *current* file and rejects the op if it drifted —
 //! so the model never has to reproduce the old text, only reference it.

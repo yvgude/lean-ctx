@@ -353,14 +353,14 @@ fn handle_with_options_resolved_preread(
             .iter()
             .map(|(p, _)| (*p).clone())
             .collect();
-        if lean_ctx::core::relevance_gate::should_gate(path, mode, task, &touched) {
+        if lean_ctx_ext::core::relevance_gate::should_gate(path, mode, task, &touched) {
             let meta = std::fs::metadata(path);
             let byte_count = meta.as_ref().map_or(0, std::fs::Metadata::len);
             let line_count = preread
                 .as_ref()
                 .map_or(0, |c| bytecount::count(c.as_bytes(), b'\n'));
             let stub =
-                lean_ctx::core::relevance_gate::irrelevant_stub(path, line_count, byte_count);
+                lean_ctx_ext::core::relevance_gate::irrelevant_stub(path, line_count, byte_count);
             let stub_tokens = count_tokens(&stub);
             return ReadOutput {
                 content: stub,
@@ -462,7 +462,7 @@ fn handle_with_options_resolved_preread(
         );
     }
 
-    lean_ctx::core::context_gc::maybe_gc(cache);
+    lean_ctx_ext::core::context_gc::maybe_gc(cache);
 
     result
 }

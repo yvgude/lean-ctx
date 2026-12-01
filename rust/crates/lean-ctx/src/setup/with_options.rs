@@ -3,7 +3,7 @@ use lean_ctx_time::UtcDateTime;
 
 use lean_ctx::core::editor_registry::{EditorTarget, WriteAction, WriteOptions};
 use lean_ctx::core::portable_binary::resolve_agent_binary;
-use lean_ctx::core::setup_report::{PlatformInfo, SetupItem, SetupReport, SetupStepReport};
+use lean_ctx_ext::core::setup_report::{PlatformInfo, SetupItem, SetupReport, SetupStepReport};
 use lean_ctx_hooks::hooks::{HookMode, recommend_hook_mode};
 
 use super::helpers::shorten_path;

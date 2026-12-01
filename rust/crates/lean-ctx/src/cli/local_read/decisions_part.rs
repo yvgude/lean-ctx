@@ -243,11 +243,11 @@ pub(crate) fn decisions_doc(
 fn list(root: &str) -> Result<DecisionsList, Failure> {
     let store = CloudStore::open()?;
     let instance = store.instance()?.ok_or(CloudError::NotConnected)?;
-    let record = lean_ctx_cloud::resolution::vault_for_root(store.data_dir(), Path::new(root))?
-        .ok_or_else(|| {
+    let record =
+        lean_ctx_cloud::resolution::vault_for_root(&store, Path::new(root))?.ok_or_else(|| {
             Failure::new(
                 Code::NoVault,
-                "this project is not linked to a LeanCTX Cloud vault".to_owned(),
+                "this project is not linked to a Cloud vault".to_owned(),
             )
         })?;
     let config = lean_ctx::core::config::Config::load().cloud.clone();
@@ -290,9 +290,9 @@ pub(crate) fn upgrade_refusal(body: &Value) -> Failure {
         Code::Internal,
         match min {
             Some(min) => {
-                format!("LeanCTX Cloud needs lean-ctx {min} or newer (run `lean-ctx update`)")
+                format!("The Cloud needs lean-ctx {min} or newer (run `lean-ctx update`)")
             }
-            None => "LeanCTX Cloud needs a newer lean-ctx (run `lean-ctx update`)".to_owned(),
+            None => "The Cloud needs a newer lean-ctx (run `lean-ctx update`)".to_owned(),
         },
     )
 }
@@ -312,11 +312,11 @@ pub(crate) fn listed(status: u16, body: Value) -> Result<Value, Failure> {
     Err(match code {
         "unauthorized" | "lease_expired" | "instance_revoked" => Failure::new(
             Code::NotConnected,
-            "LeanCTX Cloud no longer accepts this machine's connection; run `lean-ctx cloud connect`",
+            "The Cloud no longer accepts this machine's connection; run `lean-ctx cloud connect`",
         ),
         "not_found" => Failure::new(
             Code::NotFound,
-            "LeanCTX Cloud does not know this project's vault",
+            "The Cloud does not know this project's vault",
         ),
         "forbidden" | "forbidden_right" | "plan_required" => Failure::new(
             Code::Forbidden,
@@ -325,10 +325,10 @@ pub(crate) fn listed(status: u16, body: Value) -> Result<Value, Failure> {
         _ if status == 429 || code == "rate_limited" => {
             let message = match body["error"]["retry_after_s"].as_u64() {
                 Some(s) => format!(
-                    "LeanCTX Cloud asks to retry in {} s",
+                    "The Cloud asks to try again in {} s",
                     s.min(lean_ctx_cloud::error::RETRY_AFTER_CAP_S)
                 ),
-                None => "LeanCTX Cloud asks to retry later".to_owned(),
+                None => "The Cloud asks to try again later".to_owned(),
             };
             Failure::new(Code::RateLimited, message)
         }
@@ -337,12 +337,12 @@ pub(crate) fn listed(status: u16, body: Value) -> Result<Value, Failure> {
             Code::Forbidden,
             "the person this machine is linked to may not read this vault's decisions",
         ),
-        _ if status == 404 => Failure::new(Code::NotFound, "LeanCTX Cloud does not know this"),
+        _ if status == 404 => Failure::new(Code::NotFound, "The Cloud does not know this"),
         _ if status == 408 || status >= 500 => Failure::new(
             Code::Unavailable,
-            format!("LeanCTX Cloud could not answer ({status})"),
+            format!("The Cloud could not answer ({status})"),
         ),
-        _ => Failure::new(Code::Internal, format!("LeanCTX Cloud answered {status}")),
+        _ => Failure::new(Code::Internal, format!("The Cloud answered {status}")),
     })
 }
 
@@ -419,7 +419,7 @@ pub(crate) fn created(status: u16, body: &Value) -> Result<Value, Failure> {
             Some(decision @ Value::Object(_)) => Ok(decision.clone()),
             _ => Err(Failure::new(
                 Code::Internal,
-                "LeanCTX Cloud answered without the decision",
+                "The Cloud answered without the decision",
             )),
         };
     }
@@ -443,7 +443,7 @@ pub(crate) fn created(status: u16, body: &Value) -> Result<Value, Failure> {
         ),
         "invalid_field" => (
             Code::InvalidArgument,
-            "LeanCTX Cloud refused a field of the decision".to_owned(),
+            "The Cloud refused a field of the decision".to_owned(),
         ),
         "forbidden" | "plan_required" => (
             Code::Forbidden,
@@ -451,7 +451,7 @@ pub(crate) fn created(status: u16, body: &Value) -> Result<Value, Failure> {
         ),
         "not_found" => (
             Code::NotFound,
-            "LeanCTX Cloud does not know this project's vault".to_owned(),
+            "The Cloud does not know this project's vault".to_owned(),
         ),
         _ if status == 409 => (
             Code::Conflict,
@@ -459,25 +459,22 @@ pub(crate) fn created(status: u16, body: &Value) -> Result<Value, Failure> {
         ),
         _ if status == 400 || status == 422 => (
             Code::InvalidArgument,
-            "LeanCTX Cloud refused the decision".to_owned(),
+            "The Cloud refused the decision".to_owned(),
         ),
         _ if status == 402 || status == 403 => (
             Code::Forbidden,
             "the person this machine is linked to may not record team decisions".to_owned(),
         ),
-        _ if status == 404 => (
-            Code::NotFound,
-            "LeanCTX Cloud does not know this".to_owned(),
-        ),
+        _ if status == 404 => (Code::NotFound, "The Cloud does not know this".to_owned()),
         _ if status == 429 => (
             Code::RateLimited,
-            "LeanCTX Cloud asks to retry later".to_owned(),
+            "The Cloud asks to try again later".to_owned(),
         ),
         _ if status >= 500 => (
             Code::Unavailable,
-            format!("LeanCTX Cloud could not answer ({status})"),
+            format!("The Cloud could not answer ({status})"),
         ),
-        _ => (Code::Internal, format!("LeanCTX Cloud answered {status}")),
+        _ => (Code::Internal, format!("The Cloud answered {status}")),
     };
     let message = match local {
         Code::RateLimited | Code::Unavailable | Code::Internal => fallback,
@@ -520,14 +517,13 @@ fn create(root: Option<&str>, mut body: Map<String, Value>) -> Result<DecisionCr
     let vault = match root {
         None => None,
         Some(root) => {
-            let record =
-                lean_ctx_cloud::resolution::vault_for_root(store.data_dir(), Path::new(root))?
-                    .ok_or_else(|| {
-                        Failure::new(
-                            Code::NoVault,
-                            "this project is not linked to a LeanCTX Cloud vault".to_owned(),
-                        )
-                    })?;
+            let record = lean_ctx_cloud::resolution::vault_for_root(&store, Path::new(root))?
+                .ok_or_else(|| {
+                    Failure::new(
+                        Code::NoVault,
+                        "this project is not linked to a Cloud vault".to_owned(),
+                    )
+                })?;
             body.insert("vault".into(), Value::String(record.name.clone()));
             Some(VaultRef {
                 address: format!("{}/{}", record.ns, record.name),
@@ -624,7 +620,7 @@ pub(crate) fn sent(status: u16, body: &Value) -> Result<Value, Failure> {
             Value::Object(_) => Ok(body.clone()),
             _ => Err(Failure::new(
                 Code::Internal,
-                "LeanCTX Cloud answered without a document",
+                "The Cloud answered without a document",
             )),
         };
     }
@@ -681,7 +677,7 @@ pub(crate) fn sent(status: u16, body: &Value) -> Result<Value, Failure> {
         "not_found" => Failure::new(Code::NotFound, "Your Cloud does not know this rule."),
         _ if status == 400 || status == 422 => Failure::new(
             Code::InvalidArgument,
-            "Your Cloud refused to send this rule. Open it again and retry.",
+            "Your Cloud refused to send this rule. Open it again and try once more.",
         ),
         _ if status == 402 || status == 403 => Failure::new(
             Code::Forbidden,
@@ -980,11 +976,10 @@ fn cloud_session(
     let vault = match root {
         None => None,
         Some(root) => {
-            let record =
-                lean_ctx_cloud::resolution::vault_for_root(store.data_dir(), Path::new(root))?
-                    .ok_or_else(|| {
-                        Failure::new(Code::NoVault, "This project is not linked to your Cloud.")
-                    })?;
+            let record = lean_ctx_cloud::resolution::vault_for_root(&store, Path::new(root))?
+                .ok_or_else(|| {
+                    Failure::new(Code::NoVault, "This project is not linked to your Cloud.")
+                })?;
             Some((
                 record.name.clone(),
                 VaultRef {
@@ -1223,8 +1218,8 @@ pub(crate) mod policy_refusal {
                     .to_owned()
             }
             _ => match member.and_then(reason) {
-                Some(why) => format!("LeanCTX Cloud policy refuses this: {why}"),
-                None => "LeanCTX Cloud policy refuses this".to_owned(),
+                Some(why) => format!("Cloud policy refuses this: {why}"),
+                None => "Cloud policy refuses this".to_owned(),
             },
         };
         if let Some(member) = member {
@@ -1236,14 +1231,14 @@ pub(crate) mod policy_refusal {
         }
         match action {
             Some(action) => message.push_str(&format!(
-                "; a person confirms it on the LeanCTX Cloud web ({})",
+                "; a person confirms it on the Cloud website ({})",
                 action.replace('_', " ")
             )),
             None if cloud_code == SHARING_NOT_CONFIRMED => {
-                message.push_str("; a person confirms sharing on the LeanCTX Cloud web");
+                message.push_str("; a person confirms sharing on the Cloud website");
             }
             None => message
-                .push_str("; it is not retried until an admin changes the policy in LeanCTX Cloud"),
+                .push_str("; it is not retried until an admin changes the policy in the Cloud"),
         }
         let mut detail = Map::new();
         detail.insert("cloud_code".into(), cloud_code.to_owned().into());
@@ -1276,7 +1271,7 @@ pub(crate) mod policy_refusal {
             assert_eq!(failure.code, Code::PolicyDenied);
             assert_eq!(
                 failure.message,
-                "LeanCTX Cloud policy refuses this: this vault is not among the vaults the policy allows (policy sharing.allowed_vaults, set at the team level); it is not retried until an admin changes the policy in LeanCTX Cloud"
+                "Cloud policy refuses this: this vault is not among the vaults the policy allows (policy sharing.allowed_vaults, set at the team level); it is not retried until an admin changes the policy in the Cloud"
             );
             assert!(
                 !failure.message.contains("workspace"),
@@ -1340,7 +1335,7 @@ pub(crate) mod policy_refusal {
             assert!(
                 failure
                     .message
-                    .ends_with("; a person confirms it on the LeanCTX Cloud web (first share)"),
+                    .ends_with("; a person confirms it on the Cloud website (first share)"),
                 "{}",
                 failure.message
             );
@@ -1370,7 +1365,7 @@ pub(crate) mod policy_refusal {
             assert_eq!(unconfirmed.code, Code::PolicyDenied);
             assert_eq!(
                 unconfirmed.message,
-                "Your team's cloud refuses this: sharing is not confirmed for this project yet; a person confirms sharing on the LeanCTX Cloud web"
+                "Your team's cloud refuses this: sharing is not confirmed for this project yet; a person confirms sharing on the Cloud website"
             );
             assert_eq!(
                 document(&unconfirmed)["error"]["cloud_code"],
@@ -1391,7 +1386,7 @@ pub(crate) mod policy_refusal {
             assert!(doc["error"].get("level").is_none(), "{doc}");
             assert_eq!(
                 failure.message,
-                "LeanCTX Cloud policy refuses this; it is not retried until an admin changes the policy in LeanCTX Cloud"
+                "Cloud policy refuses this; it is not retried until an admin changes the policy in the Cloud"
             );
         }
 
@@ -1859,7 +1854,7 @@ mod tests {
         )
         .expect_err("held");
         assert_eq!(held.code, Code::RateLimited);
-        assert_eq!(held.message, "LeanCTX Cloud asks to retry in 30 s");
+        assert_eq!(held.message, "The Cloud asks to try again in 30 s");
         let capped = listed(
             429,
             json!({"error": {"code": "rate_limited", "retry_after_s": u64::MAX}}),
@@ -1868,7 +1863,7 @@ mod tests {
         assert_eq!(
             capped.message,
             format!(
-                "LeanCTX Cloud asks to retry in {} s",
+                "The Cloud asks to try again in {} s",
                 lean_ctx_cloud::error::RETRY_AFTER_CAP_S
             )
         );
@@ -1879,7 +1874,7 @@ mod tests {
         .expect_err("old");
         assert_eq!(
             old.message,
-            "LeanCTX Cloud needs lean-ctx 3.12.8 or newer (run `lean-ctx update`)"
+            "The Cloud needs lean-ctx 3.12.8 or newer (run `lean-ctx update`)"
         );
         let shady = listed(
             426,
@@ -1888,7 +1883,7 @@ mod tests {
         .expect_err("old");
         assert_eq!(
             shady.message,
-            "LeanCTX Cloud needs a newer lean-ctx (run `lean-ctx update`)"
+            "The Cloud needs a newer lean-ctx (run `lean-ctx update`)"
         );
     }
 
@@ -2009,7 +2004,7 @@ mod tests {
                 400,
                 "invalid_field",
                 Code::InvalidArgument,
-                "Your Cloud refused to send this rule. Open it again and retry.",
+                "Your Cloud refused to send this rule. Open it again and try once more.",
             ),
             (
                 403,

@@ -482,7 +482,7 @@ pub fn served_by_replica(ns: &str, name: &str) -> bool {
     let Ok(store) = crate::CloudStore::open() else {
         return false;
     };
-    crate::vault::VaultMap::load(store.data_dir())
+    crate::vault::connected_map(&store)
         .vaults
         .values()
         .find(|r| r.ns == ns && r.name == name)

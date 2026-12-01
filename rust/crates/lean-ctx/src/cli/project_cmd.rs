@@ -14,7 +14,7 @@ use std::path::PathBuf;
 
 use serde_json::{Value, json};
 
-use lean_ctx::core::project_link::{self, ProjectLink};
+use lean_ctx_ext::core::project_link::{self, ProjectLink};
 
 const USAGE: &str = "\
 Usage: lean-ctx project <command>

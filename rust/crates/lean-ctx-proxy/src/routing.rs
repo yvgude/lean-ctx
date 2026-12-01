@@ -173,7 +173,7 @@ fn resolve_provider(
         // shared forward path, and serving Anthropic-shaped agents through
         // translation is the owner-open Q3 (`[cloud] models_anthropic_agents`,
         // docs/model-access-subscription.md §9). Until then: passthrough.
-        id if id == lean_ctx::core::cloud_models::PROVIDER_ID => {
+        id if id == lean_ctx_ext::core::cloud_models::PROVIDER_ID => {
             tracing::warn!(
                 "[proxy.routing] target '{id}' is served at /providers/{id}/ only; \
                  routing aliases to it are not supported yet (Q3) — passthrough"

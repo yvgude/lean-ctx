@@ -474,7 +474,6 @@ pub(crate) fn sync_dir(data_dir: &Path) -> PathBuf {
 /// processes noting a sync never drop each other's rows (or a backoff).
 /// Without the lock (it cannot be created) the change is still made.
 fn with_status<T>(data_dir: &Path, change: impl FnOnce(&mut SyncStatus) -> T) -> T {
-    use fs2::FileExt as _;
     let dir = sync_dir(data_dir);
     let lock = std::fs::create_dir_all(&dir).ok().and_then(|()| {
         std::fs::OpenOptions::new()
@@ -484,11 +483,14 @@ fn with_status<T>(data_dir: &Path, change: impl FnOnce(&mut SyncStatus) -> T) ->
             .open(dir.join(STATUS_LOCK))
             .ok()
     });
-    if let Some(file) = &lock {
-        let _ = file.lock_exclusive();
-    }
-    // Unlocked when dropped (see `VaultLock`).
-    let lock = lock.map(VaultLock);
+    // Unlocked when dropped (see `VaultLock`). A failed lock is ignored: the
+    // change is still made, and unlocking an unlocked file is harmless.
+    let lock = lock.map(|file| {
+        let _ = fs2::FileExt::lock_exclusive(&file);
+        VaultLock {
+            _guard: lean_ctx::core::file_lock::FlockGuard::from_locked(file),
+        }
+    });
     let mut status = load_status(data_dir);
     let out = change(&mut status);
     save_status(data_dir, &status);
@@ -531,12 +533,8 @@ fn stamp(at: lean_ctx_time::UtcDateTime) -> String {
 /// `git` spawn, say) still holds a copy of the descriptor, and the next
 /// sync of the vault would find it busy until that child execs or exits.
 #[derive(Debug)]
-pub struct VaultLock(std::fs::File);
-
-impl Drop for VaultLock {
-    fn drop(&mut self) {
-        let _ = fs2::FileExt::unlock(&self.0);
-    }
+pub struct VaultLock {
+    _guard: lean_ctx::core::file_lock::FlockGuard,
 }
 
 /// The advisory lock of one vault's sync. `wait`: block until free (the
@@ -557,11 +555,13 @@ pub fn lock_vault(
         .open(dir.join(format!("{}.lock", lock_name(vault_id))))
         .map_err(local)?;
     if wait {
-        file.lock_exclusive().map_err(local)?;
-        return Ok(Some(VaultLock(file)));
+        let guard = lean_ctx::core::file_lock::FlockGuard::exclusive(file).map_err(local)?;
+        return Ok(Some(VaultLock { _guard: guard }));
     }
     match file.try_lock_exclusive() {
-        Ok(()) => Ok(Some(VaultLock(file))),
+        Ok(()) => Ok(Some(VaultLock {
+            _guard: lean_ctx::core::file_lock::FlockGuard::from_locked(file),
+        })),
         Err(_) => Ok(None),
     }
 }
@@ -900,15 +900,17 @@ fn run(store: &CloudStore, mut config: CloudConfig) {
 
 /// The vault map without stale resolutions (dropped from the file; when
 /// that write fails, still left out of this pass): a pass never plans a
-/// vault the checkout left.
+/// vault the checkout left. Records of another Cloud are left out (rc3-81).
 fn current_map(store: &CloudStore) -> VaultMap {
-    match crate::resolution::load_current(store.data_dir()) {
+    let scope = crate::vault::connected_scope(store);
+    let map = match crate::resolution::load_current(store.data_dir(), scope.as_deref()) {
         Ok((map, _)) => map,
         Err(error) => {
             store.record_error(&format!("background sync: {error}"));
-            crate::resolution::current_view(store.data_dir())
+            crate::resolution::current_view(store.data_dir(), scope.as_deref())
         }
-    }
+    };
+    crate::vault::for_connected(store, map)
 }
 
 /// Keep the rows a manual `cloud sync` wrote to the file since this thread

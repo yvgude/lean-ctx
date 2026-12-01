@@ -2,7 +2,7 @@
 //! Public trust-surface isolation and policy tests.
 
 use ed25519_dalek::SigningKey;
-use lean_ctx::core::trust::{
+use lean_ctx_ext::core::trust::{
     AllowAll, ClassificationBased, ClassificationPolicy, ClassifiedData, CrossTenantLeak, DenyAll,
     EvidenceChain, IdentityContext, PolicyDecision, PolicyEvaluator, PolicyRule,
     ResidencyRequirement, SecurityClassification, TenantBoundary, TenantId, assert_same_tenant,
@@ -158,7 +158,7 @@ fn evidence_chain_entries_are_tenant_scoped_and_independently_verified() {
     assert!(valid.valid, "signed chain should verify: {valid:?}");
     assert_eq!(chain.tenant_id(), Some(&TenantId::from("tenant-a")));
 
-    let cross_tenant = lean_ctx::core::trust::EvidenceEntry::signed(
+    let cross_tenant = lean_ctx_ext::core::trust::EvidenceEntry::signed(
         3,
         actor("tenant-b", "agent-b"),
         "task.foreign",

@@ -47,6 +47,22 @@ the archive identifier and reports `output archive unavailable` without a stale
 size claim. `ctx_expand` accepts either the `archiveId` or the corresponding
 `shell_*` job identifier.
 
+Clients that declare the MCP Tasks extension (SEP-2663,
+`io.modelcontextprotocol/tasks`) receive a task for a background `ctx_shell`
+job instead of the launch acknowledgement (#1722). The task id is the `shell_*`
+job id plus its run generation (`shell_…@g<N>`): the polling API keeps working on
+the job id, and a rerun of the identical command is a new task. Every `tasks/get`
+runs the status poll under the caller's rights and reports `working` while the
+job runs; afterwards it returns the terminal status poll as
+the task result (`completed`, with `isError: true` for a non-zero exit or a
+timeout) or `cancelled`. `tasks/cancel` kills the job through the same gates as
+`background_action="cancel"`. A task lives exactly as long as its job is
+retained (`ttlMs` is `null`): once the job is evicted, `tasks/get` and
+`tasks/cancel` return a `-32602` error with `errorCode`
+`background_job_not_found_or_expired`; an id that was never a task returns
+`errorCode` `task_not_found`. Status changes are not pushed; poll `tasks/get` at
+the advertised `pollIntervalMs`.
+
 ---
 
 ## 1. The memory profile — one dial for the footprint

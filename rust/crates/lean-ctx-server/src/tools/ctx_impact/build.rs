@@ -2,12 +2,13 @@
 use super::{GRAPH_SOURCE_EXTS, open_graph};
 use crate::tools::graph_meta::{graph_summary, project_meta};
 use crate::tools::output_format::OutputFormat;
-use lean_ctx::core::git_util::{git_dirty, git_out};
+use lean_ctx::core::graph_index::rust_modules;
 use lean_ctx::core::property_graph::{CodeGraph, Edge, EdgeKind, Node};
 use lean_ctx::core::tokens::count_tokens;
 use lean_ctx::core::type_ref_edges::{DefIndex, ExtMethodIndex};
+use lean_ctx_ext::core::git_util::{git_dirty, git_out};
 use serde_json::json;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::process::Stdio;
 
@@ -114,6 +115,102 @@ fn analyze_all(
     );
 
     (per_file, def_index, ext_method_index)
+}
+
+/// Structurally resolved Rust edges (gh-2269) of the walked sources, keyed by
+/// source file. Built with the same resolver and the same edge conversion
+/// ([`rust_modules::RustModuleGraph::index_edges`]) as the `graph_index`
+/// scan, so `ctx_graph impact` answers identically after `ctx_impact build`
+/// or `update` and after `ctx_graph build`.
+#[derive(Default)]
+struct RustEdges {
+    /// `.rs` files placed in a crate's module tree.
+    mapped: HashSet<String>,
+    /// Source file -> (import targets, `mod` child files), each sorted.
+    by_file: HashMap<String, (Vec<String>, Vec<String>)>,
+}
+
+impl RustEdges {
+    /// Resolve every walked `.rs` source of the workspace. Only admitted,
+    /// storable sources take part: the resolver would read any other file
+    /// from disk, so a withheld source stays outside the module tree (its
+    /// dependents are then reported as unknown, never as none).
+    fn resolve(root_path: &Path, file_contents: &[(String, String, String)]) -> Self {
+        let contents: HashMap<String, String> = file_contents
+            .iter()
+            .filter(|(_, _, ext)| ext == "rs")
+            .map(|(path, content, _)| (path.clone(), content.clone()))
+            .collect();
+        if contents.is_empty() {
+            return Self::default();
+        }
+        let mut files: Vec<String> = contents.keys().cloned().collect();
+        files.sort();
+        let graph = rust_modules::resolve_workspace(root_path, &files, &contents);
+        let mut by_file: HashMap<String, (Vec<String>, Vec<String>)> = HashMap::new();
+        for edge in graph.index_edges() {
+            let entry = by_file.entry(edge.from).or_default();
+            match edge.kind.as_str() {
+                rust_modules::IMPORT_EDGE_KIND => entry.0.push(edge.to),
+                rust_modules::MODULE_EDGE_KIND => entry.1.push(edge.to),
+                _ => {}
+            }
+        }
+        Self {
+            mapped: graph.mapped,
+            by_file,
+        }
+    }
+}
+
+/// The files `rel_path` imports, and the child files its `mod` declarations
+/// name. A Rust file in a crate's module tree takes its structural
+/// resolution; every other file the per-file import resolver, as before.
+fn file_dependencies(
+    rel_path: &str,
+    ext: &str,
+    analysis: &lean_ctx::core::deep_queries::DeepAnalysis,
+    resolver_ctx: &lean_ctx::core::import_resolver::ResolverContext,
+    rust: &RustEdges,
+) -> (Vec<String>, Vec<String>) {
+    if rust.mapped.contains(rel_path) {
+        return rust.by_file.get(rel_path).cloned().unwrap_or_default();
+    }
+    let resolved = lean_ctx::core::import_resolver::resolve_imports(
+        &analysis.imports,
+        rel_path,
+        ext,
+        resolver_ctx,
+    );
+    let mut targets: Vec<String> = resolved
+        .into_iter()
+        .filter(|imp| !imp.is_external)
+        .filter_map(|imp| imp.resolved_path)
+        .filter(|p| p != rel_path)
+        .collect();
+    targets.sort();
+    targets.dedup();
+    (targets, Vec::new())
+}
+
+/// Insert one `kind` edge from `file_node_id` to each of `targets`; returns
+/// (target nodes, edges) written.
+fn insert_file_edges(
+    graph: &CodeGraph,
+    file_node_id: i64,
+    targets: &[String],
+    kind: &EdgeKind,
+) -> (usize, usize) {
+    let (mut nodes, mut edges) = (0usize, 0usize);
+    for target_path in targets {
+        let Ok(target_id) = graph.upsert_node(&Node::file(target_path)) else {
+            continue;
+        };
+        nodes += 1;
+        let _ = graph.upsert_edge(&Edge::new(file_node_id, target_id, kind.clone()));
+        edges += 1;
+    }
+    (nodes, edges)
 }
 
 /// Insert `TypeRef` edges for every resolved type usage:
@@ -313,16 +410,65 @@ fn resolve_call_callee_site(
     None
 }
 
+/// The workspace-wide indexes every per-file indexer reads.
+#[derive(Clone, Copy)]
+struct BuildIndexes<'a> {
+    resolver_ctx: &'a lean_ctx::core::import_resolver::ResolverContext,
+    rust: &'a RustEdges,
+    def_index: &'a DefIndex,
+    ext_method_index: &'a ExtMethodIndex,
+}
+
+/// Record `rel_path` in the file catalog. Every build path writes it: a
+/// property graph without catalog rows is never served (`graph_provider`
+/// requires them), so `ctx_graph` would silently fall back to a rebuild.
+fn upsert_catalog_entry(
+    graph: &CodeGraph,
+    rel_path: &str,
+    content: &str,
+    ext: &str,
+    analysis: &lean_ctx::core::deep_queries::DeepAnalysis,
+) {
+    let exports: Vec<String> = analysis
+        .types
+        .iter()
+        .filter(|t| t.is_exported)
+        .map(|t| t.name.clone())
+        .collect();
+    let line_count = content.lines().count();
+    let token_count = lean_ctx::core::tokens::count_tokens(content);
+    let hash = {
+        use md5::{Digest, Md5};
+        let mut h = Md5::new();
+        h.update(content.as_bytes());
+        lean_ctx::core::agent_identity::hex_encode(&h.finalize())
+    };
+    let _ = graph.upsert_file_catalog(&lean_ctx::core::property_graph::FileCatalogEntry {
+        path: rel_path.to_string(),
+        hash,
+        language: ext.to_string(),
+        line_count,
+        token_count,
+        exports,
+        summary: String::new(),
+    });
+}
+
 #[cfg(feature = "embeddings")]
 fn index_graph_file_embeddings(
     graph: &CodeGraph,
     rel_path: &str,
+    content: &str,
     ext: &str,
     analysis: &lean_ctx::core::deep_queries::DeepAnalysis,
-    resolver_ctx: &lean_ctx::core::import_resolver::ResolverContext,
-    def_index: &DefIndex,
-    ext_method_index: &ExtMethodIndex,
+    idx: &BuildIndexes<'_>,
 ) -> (usize, usize) {
+    let BuildIndexes {
+        resolver_ctx,
+        rust,
+        def_index,
+        ext_method_index,
+    } = *idx;
     let mut total_nodes = 0usize;
     let mut total_edges = 0usize;
 
@@ -349,28 +495,9 @@ fn index_graph_file_embeddings(
         }
     }
 
-    let resolved = lean_ctx::core::import_resolver::resolve_imports(
-        &analysis.imports,
-        rel_path,
-        ext,
-        resolver_ctx,
-    );
-
-    let mut targets: Vec<String> = resolved
-        .into_iter()
-        .filter(|imp| !imp.is_external)
-        .filter_map(|imp| imp.resolved_path)
-        .collect();
-    targets.sort();
-    targets.dedup();
-
-    for target_path in &targets {
-        let Ok(target_id) = graph.upsert_node(&Node::file(target_path)) else {
-            continue;
-        };
-        let _ = graph.upsert_edge(&Edge::new(file_node_id, target_id, EdgeKind::Imports));
-        total_edges += 1;
-    }
+    let (targets, modules) = file_dependencies(rel_path, ext, analysis, resolver_ctx, rust);
+    total_edges += insert_file_edges(graph, file_node_id, &targets, &EdgeKind::Imports).1;
+    total_edges += insert_file_edges(graph, file_node_id, &modules, &EdgeKind::Module).1;
 
     for call in &analysis.calls {
         let caller_name = enclosing_symbol_name_for_line(&analysis.types, call.line);
@@ -448,6 +575,8 @@ fn index_graph_file_embeddings(
         ext_method_index,
     );
 
+    upsert_catalog_entry(graph, rel_path, content, ext, analysis);
+
     (total_nodes, total_edges)
 }
 
@@ -458,39 +587,25 @@ fn index_graph_file_minimal(
     content: &str,
     ext: &str,
     analysis: &lean_ctx::core::deep_queries::DeepAnalysis,
-    resolver_ctx: &lean_ctx::core::import_resolver::ResolverContext,
-    def_index: &DefIndex,
-    ext_method_index: &ExtMethodIndex,
+    idx: &BuildIndexes<'_>,
 ) -> (usize, usize) {
+    let BuildIndexes {
+        resolver_ctx,
+        rust,
+        def_index,
+        ext_method_index,
+    } = *idx;
     let Ok(file_node_id) = graph.upsert_node(&Node::file(rel_path)) else {
         return (0, 0);
     };
     let mut total_nodes = 1usize;
     let mut total_edges = 0usize;
 
-    let resolved = lean_ctx::core::import_resolver::resolve_imports(
-        &analysis.imports,
-        rel_path,
-        ext,
-        resolver_ctx,
-    );
-
-    let mut targets: Vec<String> = resolved
-        .into_iter()
-        .filter(|imp| !imp.is_external)
-        .filter_map(|imp| imp.resolved_path)
-        .filter(|p| p != rel_path)
-        .collect();
-    targets.sort();
-    targets.dedup();
-
-    for target_path in targets {
-        let Ok(target_id) = graph.upsert_node(&Node::file(&target_path)) else {
-            continue;
-        };
-        total_nodes += 1;
-        let _ = graph.upsert_edge(&Edge::new(file_node_id, target_id, EdgeKind::Imports));
-        total_edges += 1;
+    let (targets, modules) = file_dependencies(rel_path, ext, analysis, resolver_ctx, rust);
+    for (list, kind) in [(&targets, EdgeKind::Imports), (&modules, EdgeKind::Module)] {
+        let (n, e) = insert_file_edges(graph, file_node_id, list, &kind);
+        total_nodes += n;
+        total_edges += e;
     }
 
     for type_def in &analysis.types {
@@ -529,29 +644,7 @@ fn index_graph_file_minimal(
         ext_method_index,
     );
 
-    let exports: Vec<String> = analysis
-        .types
-        .iter()
-        .filter(|t| t.is_exported)
-        .map(|t| t.name.clone())
-        .collect();
-    let line_count = content.lines().count();
-    let token_count = lean_ctx::core::tokens::count_tokens(content);
-    let hash = {
-        use md5::{Digest, Md5};
-        let mut h = Md5::new();
-        h.update(content.as_bytes());
-        lean_ctx::core::agent_identity::hex_encode(&h.finalize())
-    };
-    let _ = graph.upsert_file_catalog(&lean_ctx::core::property_graph::FileCatalogEntry {
-        path: rel_path.to_string(),
-        hash,
-        language: ext.to_string(),
-        line_count,
-        token_count,
-        exports,
-        summary: String::new(),
-    });
+    upsert_catalog_entry(graph, rel_path, content, ext, analysis);
 
     (total_nodes, total_edges)
 }
@@ -601,34 +694,25 @@ pub(super) fn handle_build(root: &str, fmt: OutputFormat) -> String {
     let mut total_edges = 0usize;
 
     let (per_file, def_index, ext_method_index) = analyze_all(&file_contents);
+    let rust_edges = RustEdges::resolve(root_path, &file_contents);
+    let indexes = BuildIndexes {
+        resolver_ctx: &resolver_ctx,
+        rust: &rust_edges,
+        def_index: &def_index,
+        ext_method_index: &ext_method_index,
+    };
 
     #[cfg(feature = "embeddings")]
-    for (rel_path, _content, ext, analysis) in &per_file {
-        let (n, e) = index_graph_file_embeddings(
-            &graph,
-            rel_path,
-            ext,
-            analysis,
-            &resolver_ctx,
-            &def_index,
-            &ext_method_index,
-        );
+    for (rel_path, content, ext, analysis) in &per_file {
+        let (n, e) =
+            index_graph_file_embeddings(&graph, rel_path, content, ext, analysis, &indexes);
         total_nodes += n;
         total_edges += e;
     }
 
     #[cfg(not(feature = "embeddings"))]
     for (rel_path, content, ext, analysis) in &per_file {
-        let (n, e) = index_graph_file_minimal(
-            &graph,
-            rel_path,
-            content,
-            ext,
-            analysis,
-            &resolver_ctx,
-            &def_index,
-            &ext_method_index,
-        );
+        let (n, e) = index_graph_file_minimal(&graph, rel_path, content, ext, analysis, &indexes);
         total_nodes += n;
         total_edges += e;
     }
@@ -690,6 +774,31 @@ pub(super) fn handle_build(root: &str, fmt: OutputFormat) -> String {
     }
 }
 
+/// The files an incremental update re-indexes. Rust module resolution is
+/// workspace-wide: a changed `.rs` file or `Cargo.toml` can move, add or drop
+/// edges of files that did not change (a new `mod`, a re-export, a renamed
+/// crate), so any such change re-resolves and re-indexes every walked `.rs`
+/// source alongside the changed files. Sorted and deduplicated.
+fn update_reindex_set(
+    changed: &BTreeSet<String>,
+    file_contents: &[(String, String, String)],
+) -> Vec<String> {
+    let rust_changed = changed.iter().any(|path| {
+        let p = Path::new(path);
+        p.extension().is_some_and(|e| e == "rs") || p.file_name().is_some_and(|n| n == "Cargo.toml")
+    });
+    let mut set: BTreeSet<String> = changed.iter().cloned().collect();
+    if rust_changed {
+        set.extend(
+            file_contents
+                .iter()
+                .filter(|(_, _, ext)| ext == "rs")
+                .map(|(path, _, _)| path.clone()),
+        );
+    }
+    set.into_iter().collect()
+}
+
 pub(super) fn handle_update(root: &str, fmt: OutputFormat) -> String {
     let t0 = std::time::Instant::now();
     let root_path = Path::new(root);
@@ -729,11 +838,24 @@ pub(super) fn handle_update(root: &str, fmt: OutputFormat) -> String {
     );
 
     let (per_file, def_index, ext_method_index) = analyze_all(&file_contents);
+    let rust_edges = RustEdges::resolve(root_path, &file_contents);
+    let indexes = BuildIndexes {
+        resolver_ctx: &resolver_ctx,
+        rust: &rust_edges,
+        def_index: &def_index,
+        ext_method_index: &ext_method_index,
+    };
 
     let mut total_nodes = 0usize;
     let mut total_edges = 0usize;
 
-    for rel_path in &changed {
+    let reindex = update_reindex_set(&changed, &file_contents);
+
+    // Phase 1: drop every stale file first. `remove_file_nodes` also deletes
+    // the edges *into* a file, so removing after re-indexing would erase the
+    // edges just written from another re-indexed file.
+    let mut to_index: Vec<&String> = Vec::new();
+    for rel_path in &reindex {
         let p = Path::new(rel_path);
         let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
         let supported = GRAPH_SOURCE_EXTS.contains(&ext);
@@ -753,9 +875,13 @@ pub(super) fn handle_update(root: &str, fmt: OutputFormat) -> String {
         if let Err(e) = graph.remove_file_nodes(rel_path) {
             return format!("Failed to remove old nodes for {rel_path}: {e}");
         }
+        to_index.push(rel_path);
+    }
 
-        let Some((_, _content, ext_owned, analysis)) =
-            per_file.iter().find(|(p, _, _, _)| *p == rel_path)
+    // Phase 2: re-index.
+    for rel_path in to_index {
+        let Some((_, content, ext_owned, analysis)) =
+            per_file.iter().find(|(p, _, _, _)| p == rel_path)
         else {
             continue;
         };
@@ -763,13 +889,7 @@ pub(super) fn handle_update(root: &str, fmt: OutputFormat) -> String {
         #[cfg(feature = "embeddings")]
         {
             let (n, e) = index_graph_file_embeddings(
-                &graph,
-                rel_path,
-                ext_owned,
-                analysis,
-                &resolver_ctx,
-                &def_index,
-                &ext_method_index,
+                &graph, rel_path, content, ext_owned, analysis, &indexes,
             );
             total_nodes += n;
             total_edges += e;
@@ -777,16 +897,8 @@ pub(super) fn handle_update(root: &str, fmt: OutputFormat) -> String {
 
         #[cfg(not(feature = "embeddings"))]
         {
-            let (n, e) = index_graph_file_minimal(
-                &graph,
-                rel_path,
-                _content,
-                ext_owned,
-                analysis,
-                &resolver_ctx,
-                &def_index,
-                &ext_method_index,
-            );
+            let (n, e) =
+                index_graph_file_minimal(&graph, rel_path, content, ext_owned, analysis, &indexes);
             total_nodes += n;
             total_edges += e;
         }

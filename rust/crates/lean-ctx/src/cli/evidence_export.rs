@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `lean-ctx evidence-export` — portable investor/customer evidence package.
 use lean_ctx::core::{
-    savings_tracker::SessionSavings,
-    shadow::persistence::{list_reports, load_report},
-    triage::validation::validate_against_gold_set,
+    savings_tracker::SessionSavings, triage::validation::validate_against_gold_set,
     value_gate::ValueGateStore,
 };
+use lean_ctx_ext::core::shadow::persistence::{list_reports, load_report};
 use serde_json::{Value, json};
 use std::{fs, io, path::PathBuf};
 

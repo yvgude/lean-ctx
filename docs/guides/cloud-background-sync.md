@@ -1,6 +1,6 @@
-# LeanCTX Cloud background sync
+# Cloud background sync
 
-A LeanCTX | OSS Instance connected to LeanCTX Cloud keeps every shared
+A LeanCTX | OSS Instance connected to the Cloud keeps every shared
 vault in sync by itself. You do not need to run `lean-ctx cloud sync`; it
 still works and syncs the current project at once.
 
@@ -15,24 +15,24 @@ login and restarts after a crash:
   unit also runs while you are logged out.
 - macOS: the LaunchAgent `com.leanctx.daemon` (`KeepAlive`).
 
-`lean-ctx doctor` says "LeanCTX Cloud sync needs a supervised daemon" when this
-machine is connected to LeanCTX Cloud and the service is missing; `lean-ctx daemon
+`lean-ctx doctor` says "Cloud sync needs a supervised daemon" when this
+machine is connected to the Cloud and the service is missing; `lean-ctx daemon
 enable` installs it.
 
 ## When a vault syncs
 
-| What changed | When it reaches LeanCTX Cloud |
+| What changed | When it reaches the Cloud |
 | --- | --- |
 | A fact remembered, updated (a conflict), forgotten or imported with `ctx_knowledge` | about 0.3 s after the write: the agent's own LeanCTX process pushes the vault, a burst of writes as one push, at most once per 2 s per project and within the vault's shared budget (below) |
 | Another local change (a doc page written, a fact from the CLI) | 1 s after the last change, at the latest 5 s after the first of a stream of changes |
-| LeanCTX Cloud announced a change of the vault (bus `log.advanced`, `trust.advanced`) | at once, at least 2 s after the vault's previous sync (a purge without waiting) |
+| Cloud announced a change of the vault (bus `log.advanced`, `trust.advanced`) | at once, at least 2 s after the vault's previous sync (a purge without waiting) |
 | Nothing | every `[cloud] pull_interval_minutes` (default 5) |
-| A task proposal | at once (the session sends it); queued with the vault's next sync when LeanCTX Cloud cannot be reached |
+| A task proposal | at once (the session sends it); queued with the vault's next sync when the Cloud cannot be reached |
 | A task claim, update, submit | at once (the session sends it) |
 
 So a fact remembered on one Instance is on the other Instances of the team
 within a few seconds: pushed by the writer, then pulled by every other
-Instance on LeanCTX Cloud's `log.advanced` hint.
+Instance on the Cloud's `log.advanced` hint.
 
 One vault syncs at most 6 times in a burst and then once per 10 seconds
 (a purge excepted), counted
@@ -43,10 +43,10 @@ another Instance is still pulled within seconds.
 A manual `lean-ctx cloud sync` is never held back, but it counts toward
 that budget too. A write the budget holds back goes out with the daemon's
 next sync. Offline, nothing is lost: signed events wait in the vault's
-replica and go out with the next sync that reaches LeanCTX Cloud. A failing vault
-backs off from 30 s up to 30 min, for every process; when LeanCTX Cloud answers
+replica and go out with the next sync that reaches the Cloud. A failing vault
+backs off from 30 s up to 30 min, for every process; when the Cloud answers
 with a rate limit, the vault waits as long as its `Retry-After` asks. No
-vault is held longer than 36 min, whatever LeanCTX Cloud asks or the wall clock
+vault is held longer than 36 min, whatever the Cloud asks or the wall clock
 does.
 
 Only vaults already shared from this machine sync (`projects.json`). A
@@ -99,19 +99,19 @@ events, errors and the facts the gate kept local.
 
 A claim is renewed while its session works. When the session has ended
 and its agent no longer works on this machine, or the claim has expired,
-the daemon gives it back to LeanCTX Cloud ("the claiming session ended on its
+the daemon gives it back to the Cloud ("the claiming session ended on its
 machine"), so another agent can take the task.
 
 ## Policies
 
-LeanCTX Cloud signs the policy in force. The Instance pulls it every
-`pull_interval_minutes` and at once when LeanCTX Cloud sends `policy.advanced` or
+The Cloud signs the policy in force. The Instance pulls it every
+`pull_interval_minutes` and at once when the Cloud sends `policy.advanced` or
 the bus reconnects; it verifies the signature, applies it and acknowledges
 it. `lean-ctx cloud policy sessions --json` (kind `policy.sessions`) shows the
 installed version and which version each app session
 (`LEAN_CTX_SESSION_ID`) ran under, with its receipts. Its
 `installed.enforcement` names the version enforced here (verified, in force
 and acknowledged), the live sessions enforcing it, and when the Instance
-reported it to LeanCTX Cloud: once per version, the bus frame `policy.applied`
+reported it to the Cloud: once per version, the bus frame `policy.applied`
 carries the version, digest, acknowledgement time and the number of live
 sessions. An expired or unverified policy is never reported as applied.

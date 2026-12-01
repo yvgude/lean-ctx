@@ -4,7 +4,7 @@
 
 use super::lifecycle::spawn_proxy_if_needed;
 use anyhow::Result;
-use lean_ctx::{core, mcp_stdio};
+use lean_ctx_ext::{core, mcp_stdio};
 use lean_ctx_server::tools;
 
 pub(super) fn run_mcp_server() -> Result<()> {

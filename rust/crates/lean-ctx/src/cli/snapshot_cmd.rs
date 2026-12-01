@@ -4,7 +4,7 @@
 //! Headless surface of the Context Time Machine: capture the current context
 //! state as a git-anchored, signed snapshot and browse the append-only timeline.
 
-use lean_ctx::core::context_snapshot::{
+use lean_ctx_ext::core::context_snapshot::{
     self, ContextSnapshotV1, GitRestore, ImportOutcome, PublishOptions, PublishOutcome,
     RestoreOptions, RestoreOutcome, SnapshotOptions,
 };

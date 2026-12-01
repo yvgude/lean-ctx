@@ -510,7 +510,7 @@ Shared message bus, diaries, knowledge, and deterministic handoffs.
 ```bash
 lean-ctx bootstrap            # zero-prompt CI setup
 ```
-Everything local works without an account. LeanCTX Cloud (shared knowledge for teams
+Everything local works without an account. The Cloud (shared knowledge for teams
 and your own machines) follows with 3.12.1.
 
 </td>

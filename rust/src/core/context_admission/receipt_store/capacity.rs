@@ -381,7 +381,7 @@ fn store(dir: &Path, ledger: &Ledger, answered: &[PathBuf]) {
     }
 }
 
-fn lock(dir: &Path) -> Option<std::fs::File> {
+fn lock(dir: &Path) -> Option<crate::core::file_lock::FlockGuard> {
     std::fs::create_dir_all(dir).ok()?;
     let file = std::fs::OpenOptions::new()
         .create(true)
@@ -391,9 +391,7 @@ fn lock(dir: &Path) -> Option<std::fs::File> {
         .ok()?;
     // Windows reports a held lock as ERROR_LOCK_VIOLATION, not `WouldBlock`;
     // the shared helper waits on both instead of giving up at once.
-    crate::core::file_lock::acquire_exclusive_timeout(&file, LOCK_WAIT)
-        .ok()
-        .map(|()| file)
+    crate::core::file_lock::FlockGuard::exclusive_timeout(file, LOCK_WAIT).ok()
 }
 
 /// The ledger no longer describes the files: the next writer counts them.

@@ -82,11 +82,9 @@ fn read_store_file() -> Option<SolutionStore> {
     serde_json::from_slice(&bytes).ok()
 }
 
-/// Exclusive lock on a stable companion file; released when the handle drops.
+/// Exclusive lock on a stable companion file; released when the guard drops.
 /// Writes still happen without it if the lock cannot be taken, as before.
-fn lock_store_file() -> Option<std::fs::File> {
-    use fs2::FileExt;
-
+fn lock_store_file() -> Option<crate::core::file_lock::FlockGuard> {
     let lock_path = store_path().with_extension("json.lock");
     std::fs::create_dir_all(lock_path.parent()?).ok()?;
     let lock = std::fs::OpenOptions::new()
@@ -96,8 +94,7 @@ fn lock_store_file() -> Option<std::fs::File> {
         .write(true)
         .open(lock_path)
         .ok()?;
-    lock.lock_exclusive().ok()?;
-    Some(lock)
+    crate::core::file_lock::FlockGuard::exclusive(lock).ok()
 }
 
 fn flush(store: &SolutionStore) {

@@ -107,14 +107,14 @@ fn announce_report(
 ) -> Vec<String> {
     if agents.is_empty() {
         return vec![
-            "bus relay: connected to LeanCTX Cloud, but no agent is active on this machine's local bus: nobody was announced (an agent is announced once it registers with ctx_agent)".into(),
+            "bus relay: connected to the Cloud, but no agent is active on this machine's local bus: nobody was announced (an agent is announced once it registers with ctx_agent)".into(),
         ];
     }
     let mut lines = vec![if subscribe.is_empty() {
-        "bus relay: connected to LeanCTX Cloud, but no active agent works in a checkout linked to a LeanCTX Cloud vault: LeanCTX Cloud shows nobody on a bus (run `lean-ctx cloud connect` in the checkout)".to_string()
+        "bus relay: connected to the Cloud, but no active agent works in a checkout linked to a Cloud vault: the Cloud shows nobody on a bus (run `lean-ctx cloud connect` in the checkout)".to_string()
     } else {
         format!(
-            "bus relay: connected to LeanCTX Cloud; announced on {}:",
+            "bus relay: connected to the Cloud; announced on {}:",
             subscribe.join(", ")
         )
     }];
@@ -134,9 +134,7 @@ fn announce_report(
                     worker.worker_id, agent.agent_id, agent.project_root
                 );
                 if !linked(&agent.project_root) {
-                    line.push_str(
-                        " — not on a bus: its checkout is not linked to a LeanCTX Cloud vault",
-                    );
+                    line.push_str(" — not on a bus: its checkout is not linked to a Cloud vault");
                 } else if role.is_empty() {
                     line.push_str(" — no role: register with role=… to claim tasks that need one");
                 }
@@ -144,7 +142,7 @@ fn announce_report(
             }
             // Unlinked: no worker by design (SPEC-ENGINE §3.7.3).
             None if !linked(&agent.project_root) => format!(
-                "  agent {} ({shown_role}) in {} — not on a bus: its checkout is not linked to a LeanCTX Cloud vault",
+                "  agent {} ({shown_role}) in {} — not on a bus: its checkout is not linked to a Cloud vault",
                 agent.agent_id, agent.project_root
             ),
             None => format!(
@@ -160,7 +158,7 @@ fn announce_report(
     }
     for address in denied {
         lines.push(format!(
-            "  {address}: refused by LeanCTX Cloud (see `lean-ctx cloud status`)"
+            "  {address}: refused by the Cloud (see `lean-ctx cloud status`)"
         ));
     }
     lines
@@ -456,7 +454,9 @@ pub(super) async fn session_once(
     // such a request closed the socket right after the hello and dropped
     // the presence while a claim was on its way (Weave, !386).
     let _ = super::super::presence::take_announce(&data);
-    let mut map = crate::resolution::current_view(&data);
+    // Only the vaults of the Cloud and account this session speaks to.
+    let scope = session.instance.vault_scope();
+    let mut map = crate::resolution::current_view(&data, Some(&scope));
     let LocalView {
         agents,
         unlinked,
@@ -963,7 +963,7 @@ pub(super) async fn session_once(
                     let _ = sink.send(Message::Close(None)).await;
                     return Ok(SessionEnd::Reannounce);
                 }
-                map = crate::resolution::current_view(&data);
+                map = crate::resolution::current_view(&data, Some(&scope));
                 let LocalView {
                     agents: fresh_agents,
                     subscribe: fresh_subscribe,
@@ -1148,8 +1148,7 @@ mod tests {
         );
         assert!(
             lines.iter().any(|line| line.contains("codex-private")
-                && line
-                    .contains("not on a bus: its checkout is not linked to a LeanCTX Cloud vault")),
+                && line.contains("not on a bus: its checkout is not linked to a Cloud vault")),
             "{lines:?}"
         );
         assert!(
@@ -1334,7 +1333,7 @@ mod tests {
         let mut failed = BTreeMap::new();
         failed.insert(
             agents[3].agent_id.clone(),
-            "LeanCTX Cloud answered 503".to_string(),
+            "The Cloud answered 503".to_string(),
         );
         let announced = vec![PresenceEntry {
             worker_id: "wkr_tester".into(),
@@ -1357,7 +1356,7 @@ mod tests {
         let text = lines.join("\n");
         assert_eq!(
             lines[0],
-            "bus relay: connected to LeanCTX Cloud; announced on #yves/pounce-cloud:"
+            "bus relay: connected to the Cloud; announced on #yves/pounce-cloud:"
         );
         assert!(
             text.contains(&format!(
@@ -1367,7 +1366,7 @@ mod tests {
             "{text}"
         );
         assert!(
-            text.contains("wkr_dev · dev") && text.contains("not linked to a LeanCTX Cloud vault"),
+            text.contains("wkr_dev · dev") && text.contains("not linked to a Cloud vault"),
             "{text}"
         );
         assert!(
@@ -1375,11 +1374,11 @@ mod tests {
             "{text}"
         );
         assert!(
-            text.contains("(ops) in /src/pounce-cloud: not announced, its worker could not be registered: LeanCTX Cloud answered 503"),
+            text.contains("(ops) in /src/pounce-cloud: not announced, its worker could not be registered: The Cloud answered 503"),
             "{text}"
         );
         assert!(
-            text.contains("#yves/secret denied (not_member): refused by LeanCTX Cloud"),
+            text.contains("#yves/secret denied (not_member): refused by the Cloud"),
             "{text}"
         );
 

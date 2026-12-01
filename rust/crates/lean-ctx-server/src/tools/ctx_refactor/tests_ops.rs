@@ -951,10 +951,10 @@ fn reformat_command_path_reports_changed_and_invalidates_single_file() {
         lean_ctx::core::path_resolve::resolve_tool_path(Some(root), None, "drift.rs").unwrap();
 
     // Warm the same on-disk cache that the formatter invalidates.
-    let _ = lean_ctx::core::cli_cache::check_and_read(&abs_path);
+    let _ = lean_ctx_ext::core::cli_cache::check_and_read(&abs_path);
     assert!(matches!(
-        lean_ctx::core::cli_cache::check_and_read(&abs_path),
-        lean_ctx::core::cli_cache::CacheResult::Hit { .. }
+        lean_ctx_ext::core::cli_cache::check_and_read(&abs_path),
+        lean_ctx_ext::core::cli_cache::CacheResult::Hit { .. }
     ));
 
     // First run: rustfmt rewrites the drifted file → "changed".
@@ -966,8 +966,8 @@ fn reformat_command_path_reports_changed_and_invalidates_single_file() {
     );
     assert!(
         matches!(
-            lean_ctx::core::cli_cache::check_and_read(&abs_path),
-            lean_ctx::core::cli_cache::CacheResult::Miss { .. }
+            lean_ctx_ext::core::cli_cache::check_and_read(&abs_path),
+            lean_ctx_ext::core::cli_cache::CacheResult::Miss { .. }
         ),
         "changed rustfmt output must invalidate the cached file"
     );
@@ -1041,14 +1041,14 @@ fn reformat_jetbrains_scope_invalidates_all_changed_paths() {
     // exactly once per assertion. A `Hit` proves the entry is currently present.
     let is_cached = |abs: &str| {
         matches!(
-            lean_ctx::core::cli_cache::check_and_read(abs),
-            lean_ctx::core::cli_cache::CacheResult::Hit { .. }
+            lean_ctx_ext::core::cli_cache::check_and_read(abs),
+            lean_ctx_ext::core::cli_cache::CacheResult::Hit { .. }
         )
     };
 
     // Warm: the first read is a Miss that inserts the entry; the second must Hit.
-    let _ = lean_ctx::core::cli_cache::check_and_read(&abs_a);
-    let _ = lean_ctx::core::cli_cache::check_and_read(&abs_b);
+    let _ = lean_ctx_ext::core::cli_cache::check_and_read(&abs_a);
+    let _ = lean_ctx_ext::core::cli_cache::check_and_read(&abs_b);
     assert!(
         is_cached(&abs_a),
         "premise: a.kt must be cached after warming"

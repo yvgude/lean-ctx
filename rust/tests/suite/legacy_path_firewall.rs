@@ -113,13 +113,15 @@ fn builds_home_legacy_path(text: &str) -> bool {
 #[test]
 fn no_new_home_legacy_path_construction() {
     // The engine library, the MCP server (crates/lean-ctx-server), the shell
-    // policy (crates/lean-ctx-shell-policy) and the composition root
-    // (crates/lean-ctx) share one ALLOWLIST keyed by the
+    // policy (crates/lean-ctx-shell-policy), the modules split above the engine
+    // (crates/lean-ctx-engine-ext) and the composition root (crates/lean-ctx)
+    // share one ALLOWLIST keyed by the
     // path below each crate's `src/`.
     let roots = [
         crate::engine_dir().join("src"),
         crate::engine_dir().join("crates/lean-ctx-server/src"),
         crate::engine_dir().join("crates/lean-ctx-shell-policy/src"),
+        crate::engine_dir().join("crates/lean-ctx-engine-ext/src"),
         crate::engine_dir().join("crates/lean-ctx/src"),
     ];
     let mut offenders = BTreeSet::new();

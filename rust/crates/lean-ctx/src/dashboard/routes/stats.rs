@@ -23,7 +23,7 @@ pub(super) fn handle(
                         serde_json::json!(["output_echo", "edit_efficiency", "cache_runtime"]),
                     );
                 }
-                let echo = lean_ctx::core::output_echo::load_stats();
+                let echo = lean_ctx_ext::core::output_echo::load_stats();
                 obj.insert(
                     "output_echo".to_string(),
                     serde_json::json!({

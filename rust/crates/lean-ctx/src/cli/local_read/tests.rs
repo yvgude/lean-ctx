@@ -72,6 +72,7 @@ fn unlink_list_damage_is_the_cloud_status_problem() {
             linked_vault: None,
             auto_capture: true,
             sharing_problem: Some("unlinked_roots.json cannot be read".into()),
+            app_keys: status::AppKeysRow::default(),
         },
     ))
     .unwrap();
@@ -134,6 +135,77 @@ fn unlink_of_a_worktree_is_not_linked_in_the_status_document() {
     assert_eq!(main_doc["project"]["linked"], true, "{main_doc}");
 }
 
+/// !662 bd 40468: the status document reads the vault map as the connected
+/// Cloud and account see it; a record stamped for another account is not
+/// this project's vault, the same record in this account's map is.
+#[test]
+fn a_vault_record_of_another_account_is_not_linked_in_the_status_document() {
+    let base = tempfile::tempdir().unwrap();
+    let base = base.path().canonicalize().unwrap();
+    let store = lean_ctx_cloud::CloudStore::at(base.join("c"), base.join("d"));
+    let project = base.join("app");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join(".lean-ctx-id"), "payments-repo").unwrap();
+    let instance = |org: &str| lean_ctx_cloud::state::InstanceRecord {
+        instance_id: "inst_a".into(),
+        org_id: org.into(),
+        org_name: "Acme".into(),
+        label: "mac".into(),
+        url: "https://cloud.example".into(),
+        org_salt_id: "salt".into(),
+        enrolled_at: "2026-10-24T00:00:00Z".into(),
+        web_url: None,
+        org_kind: None,
+        company_name: None,
+    };
+    std::fs::create_dir_all(store.config_dir()).unwrap();
+    std::fs::write(
+        store.config_dir().join("instance.json"),
+        serde_json::to_vec(&instance("org_a")).unwrap(),
+    )
+    .unwrap();
+    let stable = lean_ctx_protocol::cloud::vault::stable_identity(
+        &lean_ctx_cloud::vault::project_identity(&project).unwrap(),
+    );
+    let save = |org: &str| {
+        let mut map = lean_ctx_cloud::vault::VaultMap::default();
+        map.vaults.insert(
+            stable.clone(),
+            lean_ctx_cloud::vault::VaultRecord {
+                vault_id: "vlt_1".into(),
+                ns: "acme".into(),
+                name: "payments".into(),
+                sealed: false,
+                roots: vec![project.to_string_lossy().into_owned()],
+            },
+        );
+        map.origin = Some(instance(org).vault_scope());
+        map.save(store.data_dir()).unwrap();
+    };
+    let report = lean_ctx_cloud::status::report(
+        &store,
+        &lean_ctx_cloud::CloudConfig::default(),
+        lean_ctx_time::UtcDateTime::now(),
+    );
+    let shown = || -> serde_json::Value {
+        let answer = status::of_state(
+            &report,
+            &store,
+            &capturing(),
+            Some(project.to_string_lossy().into_owned()),
+        );
+        serde_json::from_str(&answer.text).unwrap()
+    };
+    save("org_b");
+    let foreign = shown();
+    assert_eq!(foreign["project"]["linked"], false, "{foreign}");
+    assert!(foreign["project"]["vault"].is_null(), "{foreign}");
+    save("org_a");
+    let own = shown();
+    assert_eq!(own["project"]["linked"], true, "{own}");
+    assert_eq!(own["project"]["vault"], "acme/payments", "{own}");
+}
+
 #[test]
 fn cloud_status_adds_the_local_read_keys_only_on_opt_in() {
     use lean_ctx_protocol::cloud::status::CloudCliStatusV1;
@@ -167,6 +239,7 @@ fn cloud_status_adds_the_local_read_keys_only_on_opt_in() {
         linked_vault: Some("acme/app".into()),
         auto_capture: true,
         sharing_problem: None,
+        app_keys: status::AppKeysRow::default(),
     };
     let shown = serde_json::to_value(status::of_report(&report, facts)).unwrap();
     for key in [
@@ -202,6 +275,7 @@ fn cloud_status_adds_the_local_read_keys_only_on_opt_in() {
             linked_vault: None,
             auto_capture: true,
             sharing_problem: None,
+            app_keys: status::AppKeysRow::default(),
         },
     ))
     .unwrap();
@@ -898,7 +972,7 @@ fn a_person_post_says_whether_it_leaves_the_machine() {
     assert_eq!(
         cloud(&["#acme/app"], "progress", true, false, false),
         ("queued", Some("awaiting_cloud")),
-        "waits until the LeanCTX Cloud server accepts a person's publish"
+        "waits until the Cloud server accepts a person's publish"
     );
     for local in [&[][..], &["mcp-1-a"][..]] {
         assert_eq!(
@@ -1888,7 +1962,7 @@ fn a_withheld_plain_text_task_or_doc_write_writes_nothing() {
     // The linked path (`cloud tasks`) runs the same check before it sends.
     let update = args(&["update", "1", blocked, "--agent", "w1"]);
     let failure = crate::cli::tasks_cmd::release_text_write("update", &update, &root)
-        .expect_err("withheld before LeanCTX Cloud");
+        .expect_err("withheld before the Cloud");
     assert_eq!(failure.code, Code::Withheld);
 
     // Doc writes: every action ctx_doc writes.
@@ -2773,4 +2847,83 @@ fn only_an_unsigned_person_post_to_a_vault_is_refused_for_its_signature() {
     if let Err(agent) = bus::bus_post_checked(&args(&["--as", "mcp-2-developer"])) {
         assert_ne!(agent.code, Code::SignatureRequired, "{}", agent.message);
     }
+}
+
+/// #1317: `app_keys` says which LeanCTX Code keys are bound, from the local
+/// records only, and never carries a key, id or path.
+#[test]
+fn cloud_status_names_the_bound_app_keys() {
+    use base64::Engine as _;
+    let dir = tempfile::tempdir().unwrap();
+    let store = lean_ctx_cloud::CloudStore::at(dir.path().join("c"), dir.path().join("d"));
+    let shown = |store: &lean_ctx_cloud::CloudStore| -> Value {
+        let report = lean_ctx_cloud::status::report(
+            store,
+            &lean_ctx_cloud::CloudConfig::default(),
+            lean_ctx_time::UtcDateTime::now(),
+        );
+        parse(
+            &status::of_state(
+                &report,
+                store,
+                &lean_ctx_cloud::CloudConfig::default(),
+                None,
+            )
+            .text,
+        )
+    };
+    assert_eq!(
+        shown(&store)["app_keys"],
+        json!({"chat": false, "task_propose": false, "optin": null})
+    );
+
+    let public = ed25519_dalek::SigningKey::from_bytes(&[9u8; 32])
+        .verifying_key()
+        .to_bytes();
+    let public_key = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(public);
+    let key_id = lean_ctx_cloud::consent::chat_key::key_id_of(&public);
+    let record = json!({"alg": "ed25519", "key_id": key_id, "public_key": public_key});
+    let config = store.config_dir().to_path_buf();
+    std::fs::create_dir_all(&config).unwrap();
+    let write = |file: &str, value: &Value| {
+        std::fs::write(config.join(file), value.to_string()).unwrap();
+    };
+    write(lean_ctx_cloud::consent::chat_key::CHAT_KEY_FILE, &record);
+    write(lean_ctx_cloud::consent::task_key::TASK_KEY_FILE, &record);
+    let mut optin = record.clone();
+    optin["accepted"] = json!(false);
+    write(lean_ctx_cloud::consent::optin_key::OPTIN_KEY_FILE, &optin);
+    let document = shown(&store);
+    assert_eq!(
+        document["app_keys"],
+        json!({"chat": true, "task_propose": true, "optin": "pending"})
+    );
+    let text = document["app_keys"].to_string();
+    assert!(
+        !text.contains(&public_key) && !text.contains(&key_id),
+        "{text}"
+    );
+
+    optin["accepted"] = json!(true);
+    write(lean_ctx_cloud::consent::optin_key::OPTIN_KEY_FILE, &optin);
+    assert_eq!(shown(&store)["app_keys"]["optin"], "accepted");
+
+    // An unreadable or inconsistent record reads as not bound.
+    write(
+        lean_ctx_cloud::consent::chat_key::CHAT_KEY_FILE,
+        &json!("["),
+    );
+    std::fs::write(
+        config.join(lean_ctx_cloud::consent::task_key::TASK_KEY_FILE),
+        "{",
+    )
+    .unwrap();
+    let mut forged = record.clone();
+    forged["key_id"] = json!("0123456789abcdef");
+    forged["accepted"] = json!(true);
+    write(lean_ctx_cloud::consent::optin_key::OPTIN_KEY_FILE, &forged);
+    assert_eq!(
+        shown(&store)["app_keys"],
+        json!({"chat": false, "task_propose": false, "optin": null})
+    );
 }

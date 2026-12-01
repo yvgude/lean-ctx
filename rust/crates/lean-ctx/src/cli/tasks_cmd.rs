@@ -23,7 +23,7 @@ use super::local_read::{self, Code, Failure, flag, flags, positionals};
 pub(crate) const HELP: &str = "\
 lean-ctx tasks — the current project's tasks
 
-A project linked to a LeanCTX Cloud vault uses its LeanCTX Cloud tasks (as `lean-ctx cloud tasks`);
+A project linked to a cloud vault uses its cloud tasks (as `lean-ctx cloud tasks`);
 any other project keeps its tasks on this machine. A linked project's local
 tasks that were not brought into the vault (left local on purpose, or the link
 came in through git) stay reachable with --local until they are settled.
@@ -34,7 +34,7 @@ USAGE:
   lean-ctx tasks propose --title <t> --acceptance <a> [--goal <g>] [--role <role>]
   lean-ctx tasks decide <number> --accept|--decline [--reason <line>]
   lean-ctx tasks claim <number> --agent <id> [--minutes 5-240]
-  lean-ctx tasks update <number> --summary <line> --agent <id> [--tokens <n>]
+  lean-ctx tasks update <number> --summary <line> --agent <id> [--tokens <n>] [--brief-digest sha256:<hex>]
   lean-ctx tasks submit <number> --summary <line> --agent <id> --evidence <kind>:<ref>... [--failed] [--tokens <n>]
   lean-ctx tasks amend <number> --agent <id> --evidence <kind>:<ref>... [--summary <line>] [--reason <line>]
   lean-ctx tasks amend <number> [--agent <id>] --merge <sha> [--reason <line>]   (a done task)
@@ -489,6 +489,11 @@ fn local_action(
             Ok((change, task))
         }
         "update" => {
+            if flag(args, "--brief-digest")?.is_some() {
+                return Err(Failure::invalid(
+                    "--brief-digest applies to Cloud tasks only",
+                ));
+            }
             let (n, line, used) = (number(args)?, summary(args)?, usage(args)?);
             local_write(root, agent, |b, now| {
                 b.update(n, &by, &line, used, now).map(Some)
@@ -572,7 +577,7 @@ fn vault_person(args: &[String], caller: &Caller) -> Result<(), Failure> {
     if !matches!(caller, Caller::Person) || flag(args, "--agent")?.is_some() {
         return Err(Failure::new(
             Code::Forbidden,
-            "on a LeanCTX Cloud vault the person this machine is linked to decides and stops tasks, never an agent",
+            "on a Cloud vault the person this machine is linked to decides and stops tasks, never an agent",
         ));
     }
     Ok(())
@@ -590,9 +595,7 @@ fn cloud_action(
         actor(args, caller)?
             .agent_id()
             .map(str::to_owned)
-            .ok_or_else(|| {
-                Failure::invalid("--agent <bus agent id> is required for a LeanCTX Cloud task")
-            })
+            .ok_or_else(|| Failure::invalid("--agent <bus agent id> is required for a Cloud task"))
     };
     let ack = |ack: lean_ctx_protocol::cloud::tasks::TaskAckV1, event: &'static str| ChangeRow {
         number: ack.number,
@@ -614,17 +617,18 @@ fn cloud_action(
                 seq: None,
             })
         }
-        "update" => Ok(ack(
-            cloud_tasks::update(
-                root,
-                number(args)?,
-                &agent()?,
-                "cli",
-                &summary(args)?,
-                usage(args)?,
-            )?,
-            "updated",
-        )),
+        "update" => {
+            let (n, line, used) = (number(args)?, summary(args)?, usage(args)?);
+            // §36: the digest of the brief stays on this machine until the
+            // task's evidence pins it.
+            if let Some(digest) = flag(args, "--brief-digest")? {
+                lean_ctx_cloud::task_evidence::record_brief_at(root, n, digest)?;
+            }
+            Ok(ack(
+                cloud_tasks::update(root, n, &agent()?, "cli", &line, used)?,
+                "updated",
+            ))
+        }
         "submit" => {
             let outcome = if args.iter().any(|a| a == "--failed") {
                 TaskOutcome::Failed
@@ -694,7 +698,7 @@ fn cloud_action(
         "propose" => Err(Failure::new(
             Code::Forbidden,
             format!(
-                "{action} on a task of a linked vault happens in LeanCTX Cloud (`lean-ctx cloud tasks propose` queues a proposal)"
+                "{action} on a task of a linked vault happens in the Cloud (`lean-ctx cloud tasks propose` queues a proposal)"
             ),
         )),
         other => Err(Failure::invalid(format!(
@@ -705,7 +709,7 @@ fn cloud_action(
 
 fn vault_of(root: &str) -> Option<String> {
     let store = lean_ctx_cloud::CloudStore::open().ok()?;
-    lean_ctx_cloud::vault::VaultMap::load(store.data_dir())
+    lean_ctx_cloud::vault::connected_map(&store)
         .for_root(root)
         .map(|r| format!("{}/{}", r.ns, r.name))
 }
@@ -1267,6 +1271,7 @@ const WRITE_FIELDS: &[&str] = &[
     "--verdict",
     "--agent",
     "--by",
+    "--brief-digest",
 ];
 
 fn text_answer(
@@ -1339,7 +1344,7 @@ fn cloud_text_args(action: &str, args: &[String], caller: &Caller) -> Result<Vec
                 .agent_id()
                 .map(str::to_owned)
                 .ok_or_else(|| {
-                    Failure::invalid("--agent <bus agent id> is required for a LeanCTX Cloud task")
+                    Failure::invalid("--agent <bus agent id> is required for a Cloud task")
                 })?,
         )
     } else {
@@ -1497,7 +1502,7 @@ mod tests {
             root,
             &Caller::Person,
         )
-        .expect_err("sent to LeanCTX Cloud, but no instance is connected");
+        .expect_err("sent to the Cloud, but no instance is connected");
         assert_eq!(refused.code, Code::NotConnected, "{}", refused.message);
         let agent = cloud_action(
             "decide",

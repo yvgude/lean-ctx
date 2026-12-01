@@ -355,7 +355,7 @@ Define how LeanCTX communicates with the outside world.
 - **Shape**: one object per call with `"contract": "local-read/1"` and `kind`; nullable fields always present; errors as `kind: "error"` with a code
 - **Error codes**: `invalid_argument` (exit 2), `no_project`, `not_connected`, `no_vault`, `not_found`, `forbidden`, `withheld`, `anchor_gone` (`knowledge verify`: the code an anchor names is gone), `unavailable`, `internal` (exit 1); readers show unknown codes as they are
 - **Fact review values**: `null`, `to_verify`, `gone`, `contradicted`
-- **Reader**: local processes on the same machine (LeanCTX Code); no LeanCTX Cloud token leaves the Instance
+- **Reader**: local processes on the same machine (LeanCTX Code); no Cloud token leaves the Instance
 - **Writes**: `agent post` (one bus message as the person, through the registry lock and admission); `knowledge verify <id>` and `knowledge dedupe --apply` (the person's, under the knowledge store lock); `knowledge stale` writes back only stored anchor marks that disagree with the live anchor check; `cloud link` without `--dry-run` (the link file, then the first-share mapping under the unchanged consent rules)
 
 ### Client Calls v1 (experimental)

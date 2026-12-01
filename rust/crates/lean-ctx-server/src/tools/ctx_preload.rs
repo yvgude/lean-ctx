@@ -53,11 +53,11 @@ pub fn handle(
         compute_relevance(gp, &task_files, &task_keywords)
     };
     // Git working-set boost (#497): uncommitted + recently-churned files rank up.
-    lean_ctx::core::git_signals::apply_boost(&mut relevance, &project_root);
+    lean_ctx_ext::core::git_signals::apply_boost(&mut relevance, &project_root);
     // Active build errors outrank everything (#499).
     lean_ctx::core::diagnostics_store::apply_boost(&mut relevance);
     // Editor focus (#500): the file the developer is looking at ranks up.
-    lean_ctx::core::editor_signal::apply_boost(&mut relevance);
+    lean_ctx_ext::core::editor_signal::apply_boost(&mut relevance);
 
     let mut scored: Vec<_> = relevance
         .iter()
@@ -67,9 +67,9 @@ pub fn handle(
 
     apply_heat_ranking(&mut scored, gp, &project_root);
 
-    let pop = lean_ctx::core::pop_pruning::decide_for_candidates(task, &project_root, &scored);
+    let pop = lean_ctx_ext::core::pop_pruning::decide_for_candidates(task, &project_root, &scored);
     let candidates =
-        lean_ctx::core::pop_pruning::filter_candidates_by_pop(&project_root, &scored, &pop);
+        lean_ctx_ext::core::pop_pruning::filter_candidates_by_pop(&project_root, &scored, &pop);
 
     if candidates.is_empty() {
         return (
@@ -129,8 +129,8 @@ pub fn handle(
                 .map(|text| (c.path.clone(), text.lines().count()))
         })
         .collect();
-    let briefing = lean_ctx::core::task_briefing::build_briefing(task, &file_context);
-    let briefing_block = lean_ctx::core::task_briefing::format_briefing(&briefing);
+    let briefing = lean_ctx_ext::core::task_briefing::build_briefing(task, &file_context);
+    let briefing_block = lean_ctx_ext::core::task_briefing::format_briefing(&briefing);
 
     let multi_intents = lean_ctx::core::intent_engine::detect_multi_intent(task);
     let primary = &multi_intents[0];
@@ -158,7 +158,7 @@ pub fn handle(
         output.push(format!("[task: {task}] | {complexity_label}"));
     }
 
-    for r in lean_ctx::core::prospective_memory::reminders_for_task(&project_root, task) {
+    for r in lean_ctx_ext::core::prospective_memory::reminders_for_task(&project_root, task) {
         output.push(r);
     }
 
@@ -174,7 +174,7 @@ pub fn handle(
 
     let mut total_estimated_saved = 0usize;
     let mut critical_count = 0usize;
-    let git_signals = lean_ctx::core::git_signals::collect(&project_root);
+    let git_signals = lean_ctx_ext::core::git_signals::collect(&project_root);
 
     for (rel, token_budget) in candidates.iter().zip(allocations.iter()) {
         if *token_budget < 20 {

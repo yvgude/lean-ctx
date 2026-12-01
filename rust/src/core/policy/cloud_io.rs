@@ -98,14 +98,12 @@ pub fn compile(
             let mut builder = GitignoreBuilder::new(project);
             for pattern in patterns {
                 builder.add_line(None, pattern).map_err(|_| {
-                    format!(
-                        "the LeanCTX Cloud policy never_send pattern {pattern:?} does not compile"
-                    )
+                    format!("the LeanCTX policy never_send pattern {pattern:?} does not compile")
                 })?;
             }
-            builder.build().map_err(|_| {
-                "the LeanCTX Cloud policy never_send patterns do not compile".to_string()
-            })
+            builder
+                .build()
+                .map_err(|_| "the LeanCTX policy never_send patterns do not compile".to_string())
         })
         .transpose()?;
     Ok(Some(IoRules {
@@ -123,9 +121,8 @@ fn root_pattern(project: &Path, root: &str) -> Result<glob::Pattern, String> {
     let escape = |p: &Path| glob::Pattern::escape(&p.to_string_lossy());
     let mut expanded = root.replace("{project}", &escape(project));
     if expanded == "~" || expanded.starts_with("~/") {
-        let home = dirs::home_dir().ok_or_else(|| {
-            format!("the LeanCTX Cloud policy readable root {root:?} needs a home")
-        })?;
+        let home = dirs::home_dir()
+            .ok_or_else(|| format!("the LeanCTX policy readable root {root:?} needs a home"))?;
         expanded = format!("{}{}", escape(&canonical_or_given(&home)), &expanded[1..]);
     }
     if !Path::new(&expanded).is_absolute() {
@@ -134,7 +131,7 @@ fn root_pattern(project: &Path, root: &str) -> Result<glob::Pattern, String> {
     let trimmed = expanded.trim_end_matches('/');
     let expanded = if trimmed.is_empty() { "/" } else { trimmed };
     glob::Pattern::new(expanded)
-        .map_err(|_| format!("the LeanCTX Cloud policy readable root {root:?} does not compile"))
+        .map_err(|_| format!("the LeanCTX policy readable root {root:?} does not compile"))
 }
 
 impl IoRules {
@@ -213,9 +210,9 @@ impl Refusal {
     /// One line for the refusal message.
     pub fn describe(&self) -> String {
         match self {
-            Self::OutsideRoots => "outside the readable roots of the LeanCTX Cloud policy".into(),
+            Self::OutsideRoots => "outside the readable roots of the LeanCTX policy".into(),
             Self::NeverSend(pattern) => {
-                format!("matches the LeanCTX Cloud policy never_send pattern {pattern:?}")
+                format!("matches the LeanCTX policy never_send pattern {pattern:?}")
             }
         }
     }

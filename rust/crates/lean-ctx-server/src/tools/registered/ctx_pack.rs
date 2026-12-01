@@ -334,7 +334,7 @@ fn handle_bundle(
     ctx: &ToolContext,
     project_root: &str,
 ) -> Result<String, ErrorData> {
-    use lean_ctx::core::context_bundle::{self, BundleOptions, Unit, parse_limit};
+    use lean_ctx_ext::core::context_bundle::{self, BundleOptions, Unit, parse_limit};
     let invalid = |msg: String| ErrorData::invalid_params(msg, None);
 
     let mut opts = BundleOptions::new(project_root.into());

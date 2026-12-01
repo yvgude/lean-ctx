@@ -86,7 +86,7 @@ pub(crate) fn build(
     let instance = instance.ok_or_else(|| {
         Failure::new(
             Code::NotConnected,
-            "this Instance is not connected to a LeanCTX Cloud workspace (`lean-ctx cloud connect`)",
+            "this Instance is not connected to a Cloud workspace (`lean-ctx cloud connect`)",
         )
     })?;
     let server = server_of(&instance.url);
@@ -166,7 +166,7 @@ pub(crate) fn run(args: &[String]) {
         build(
             store.data_dir(),
             instance.as_ref(),
-            &VaultMap::load(store.data_dir()),
+            &lean_ctx_cloud::vault::connected_map(&store),
             root.as_deref(),
             linked.as_ref(),
         )

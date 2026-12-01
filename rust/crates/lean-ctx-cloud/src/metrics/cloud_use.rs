@@ -111,8 +111,9 @@ fn day_of(at: UtcDateTime) -> String {
 /// The Cloud project of a local root, when it is linked.
 fn project_of(store: &CloudStore, project_root: &str) -> Option<String> {
     // An unlinked folder counts nothing for the vault, also not through its
-    // main checkout's record (bd 40060).
-    let map = crate::vault::VaultMap::load(store.data_dir());
+    // main checkout's record (bd 40060); the map as the connected Cloud and
+    // account see it (rc3-81).
+    let map = crate::vault::connected_map(store);
     crate::unlinked::shared_record(store.data_dir(), &map, project_root).map(|p| p.vault_id.clone())
 }
 

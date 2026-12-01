@@ -115,13 +115,13 @@ pub fn render_with_cloud(knowledge: &ProjectKnowledge, include_cloud: bool) -> S
                         || origin.to_string(),
                         |(repo, rev)| format!("{repo} r{rev}"),
                     );
-                (!text.is_empty()).then(|| format!("{text} (LeanCTX Cloud {source})"))
+                (!text.is_empty()).then(|| format!("{text} (LeanCTX {source})"))
             })
             .collect();
         team.sort();
         team.dedup();
         if !team.is_empty() {
-            out.push_str("\n### Team knowledge from LeanCTX Cloud (reviewed)\n\n");
+            out.push_str("\n### Team knowledge from LeanCTX (reviewed)\n\n");
             for line in team {
                 out.push_str(&format!("- {line}\n"));
             }

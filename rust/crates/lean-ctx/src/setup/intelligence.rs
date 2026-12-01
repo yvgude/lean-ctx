@@ -3,10 +3,10 @@
 
 use std::io::Write;
 
-use lean_ctx::core::{
-    intelligence_runtime::{COMPANIONS_LATER, DISCLOSURE, SetupRuntime, inspect_setup},
-    setup_report::{SetupItem, SetupStepReport},
+use lean_ctx::core::intelligence_runtime::{
+    COMPANIONS_LATER, DISCLOSURE, SetupRuntime, inspect_setup,
 };
+use lean_ctx_ext::core::setup_report::{SetupItem, SetupStepReport};
 
 const FALLBACK: &str =
     "Continuing with the public reference runtime; the Intelligence Runtime is unavailable.";
@@ -62,8 +62,8 @@ fn report_with(
 pub(crate) fn not_installed_line(error: &anyhow::Error) -> String {
     use lean_ctx::core::intelligence_runtime::InstallError;
     match error.downcast_ref::<InstallError>() {
-        Some(InstallError::PlatformUnavailable) => {
-            format!("{}.", InstallError::PlatformUnavailable)
+        Some(error @ (InstallError::PlatformUnavailable | InstallError::NotOffered)) => {
+            format!("{error}.")
         }
         _ => format!("Intelligence Runtime not installed ({error}). {FALLBACK}"),
     }

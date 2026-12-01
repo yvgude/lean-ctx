@@ -362,7 +362,7 @@ fn handle_reindex_artifacts_inner(path: &str, workspace: bool) -> String {
     let mut warnings: Vec<String> = Vec::new();
 
     if workspace {
-        let linked = lean_ctx::core::workspace_config::load_linked_projects(root);
+        let linked = lean_ctx_ext::core::workspace_config::load_linked_projects(root);
         warnings.extend(linked.warnings);
         roots.extend(linked.roots);
     }
@@ -370,7 +370,7 @@ fn handle_reindex_artifacts_inner(path: &str, workspace: bool) -> String {
     let mut total_files = 0usize;
     let mut total_chunks = 0usize;
     for r in roots {
-        let (idx, w) = lean_ctx::core::artifact_index::rebuild_from_scratch(&r);
+        let (idx, w) = lean_ctx_ext::core::artifact_index::rebuild_from_scratch(&r);
         warnings.extend(w);
         total_files += idx.files.len();
         total_chunks += idx.doc_count;
@@ -532,7 +532,7 @@ pub fn ensure_embeddings_for_eval(
 /// Public wrapper for eval harness: apply SPLADE boosting.
 pub fn boost_with_splade_pub(
     results: &mut [HybridResult],
-    splade: &[lean_ctx::core::splade_retrieval::SpladeResult],
+    splade: &[lean_ctx_ext::core::splade_retrieval::SpladeResult],
     weight: f64,
 ) {
     boost_with_splade(results, splade, weight);

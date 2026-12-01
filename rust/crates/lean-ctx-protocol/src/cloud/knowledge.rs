@@ -419,7 +419,7 @@ impl PatchOpV1 {
 fn validate_patch_fact(fact: &FactV1) -> Result<(), ValidationError> {
     if !fact.from_contributions.is_empty() {
         return Err(ValidationError::new(
-            "from_contributions is assigned by LeanCTX Cloud and never sent in a patch",
+            "from_contributions is assigned by the Cloud and never sent in a patch",
         ));
     }
     fact.validate()

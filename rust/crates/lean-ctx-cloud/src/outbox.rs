@@ -25,11 +25,15 @@ pub const CHANNEL_METRICS: &str = "metrics";
 pub const CHANNEL_RECEIPTS: &str = "receipts";
 /// Task proposals (C0 1.9 §1): agent tasks and contradictions.
 pub const CHANNEL_TASKS: &str = "tasks";
-const CHANNELS: [&str; 4] = [
+/// The evidence of a closed Cloud task (`leanctx.cloud.task-evidence/v1`,
+/// contract §36): IDs, digests and counts, never content.
+pub const CHANNEL_TASK_EVIDENCE: &str = "task_evidence";
+const CHANNELS: [&str; 5] = [
     CHANNEL_KNOWLEDGE,
     CHANNEL_METRICS,
     CHANNEL_RECEIPTS,
     CHANNEL_TASKS,
+    CHANNEL_TASK_EVIDENCE,
 ];
 
 const MAX_ITEMS: usize = 10_000;
@@ -86,7 +90,11 @@ pub struct Outbox {
 fn valid_channel(channel: &str) -> bool {
     matches!(
         channel,
-        CHANNEL_KNOWLEDGE | CHANNEL_METRICS | CHANNEL_RECEIPTS | CHANNEL_TASKS
+        CHANNEL_KNOWLEDGE
+            | CHANNEL_METRICS
+            | CHANNEL_RECEIPTS
+            | CHANNEL_TASKS
+            | CHANNEL_TASK_EVIDENCE
     )
 }
 
@@ -171,7 +179,7 @@ impl Outbox {
         while count + 1 > MAX_ITEMS || bytes + incoming > MAX_BYTES {
             let Some((oldest, size)) = metrics.next() else {
                 return Err(CloudError::Local(format!(
-                    "the LeanCTX Cloud outbox is full; {channel} is kept back until LeanCTX Cloud is reachable again"
+                    "the Cloud outbox is full; {channel} is kept back until the Cloud is reachable again"
                 )));
             };
             let _ = std::fs::remove_file(oldest);

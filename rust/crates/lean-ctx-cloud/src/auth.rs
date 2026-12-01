@@ -501,7 +501,7 @@ fn optin_key_refusal(error: CloudError, offered: bool) -> CloudError {
 
 /// The local error for LeanCTX Cloud's `400 invalid_field` on a pairing
 /// that carried a chat key (rc4-32): the bind did not verify there.
-pub const CHAT_KEY_REFUSED: &str = "LeanCTX Cloud refused the chat key of LeanCTX Code \
+pub const CHAT_KEY_REFUSED: &str = "The Cloud refused the chat key of LeanCTX Code \
      (invalid_field chat_key). Pair this computer again from LeanCTX Code.";
 
 fn chat_key_refusal(error: CloudError, offered: bool, advice: &str) -> CloudError {
@@ -1105,7 +1105,7 @@ fn unenrolled(store: &CloudStore, label: &str, error: CloudError) -> CloudError 
     }
     let next = match store.forget(true) {
         Ok(()) => format!(
-            "Its unused instance key was removed: fix the cause and run `lean-ctx cloud connect` again. LeanCTX Cloud may list an instance \"{label}\" that never connected; remove it there."
+            "Its unused instance key was removed: fix the cause and run `lean-ctx cloud connect` again. The Cloud may list an instance \"{label}\" that never connected; remove it there."
         ),
         Err(e) => format!(
             "Its unused instance key could not be removed ({e}); run `lean-ctx cloud disconnect` before connecting again."
@@ -1148,6 +1148,9 @@ pub fn complete_enrollment(
         return Err(refusal);
     }
     store_lease(store, &verified, keys_raw, local_now)?;
+    // Read before the new record replaces it: the Cloud and account a vault
+    // map without an origin (or with a Cloud alone) was resolved for (rc3-81).
+    let previous = store.instance().ok().flatten().map(|own| own.vault_scope());
     let record = InstanceRecord {
         instance_id: enrollment.instance_id.clone(),
         org_id: enrollment.org.id.clone(),
@@ -1168,6 +1171,13 @@ pub fn complete_enrollment(
     // this enrolment reads it (3.12.8 account scope).
     store.scope_to_enrollment(&record)?;
     super::worker::prepare_enrollment(store)?;
+    // Vaults another Cloud or account resolved are never shown or synced here. It runs
+    // before the instance record is written: when it fails, the enrollment
+    // fails, `projects.json` stays as it was (written only when the switch
+    // is saved whole), and `unenrolled` drops the new lease and keys of a
+    // machine without an earlier enrollment (`forget(true)`); a retry
+    // starts the switch again.
+    super::vault::enter_scope(store.data_dir(), &record.vault_scope(), previous.as_deref())?;
     store.write_config(INSTANCE_FILE, &record)?;
     // A new enrolment starts a new sharing period (Cloud' `since`): an
     // earlier engine-side off no longer bounds it (K2 review 3, NEW-1).
@@ -1575,6 +1585,166 @@ mod tests {
                 .to_string()
                 .contains(super::super::lease::ROOT_MISMATCH)
         );
+    }
+
+    /// rc3-81: connect to prod, disconnect keeping local data, connect to
+    /// staging: the project's prod vault is not shown there (and not
+    /// synced into). The 3.12.8 account scope removes the local data of
+    /// the other server at that connect, so a connect back to prod finds
+    /// nothing of it.
+    #[test]
+    fn vault_origin_staging_after_prod_with_keep_local_is_not_shared() {
+        use crate::vault::{VaultMap, VaultRecord};
+        use ed25519_dalek::SigningKey;
+        let raw = fixture("cloud/enrollment.response.json");
+        let root = SigningKey::from_bytes(&[0x52; 32])
+            .verifying_key()
+            .to_bytes();
+        let enrollment: EnrollmentV1 = decode(raw.clone(), "enrollment").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let store = CloudStore::at(dir.path().join("c"), dir.path().join("d"));
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let connect = |origin: &str| {
+            complete_enrollment(
+                &store,
+                origin,
+                &enrollment,
+                &raw["keys"],
+                &root,
+                "studio-mac",
+                at("2026-10-20T12:00:00Z"),
+            )
+            .unwrap();
+        };
+        let shared = || {
+            VaultMap::load(store.data_dir())
+                .for_root(&repo.to_string_lossy())
+                .map(|record| record.vault_id.clone())
+        };
+        let prod = "https://cloud.leanctx.com";
+        connect(prod);
+        let mut map = VaultMap::load(store.data_dir());
+        map.vaults.insert(
+            "s1".into(),
+            VaultRecord {
+                vault_id: "vault_prod".into(),
+                ns: "acme".into(),
+                name: "payments".into(),
+                sealed: false,
+                roots: vec![repo.to_string_lossy().into_owned()],
+            },
+        );
+        map.save(store.data_dir()).unwrap();
+        assert_eq!(shared().as_deref(), Some("vault_prod"));
+
+        store.forget(true).unwrap();
+        connect("https://cloud-staging.leanctx.com");
+        assert_eq!(shared(), None, "the prod vault is not shared on staging");
+        assert!(VaultMap::load(store.data_dir()).vaults.is_empty());
+
+        store.forget(true).unwrap();
+        connect(prod);
+        assert_eq!(shared(), None, "gone after the switch, also back on prod");
+        assert!(VaultMap::load(store.data_dir()).vaults.is_empty());
+    }
+
+    /// rc3-81 review M1: connect to `first`, a sync records a vault, a
+    /// disconnect keeps the local data, then connects follow in `then`
+    /// order. Returns the vault shown after each of them. `writer_stamps`:
+    /// the record is written the way the pull resolver writes it (claim
+    /// under the lock); otherwise unstamped, as an older engine wrote it.
+    fn vault_after_keep_local(
+        first: &str,
+        then: &[&str],
+        writer_stamps: bool,
+    ) -> Vec<Option<String>> {
+        use crate::vault::{VaultMap, VaultRecord, update_map};
+        use ed25519_dalek::SigningKey;
+        let raw = fixture("cloud/enrollment.response.json");
+        let root = SigningKey::from_bytes(&[0x52; 32])
+            .verifying_key()
+            .to_bytes();
+        let enrollment: EnrollmentV1 = decode(raw.clone(), "enrollment").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let store = CloudStore::at(dir.path().join("c"), dir.path().join("d"));
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let connect = |origin: &str| {
+            complete_enrollment(
+                &store,
+                origin,
+                &enrollment,
+                &raw["keys"],
+                &root,
+                "studio-mac",
+                at("2026-10-20T12:00:00Z"),
+            )
+            .unwrap();
+        };
+        connect(first);
+        let record = VaultRecord {
+            vault_id: "vault_first".into(),
+            ns: "acme".into(),
+            name: "payments".into(),
+            sealed: false,
+            roots: vec![repo.to_string_lossy().into_owned()],
+        };
+        if writer_stamps {
+            let (claimed, _) = update_map(store.data_dir(), |map| {
+                let claimed = map.claim(first);
+                map.vaults.insert("s1".into(), record);
+                claimed
+            })
+            .unwrap();
+            assert!(claimed);
+        } else {
+            let mut map = VaultMap::default();
+            map.vaults.insert("s1".into(), record);
+            map.save(store.data_dir()).unwrap();
+        }
+        then.iter()
+            .map(|origin| {
+                store.forget(true).unwrap();
+                connect(origin);
+                VaultMap::load(store.data_dir())
+                    .for_root(&repo.to_string_lossy())
+                    .map(|record| record.vault_id.clone())
+            })
+            .collect()
+    }
+
+    /// rc3-81 review M1: staging first, then prod. The staging vault is not
+    /// active on prod (also when the file was written unstamped: the
+    /// disconnect stamps it). Back on staging it is gone: the 3.12.8
+    /// account scope removed it at the switch to prod.
+    #[test]
+    fn vault_origin_prod_after_staging_with_keep_local_is_not_shared() {
+        let staging = "https://cloud-staging.leanctx.com";
+        let prod = "https://cloud.leanctx.com";
+        for writer_stamps in [true, false] {
+            assert_eq!(
+                vault_after_keep_local(staging, &[prod, staging], writer_stamps),
+                vec![None, None],
+                "writer_stamps = {writer_stamps}"
+            );
+        }
+    }
+
+    /// rc3-81 review M1: a self-hosted Cloud finds its records after a
+    /// disconnect that keeps local data; the hosted Cloud never shows them,
+    /// and after that switch they are gone (3.12.8 account scope).
+    #[test]
+    fn vault_origin_self_hosted_reconnect_after_keep_local_finds_its_records() {
+        let own = "https://ctx.example.com";
+        let prod = "https://cloud.leanctx.com";
+        for writer_stamps in [true, false] {
+            assert_eq!(
+                vault_after_keep_local(own, &[own, prod, own], writer_stamps),
+                vec![Some("vault_first".to_string()), None, None],
+                "writer_stamps = {writer_stamps}"
+            );
+        }
     }
 
     /// Cloud-Protocol 2.1 (`routes/enrollment.for_2x.response.json`): key set

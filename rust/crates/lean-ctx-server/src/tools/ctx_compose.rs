@@ -534,7 +534,7 @@ fn handle_in_view(task: &str, project_root: &str, crp_mode: CrpMode) -> (String,
     //    a symbol whose body adds no new keyword, are naturally pruned.
     drop(exact_phase);
     let symbols_phase = lean_ctx::core::phase_timing::enter("ctx_compose: symbol bodies");
-    use lean_ctx::core::context_packing::CoverageItem;
+    use lean_ctx_ext::core::context_packing::CoverageItem;
     let mut snippets: Vec<String> = Vec::new();
     let mut items: Vec<CoverageItem> = Vec::new();
     for kw in &keywords {
@@ -562,7 +562,7 @@ fn handle_in_view(task: &str, project_root: &str, crp_mode: CrpMode) -> (String,
         }
     }
     if !items.is_empty() {
-        let selected = lean_ctx::core::context_packing::greedy_max_coverage(
+        let selected = lean_ctx_ext::core::context_packing::greedy_max_coverage(
             &items,
             symbol_budget_tokens(),
             |_| 1.0,

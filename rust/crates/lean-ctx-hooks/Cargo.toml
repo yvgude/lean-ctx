@@ -4,7 +4,7 @@
 # Published in lockstep with the Engine.
 [package]
 name = "lean-ctx-hooks"
-version = "3.12.9"
+version = "3.12.10"
 edition = "2024"
 license = "Apache-2.0"
 description = "Agent hook handlers and installers of LeanCTX on top of LeanCTX | OSS."
@@ -21,12 +21,13 @@ path = "src/lib.rs"
 [features]
 # Code-health notices need the engine's tree-sitter analysis.
 default = ["tree-sitter"]
-tree-sitter = ["lean-ctx-engine/tree-sitter"]
-no-jail = ["lean-ctx-engine/no-jail"]
+tree-sitter = ["lean-ctx-engine/tree-sitter", "lean-ctx-engine-ext/tree-sitter"]
+no-jail = ["lean-ctx-engine/no-jail", "lean-ctx-engine-ext/no-jail"]
 
 [dependencies]
-lean-ctx-engine = { path = "../..", version = "=3.12.9", default-features = false }
-lean-ctx-shell-policy = { path = "../lean-ctx-shell-policy", version = "=3.12.9", default-features = false }
+lean-ctx-engine = { path = "../..", version = "=3.12.10", default-features = false }
+lean-ctx-engine-ext = { path = "../lean-ctx-engine-ext", version = "=3.12.10" }
+lean-ctx-shell-policy = { path = "../lean-ctx-shell-policy", version = "=3.12.10", default-features = false }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["float_roundtrip", "raw_value"] }
 regex = "1.12"
@@ -41,7 +42,8 @@ blake3 = "1.8"
 
 [dev-dependencies]
 # The Engine's test helpers for this crate's unit tests (see core::test_mode).
-lean-ctx-engine = { path = "../..", version = "=3.12.9", default-features = false, features = ["test-support"] }
+lean-ctx-engine = { path = "../..", version = "=3.12.10", default-features = false, features = ["test-support"] }
+lean-ctx-engine-ext = { path = "../lean-ctx-engine-ext", version = "=3.12.10", features = ["test-support"] }
 
 
 [lints]

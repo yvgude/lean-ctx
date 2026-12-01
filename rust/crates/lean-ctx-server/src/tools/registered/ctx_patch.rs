@@ -721,7 +721,7 @@ fn apply_one(
         // registry ctx_edit/ctx_read use), so anchored and str_replace edits of
         // one file never interleave (issue #320). Correctness across processes
         // still rests on the TOCTOU preimage guard + atomic rename.
-        let file_lock = lean_ctx::core::path_locks::per_file_lock(&path);
+        let file_lock = lean_ctx_ext::core::path_locks::per_file_lock(&path);
         let _file_guard = {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
             loop {
@@ -965,7 +965,7 @@ fn handle_replace_all(
 
     // The per-file lock is held from the read through the write, so another
     // edit of this file in this process cannot land between them.
-    let file_lock = lean_ctx::core::path_locks::per_file_lock(&path);
+    let file_lock = lean_ctx_ext::core::path_locks::per_file_lock(&path);
     let _guard = file_lock
         .lock()
         .map_err(|_| ErrorData::internal_error(format!("lock contention for {path}"), None))?;

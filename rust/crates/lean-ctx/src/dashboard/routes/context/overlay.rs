@@ -49,11 +49,11 @@ fn control() -> (&'static str, &'static str, String) {
 fn handles() -> (&'static str, &'static str, String) {
     let ledger = lean_ctx::core::context_ledger::ContextLedger::load();
     let project_root = detect_project_root_for_dashboard();
-    let policies = lean_ctx::core::context_policies::PolicySet::load_project(
+    let policies = lean_ctx_ext::core::context_policies::PolicySet::load_project(
         &std::path::PathBuf::from(&project_root),
     );
     let candidates = lean_ctx_server::tools::ctx_plan::plan_to_candidates(&ledger, &policies);
-    let mut registry = lean_ctx::core::context_handles::HandleRegistry::new();
+    let mut registry = lean_ctx_ext::core::context_handles::HandleRegistry::new();
     for c in &candidates {
         if c.state == lean_ctx::core::context_field::ContextState::Excluded {
             continue;
@@ -85,7 +85,7 @@ fn overlay_history() -> (&'static str, &'static str, String) {
 fn plan() -> (&'static str, &'static str, String) {
     let ledger = lean_ctx::core::context_ledger::ContextLedger::load();
     let project_root = detect_project_root_for_dashboard();
-    let policies = lean_ctx::core::context_policies::PolicySet::load_project(
+    let policies = lean_ctx_ext::core::context_policies::PolicySet::load_project(
         &std::path::PathBuf::from(&project_root),
     );
     let text = lean_ctx_server::tools::ctx_plan::handle(None, &ledger, &policies);
@@ -287,11 +287,11 @@ fn post_policy(body: &str) -> (&'static str, &'static str, String) {
     };
     let project_root = detect_project_root_for_dashboard();
     let root_path = std::path::PathBuf::from(&project_root);
-    let mut policies = lean_ctx::core::context_policies::PolicySet::load_project(&root_path);
+    let mut policies = lean_ctx_ext::core::context_policies::PolicySet::load_project(&root_path);
 
     match req.action.as_str() {
         "add" => {
-            let rule: lean_ctx::core::context_policies::ContextPolicy =
+            let rule: lean_ctx_ext::core::context_policies::ContextPolicy =
                 match serde_json::from_value(req.rule) {
                     Ok(p) => p,
                     Err(e) => {

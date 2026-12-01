@@ -632,12 +632,13 @@ pub(crate) fn exact(
         window,
         b"\"timestamp\":\"",
         |_, line| {
-            let Ok(entry) = serde_json::from_slice::<lean_ctx::core::metering::MeterEntry>(line)
+            let Ok(entry) =
+                serde_json::from_slice::<lean_ctx_ext::core::metering::MeterEntry>(line)
             else {
                 return;
             };
             if !inside(entry.timestamp)
-                || entry.tool_name == lean_ctx::core::metering::NATIVE_PASSTHROUGH_TOOL
+                || entry.tool_name == lean_ctx_ext::core::metering::NATIVE_PASSTHROUGH_TOOL
             {
                 return;
             }

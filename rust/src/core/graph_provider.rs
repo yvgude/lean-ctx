@@ -182,7 +182,9 @@ impl GraphProvider {
     /// detection, a ranking: the files served now and the edges between two
     /// of them, decided by one gate (`GraphGate::ranking_files`; under
     /// protection a graph too large to decide in full yields nothing).
-    pub(crate) fn ranking_graph(&self) -> (Vec<String>, Vec<EdgeInfo>) {
+    // pub only for lean-ctx-engine-ext; not public API
+    #[doc(hidden)]
+    pub fn ranking_graph(&self) -> (Vec<String>, Vec<EdgeInfo>) {
         let mut files = self.file_paths_unchecked();
         files.sort();
         files.dedup();
@@ -614,7 +616,13 @@ impl GraphProvider {
 
     pub fn last_scan(&self) -> String {
         match self {
-            GraphProvider::PropertyGraph(_) => String::new(),
+            // The build stamp lives in `graph.meta.json` beside `graph.db`.
+            GraphProvider::PropertyGraph(g) => g
+                .db_path()
+                .parent()
+                .and_then(super::property_graph::load_meta_from_dir)
+                .and_then(|meta| meta.built_at_local())
+                .unwrap_or_default(),
             GraphProvider::GraphIndex(i) => i.last_scan.clone(),
         }
     }
@@ -648,10 +656,10 @@ impl GraphProvider {
         // TTL staleness check reflects the real build age, not this
         // materialization moment (#696 C4). Content-based staleness still keys
         // off the meta file's mtime independently.
-        if let Some(meta) = super::property_graph::load_meta(project_root)
-            && let Ok(dt) = lean_ctx_time::OffsetDateTime::parse_from_rfc3339(&meta.built_at)
+        if let Some(stamp) =
+            super::property_graph::load_meta(project_root).and_then(|meta| meta.built_at_local())
         {
-            idx.last_scan = dt.to_local().format("%Y-%m-%d %H:%M:%S").to_string();
+            idx.last_scan = stamp;
         }
         for f in self.file_entries() {
             idx.files.insert(

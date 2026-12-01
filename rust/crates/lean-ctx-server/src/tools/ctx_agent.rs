@@ -171,7 +171,7 @@ pub fn handle_message(
     };
     match send(project_root, agent, message_type, text, extras) {
         Ok(id) => format!(
-            "Queued [{}] {id}; the LeanCTX Cloud relay sends it to the vault's agents",
+            "Queued [{}] {id}; the Cloud relay sends it to the vault's agents",
             message_type.unwrap_or("?")
         ),
         Err(error) => format!("Error: {error}"),
@@ -304,7 +304,7 @@ pub fn read_messages_as(
         String::new()
     };
     // An MCP server older than the installed binary misses its fixes.
-    if own_process && let Some(note) = lean_ctx::core::binary_identity::replaced_note() {
+    if own_process && let Some(note) = lean_ctx_ext::core::binary_identity::replaced_note() {
         renewed.insert_str(0, &note);
     }
     // Unanswered directives stay on top until acked, read or not (§37).
@@ -473,7 +473,7 @@ pub fn register(
                 text.push('\n');
                 text.push_str(&warning);
             }
-            if let Some(note) = lean_ctx::core::binary_identity::replaced_note() {
+            if let Some(note) = lean_ctx_ext::core::binary_identity::replaced_note() {
                 text.push('\n');
                 text.push_str(note.trim_end());
             }
@@ -851,7 +851,7 @@ fn handle_action(
                 Ok(()) => {
                     // A finished agent edits no more: its unit claims go.
                     let released = if matches!(new_status, AgentStatus::Finished) {
-                        lean_ctx::core::unit_claims::release_agent(agent_id)
+                        lean_ctx_ext::core::unit_claims::release_agent(agent_id)
                     } else {
                         0
                     };
@@ -918,7 +918,7 @@ fn handle_action(
                 };
                 return match send(project_root, from, Some("handoff"), summary, extras) {
                     Ok(id) => {
-                        let waiting = format!("handoff to {target} offered through LeanCTX Cloud");
+                        let waiting = format!("handoff to {target} offered through the Cloud");
                         let _ = AgentRegistry::mutate_locked(|registry| {
                             registry.set_status(from, AgentStatus::Idle, Some(&waiting))
                         });
@@ -1039,9 +1039,10 @@ fn handle_action(
                 return "No knowledge stored for this project yet — a briefing pack needs facts. Use ctx_knowledge(action=\"remember\") first.".to_string();
             };
             // The pack builder leaves out facts that may not be delivered now.
-            let pack =
-                lean_ctx::core::subagent_contract::build_briefing_pack(&knowledge, task, budget);
-            match lean_ctx::core::subagent_contract::serialize_pack(&pack) {
+            let pack = lean_ctx_ext::core::subagent_contract::build_briefing_pack(
+                &knowledge, task, budget,
+            );
+            match lean_ctx_ext::core::subagent_contract::serialize_pack(&pack) {
                 Ok(json) => json,
                 Err(e) => format!("Error: {e}"),
             }
@@ -1054,7 +1055,8 @@ fn handle_action(
             let Some(report) = message else {
                 return "Error: message (the sub-agent report) is required for return".to_string();
             };
-            let (facts, rejected) = lean_ctx::core::subagent_contract::parse_return_lines(report);
+            let (facts, rejected) =
+                lean_ctx_ext::core::subagent_contract::parse_return_lines(report);
             if facts.is_empty() {
                 return format!(
                     "No contract-formatted lines found ({} rejected). Expected 'category/key: value' per line.",

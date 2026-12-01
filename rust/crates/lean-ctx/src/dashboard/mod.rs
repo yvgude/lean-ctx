@@ -272,7 +272,7 @@ pub async fn start(
         println!();
     }
 
-    if lean_ctx::core::datadog_push::spawn_if_enabled() {
+    if lean_ctx_ext::core::datadog_push::spawn_if_enabled() {
         println!(
             "  Datadog push: enabled (agentless, every LEAN_CTX_DATADOG_INTERVAL_SECS or 60s)"
         );

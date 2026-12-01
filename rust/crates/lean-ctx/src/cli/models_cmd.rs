@@ -5,7 +5,7 @@
 //! proxy's built-in `leanctx` provider.
 
 const HELP: &str = "\
-lean-ctx models — the models your LeanCTX Cloud plan includes
+lean-ctx models — the models your cloud plan includes
 
   lean-ctx models            List them: name, origin (vendor), hosts, status.
   lean-ctx models --json     The catalog as JSON (Local Read `cloud.models.catalog`).

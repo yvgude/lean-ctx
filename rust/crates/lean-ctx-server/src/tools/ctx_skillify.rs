@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use lean_ctx::core::skillify::{self, RuleNotice};
+use lean_ctx_ext::core::skillify::{self, RuleNotice};
 
 /// Dispatch a skillify action and return human-readable text (shared by the MCP
 /// tool and the CLI).

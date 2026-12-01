@@ -339,7 +339,10 @@ pub(crate) fn status_of(
     let kept = optin_key::pending_optin_key(&session.store);
     let derived = derive(&optin, &raw, &local);
     let instance_id = super::chat_sign::signed_instance_id(&session.instance.instance_id);
-    let map = lean_ctx::core::vault_map::VaultMap::load(session.store.data_dir());
+    let map = lean_ctx_cloud::vault::in_scope(
+        lean_ctx::core::vault_map::VaultMap::load(session.store.data_dir()),
+        Some(&session.instance.vault_scope()),
+    );
     let name_of = |vault_id: &str| vault_name(&map, &raw, vault_id);
     Ok(Pickup {
         state: derived.state,
@@ -583,7 +586,7 @@ pub(crate) fn turn_on(
         return Err(no_key());
     }
     if let Some(root) = folder {
-        names_vault(signed, &folder_vault(session.store.data_dir(), root)?)?;
+        names_vault(signed, &folder_vault(&session.store, root)?)?;
     }
     check_turn_on(
         signed,
@@ -609,14 +612,14 @@ fn folder_refusal(message: &str) -> OnRefusal {
     )
 }
 
-/// The vault the project folder `root` is linked to (`projects.json` in
-/// `data_dir`): `vault_not_in_org` when it is not linked, or its link
-/// names another vault than the one recorded.
+/// The vault the project folder `root` is linked to (`projects.json` in the
+/// store's data directory, as the connected Cloud sees it): `vault_not_in_org`
+/// when it is not linked, or its link names another vault than the one recorded.
 pub(crate) fn folder_vault(
-    data_dir: &std::path::Path,
+    store: &lean_ctx_cloud::CloudStore,
     root: &std::path::Path,
 ) -> Result<String, OnRefusal> {
-    match lean_ctx_cloud::resolution::vault_for_root(data_dir, root) {
+    match lean_ctx_cloud::resolution::vault_for_root(store, root) {
         Ok(Some(record)) => Ok(record.vault_id),
         Ok(None) => Err(folder_refusal("this folder is not linked to a vault")),
         Err(_) => Err(folder_refusal(
@@ -1229,8 +1232,9 @@ mod tests {
             },
         );
         map.save(&data).unwrap();
-        assert_eq!(folder_vault(&data, &linked).unwrap(), VAULT);
-        let unlinked = folder_vault(&data, &other).unwrap_err();
+        let store = lean_ctx_cloud::CloudStore::at(dir.path().join("config"), data.clone());
+        assert_eq!(folder_vault(&store, &linked).unwrap(), VAULT);
+        let unlinked = folder_vault(&store, &other).unwrap_err();
         assert_eq!(unlinked.code, OnCode::VaultNotInOrg);
         let turn_on = proposal(
             &optin(none()),

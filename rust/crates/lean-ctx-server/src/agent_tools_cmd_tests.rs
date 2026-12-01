@@ -146,7 +146,7 @@ pub(crate) fn session(root: &Path, write: bool, exec: bool) -> Session {
         cache: Arc::new(RwLock::new(SessionCache::new())),
         state: Arc::new(RwLock::new(state)),
         bm25_cache: Arc::new(Mutex::new(None)),
-        autonomy: lean_ctx::core::autonomy::AutonomyState::new(),
+        autonomy: lean_ctx_ext::core::autonomy::AutonomyState::new(),
         accepted_calls: std::sync::atomic::AtomicU32::new(0),
         source_authority: None,
         frame_call: Mutex::new(None),

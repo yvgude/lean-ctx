@@ -36,9 +36,8 @@ pub const SENDER: &str = "local-tasks";
 /// "unlinked": a linked project's writes must not go local silently. Only
 /// a vault map that does not exist yet means no project is linked.
 pub fn linked(root: &Path) -> Result<bool, String> {
-    let unavailable = |e: &dyn std::fmt::Display| {
-        format!("the LeanCTX Cloud link of this project cannot be read: {e}")
-    };
+    let unavailable =
+        |e: &dyn std::fmt::Display| format!("the Cloud link of this project cannot be read: {e}");
     let store = CloudStore::open().map_err(|e| unavailable(&e))?;
     // Another account's vault map goes first (3.12.8 account scope).
     store.instance().map_err(|e| unavailable(&e))?;
@@ -308,7 +307,7 @@ pub fn select<'a>(
 /// The listing as an agent reads it; task text fenced as foreign data.
 pub fn render_list(tasks: &[&LocalTask], agent: Option<&str>, limit: usize) -> String {
     if tasks.is_empty() {
-        return "No local tasks match (this project is not linked to a LeanCTX Cloud vault; its tasks stay on this machine).".into();
+        return "No local tasks match (this project is not linked to a Cloud vault; its tasks stay on this machine).".into();
     }
     let mut body = String::new();
     for local in tasks.iter().take(limit) {

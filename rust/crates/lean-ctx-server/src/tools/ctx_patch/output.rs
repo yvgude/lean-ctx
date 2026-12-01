@@ -4,7 +4,7 @@
 //! anchors for exactly the lines that drifted, so it can retry in one step
 //! without a separate re-read.
 
-use lean_ctx::core::anchor;
+use lean_ctx_ext::core::anchor;
 
 use super::anchors::AnchorMiss;
 

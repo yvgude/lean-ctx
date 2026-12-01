@@ -105,9 +105,15 @@ mod tests_exe_suffix;
 #[cfg(test)]
 mod tests_exec_options;
 #[cfg(test)]
+mod tests_gh2276;
+#[cfg(test)]
+mod tests_gh2276_followup;
+#[cfg(test)]
 mod tests_ghsa_3124;
 #[cfg(test)]
 mod tests_heredoc_quotes;
+#[cfg(test)]
+mod tests_interpreter_heredoc;
 #[cfg(test)]
 mod tests_multiword;
 #[cfg(test)]

@@ -264,7 +264,7 @@ pub struct DailySendLease {
     batch: TelemetryBatchV2,
     state_path: PathBuf,
     one_shot_path: PathBuf,
-    _lock: std::fs::File,
+    _lock: super::file_lock::FlockGuard,
 }
 
 impl DailySendLease {
@@ -285,26 +285,23 @@ pub fn pending_daily_batch() -> Result<TelemetryBatchV2, String> {
 pub fn preview_daily_batch() -> Result<TelemetryBatchV2, String> {
     let path = state_path()?;
     ensure_parent(&path)?;
-    let lock = open_state_lock(&path)?;
-    lock.try_lock_exclusive().map_err(|error| {
-        if super::file_lock::is_contended(&error) {
+    let _lock = super::file_lock::FlockGuard::try_exclusive(open_state_lock(&path)?)
+        .map_err(|error| format!("cannot lock telemetry aggregate state for preview: {error}"))?
+        .ok_or_else(|| {
             "exact telemetry preview unavailable while a send is in progress".to_string()
-        } else {
-            format!("cannot lock telemetry aggregate state for preview: {error}")
-        }
-    })?;
+        })?;
     let state = state_for_current_identity(load_state_at(&path)?)?;
     if let Some(pending) = state.pending {
         return Ok(pending.batch);
     }
     let sidecar_path = one_shot_path()?;
     ensure_parent(&sidecar_path)?;
-    let sidecar_lock = open_sidecar_lock(&sidecar_path)?;
     // Tool calls hold this lock briefly to persist counters; wait out that
     // window instead of failing a concurrent preview.
-    lock_telemetry_file(&sidecar_lock, "one-shot").map_err(|error| {
-        format!("exact telemetry preview unavailable: cannot lock one-shot state: {error}")
-    })?;
+    let _sidecar_lock = lock_telemetry_file(open_sidecar_lock(&sidecar_path)?, "one-shot")
+        .map_err(|error| {
+            format!("exact telemetry preview unavailable: cannot lock one-shot state: {error}")
+        })?;
     let mut one_shots = one_shots_for_current_identity(load_one_shots_at(&sidecar_path)?)?;
     // Fold in memory only: the preview must not advance durable state.
     let today = current_send_bucket();
@@ -337,8 +334,7 @@ pub fn begin_send(trigger: SendTrigger) -> Result<DailySendLease, String> {
     let path = state_path()?;
     let one_shot_path = one_shot_path()?;
     ensure_parent(&path)?;
-    let lock = open_state_lock(&path)?;
-    lock_telemetry_file(&lock, "aggregate")?;
+    let _lock = lock_telemetry_file(open_state_lock(&path)?, "aggregate")?;
     let mut state = state_for_current_identity(load_state()?)?;
     let (bucket, now) = send_clock();
     if state.attempt_bucket.as_deref() != Some(bucket.as_str()) {
@@ -367,7 +363,7 @@ pub fn begin_send(trigger: SendTrigger) -> Result<DailySendLease, String> {
         batch,
         state_path: path,
         one_shot_path,
-        _lock: lock,
+        _lock,
     })
 }
 
@@ -427,8 +423,7 @@ fn freeze_batch(
 ) -> Result<(TelemetryBatchV2, bool), String> {
     let one_shot_path = one_shot_path()?;
     ensure_parent(&one_shot_path)?;
-    let one_shot_lock = open_sidecar_lock(&one_shot_path)?;
-    lock_telemetry_file(&one_shot_lock, "one-shot")?;
+    let _one_shot_lock = lock_telemetry_file(open_sidecar_lock(&one_shot_path)?, "one-shot")?;
     let mut one_shots = one_shots_for_current_identity(load_one_shots_at(&one_shot_path)?)?;
     let observed = fold_process_counters(&one_shot_path, &mut one_shots, bucket);
     write_one_shots(&one_shot_path, &one_shots)?;
@@ -455,8 +450,7 @@ fn freeze_batch(
 fn acknowledge_daily_batch(batch: &TelemetryBatchV2) -> Result<(), String> {
     let path = state_path()?;
     ensure_parent(&path)?;
-    let lock = open_state_lock(&path)?;
-    lock.lock_exclusive()
+    let _lock = super::file_lock::FlockGuard::exclusive(open_state_lock(&path)?)
         .map_err(|error| format!("cannot lock telemetry aggregate state: {error}"))?;
     acknowledge_at(&path, &one_shot_path()?, batch)
 }
@@ -957,8 +951,7 @@ pub fn persist_process_counters() -> Result<(), String> {
         return Ok(());
     }
     ensure_parent(&path)?;
-    let lock = open_sidecar_lock(&path)?;
-    lock_telemetry_file(&lock, "one-shot")?;
+    let _lock = lock_telemetry_file(open_sidecar_lock(&path)?, "one-shot")?;
     let mut one_shots = one_shots_for_current_identity(load_one_shots_at(&path)?)?;
     let before = one_shots.clone();
     let observed = fold_process_counters(&path, &mut one_shots, &current_send_bucket());
@@ -1201,12 +1194,10 @@ pub fn purge_local_state_then<T>(
 ) -> Result<T, String> {
     let path = state_path()?;
     ensure_parent(&path)?;
-    let lock = open_state_lock(&path)?;
-    lock_telemetry_file(&lock, "aggregate")?;
+    let _lock = lock_telemetry_file(open_state_lock(&path)?, "aggregate")?;
     let one_shot_path = one_shot_path()?;
     ensure_parent(&one_shot_path)?;
-    let one_shot_lock = open_sidecar_lock(&one_shot_path)?;
-    lock_telemetry_file(&one_shot_lock, "one-shot")?;
+    let _one_shot_lock = lock_telemetry_file(open_sidecar_lock(&one_shot_path)?, "one-shot")?;
     remove_state_file(&path, "aggregate")?;
     remove_state_file(&one_shot_path, "one-shot")?;
     operation()
@@ -1218,10 +1209,8 @@ pub fn rotate_identity_state_then<T>(
     let path = state_path()?;
     let one_shot_path = one_shot_path()?;
     ensure_parent(&path)?;
-    let lock = open_state_lock(&path)?;
-    lock_telemetry_file(&lock, "aggregate")?;
-    let one_shot_lock = open_sidecar_lock(&one_shot_path)?;
-    lock_telemetry_file(&one_shot_lock, "one-shot")?;
+    let _lock = lock_telemetry_file(open_state_lock(&path)?, "aggregate")?;
+    let _one_shot_lock = lock_telemetry_file(open_sidecar_lock(&one_shot_path)?, "one-shot")?;
     let mut one_shots = one_shots_for_current_identity(load_one_shots_at(&one_shot_path)?)?;
     write_one_shots(&one_shot_path, &one_shots)?;
     let value = operation()?;
@@ -1336,8 +1325,7 @@ fn with_locked_one_shots<T>(
 ) -> Result<T, String> {
     let path = one_shot_path()?;
     ensure_parent(&path)?;
-    let lock = open_sidecar_lock(&path)?;
-    lock_telemetry_file(&lock, "one-shot")?;
+    let _lock = lock_telemetry_file(open_sidecar_lock(&path)?, "one-shot")?;
     let state = one_shots_for_current_identity(load_one_shots_at(&path)?)?;
     let (state, value) = operation(state)?;
     write_one_shots(&path, &state)?;
@@ -1352,8 +1340,7 @@ fn acknowledge_one_shots_at(
     acknowledgement_id: &str,
 ) -> Result<(), String> {
     ensure_parent(path)?;
-    let lock = open_sidecar_lock(path)?;
-    lock_telemetry_file(&lock, "one-shot")?;
+    let _lock = lock_telemetry_file(open_sidecar_lock(path)?, "one-shot")?;
     let mut state = one_shots_for_current_identity(load_one_shots_at(path)?)?;
     if state.last_acknowledged_batch.as_deref() == Some(acknowledgement_id) {
         return Ok(());
@@ -1375,8 +1362,7 @@ fn with_locked_state<T>(
 ) -> Result<T, String> {
     let path = state_path()?;
     ensure_parent(&path)?;
-    let lock = open_state_lock(&path)?;
-    lock.lock_exclusive()
+    let _lock = super::file_lock::FlockGuard::exclusive(open_state_lock(&path)?)
         .map_err(|error| format!("cannot lock telemetry aggregate state: {error}"))?;
     let (state, value) = operation(load_state_at(&path)?)?;
     write_state(&path, &state)?;
@@ -1441,11 +1427,15 @@ const SEND_LOCK_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(
 const SEND_LOCK_RETRY_INTERVAL: std::time::Duration = std::time::Duration::from_millis(25);
 
 /// Shared acquisition for aggregate, one-shot and ledger locks, in that order.
-pub(super) fn lock_telemetry_file(file: &std::fs::File, kind: &str) -> Result<(), String> {
+/// Held until the returned guard drops.
+pub(super) fn lock_telemetry_file(
+    file: std::fs::File,
+    kind: &str,
+) -> Result<super::file_lock::FlockGuard, String> {
     let deadline = std::time::Instant::now() + SEND_LOCK_TIMEOUT;
     loop {
         match file.try_lock_exclusive() {
-            Ok(()) => return Ok(()),
+            Ok(()) => return Ok(super::file_lock::FlockGuard::from_locked(file)),
             Err(error) if super::file_lock::is_contended(&error) => {
                 if std::time::Instant::now() >= deadline {
                     return Err(format!(

@@ -17,7 +17,7 @@ pub(super) fn run_fix(opts: &DoctorFixOptions) -> Result<i32, String> {
     } else {
         let (passed, total) = compact_score();
         print_compact_status(passed, total);
-        if let Ok(path) = lean_ctx::core::setup_report::doctor_report_path() {
+        if let Ok(path) = lean_ctx_ext::core::setup_report::doctor_report_path() {
             println!("  {DIM}report saved:{RST} {}", display_user_path(&path));
         }
     }
@@ -27,14 +27,14 @@ pub(super) fn run_fix(opts: &DoctorFixOptions) -> Result<i32, String> {
 /// Run every `doctor --fix` repair step and persist the `SetupReport`, returning
 /// it without printing anything. Shared by the CLI (`run_fix`) and the dashboard
 /// fix route (#466) so both run byte-identical repair logic.
-pub(super) fn fix_report() -> Result<lean_ctx::core::setup_report::SetupReport, String> {
+pub(super) fn fix_report() -> Result<lean_ctx_ext::core::setup_report::SetupReport, String> {
     build_and_persist_fix_report(true)
 }
 
 fn build_and_persist_fix_report(
     quiet: bool,
-) -> Result<lean_ctx::core::setup_report::SetupReport, String> {
-    use lean_ctx::core::setup_report::{
+) -> Result<lean_ctx_ext::core::setup_report::SetupReport, String> {
+    use lean_ctx_ext::core::setup_report::{
         PlatformInfo, SetupItem, SetupReport, SetupStepReport, doctor_report_path,
     };
 

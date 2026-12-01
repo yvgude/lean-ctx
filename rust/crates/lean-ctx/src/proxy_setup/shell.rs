@@ -12,7 +12,8 @@ use super::grok::{ShellFlavor, effective_grok_auth_mode, render_grok_shell_expor
 #[cfg(feature = "tree-sitter")]
 use super::util::is_lean_ctx_url_on;
 use super::util::{
-    ANTHROPIC_OMITTED_NOTE, OPENAI_OMITTED_NOTE, PROXY_ENV_END, PROXY_ENV_START, is_proxy_reachable,
+    ANTHROPIC_CUSTOM_NOTE, ANTHROPIC_OMITTED_NOTE, OPENAI_OMITTED_NOTE, PROXY_ENV_END,
+    PROXY_ENV_START, is_proxy_reachable, shell_anthropic_endpoint,
 };
 
 pub(crate) fn install_shell_exports(home: &Path, port: u16, quiet: bool, force_endpoint: bool) {
@@ -51,7 +52,15 @@ pub(crate) fn install_shell_exports(home: &Path, port: u16, quiet: bool, force_e
     // Only route Claude through the proxy when an API key is available; a Pro/Max
     // subscription must keep talking to api.anthropic.com directly (see
     // `anthropic_api_key_available`).
-    let include_anthropic = anthropic_api_key_available(home);
+    // A gateway the shell already exports wins unless --force (#2280): the
+    // block below is sourced after it and would shadow it.
+    let shell_custom = !force_endpoint && shell_anthropic_endpoint().is_some();
+    let include_anthropic = !shell_custom && anthropic_api_key_available(home);
+    let anthropic_note = if shell_custom {
+        ANTHROPIC_CUSTOM_NOTE
+    } else {
+        ANTHROPIC_OMITTED_NOTE
+    };
     // Grok (xAI): dual rail — subscription → cli-chat-proxy; API-key → api.x.ai.
     // Match install_grok_env: --force with no auth still exports the subscription rail.
     let grok_mode = effective_grok_auth_mode(home, force_endpoint);
@@ -65,7 +74,7 @@ pub(crate) fn install_shell_exports(home: &Path, port: u16, quiet: bool, force_e
     let posix_anthropic = if include_anthropic {
         format!(r#"export ANTHROPIC_BASE_URL="{base}""#)
     } else {
-        format!("# {ANTHROPIC_OMITTED_NOTE}")
+        format!("# {anthropic_note}")
     };
     let posix_openai = if include_openai {
         format!(r#"export OPENAI_BASE_URL="{openai_base}""#)
@@ -105,7 +114,7 @@ export GEMINI_API_BASE_URL="{base}"
         let fish_anthropic = if include_anthropic {
             format!(r#"set -gx ANTHROPIC_BASE_URL "{base}""#)
         } else {
-            format!("# {ANTHROPIC_OMITTED_NOTE}")
+            format!("# {anthropic_note}")
         };
         let fish_grok = render_grok_shell_exports(&base, grok_mode, ShellFlavor::Fish);
         let fish_commandcode =
@@ -142,7 +151,7 @@ set -gx GEMINI_API_BASE_URL "{base}"
         let ps_anthropic = if include_anthropic {
             format!(r#"$env:ANTHROPIC_BASE_URL = "{base}""#)
         } else {
-            format!("# {ANTHROPIC_OMITTED_NOTE}")
+            format!("# {anthropic_note}")
         };
         let ps_grok = render_grok_shell_exports(&base, grok_mode, ShellFlavor::PowerShell);
         let ps_commandcode =

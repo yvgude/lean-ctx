@@ -47,18 +47,24 @@ use crate::core::policy::runtime::REQUEST_PROJECT;
 
 /// Largest document that is extracted and re-checked (the artifact index's
 /// own bound); a larger one has no origin and is not indexed.
-pub(crate) const MAX_DOCUMENT_BYTES: u64 = 2_000_000;
+// pub only for lean-ctx-engine-ext; not public API
+#[doc(hidden)]
+pub const MAX_DOCUMENT_BYTES: u64 = 2_000_000;
 
 /// The digest a chunk is identified by wherever its text is not at hand: in
 /// an origin bound to one chunk, and in the row a remote vector store keeps
 /// for it. BLAKE3 (hex) of the chunk text as the index stores it.
-pub(crate) fn chunk_digest(text: &str) -> String {
+// pub only for lean-ctx-engine-ext; not public API
+#[doc(hidden)]
+pub fn chunk_digest(text: &str) -> String {
     blake3::hash(text.as_bytes()).to_hex().to_string()
 }
 
 /// The lineage of a delivered text, bound to one chunk of it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct DeliveryOrigin {
+// pub only for lean-ctx-engine-ext; not public API
+#[doc(hidden)]
+pub struct DeliveryOrigin {
     /// What the delivered text derives from. Handles only, no content.
     lineage: Lineage,
     /// BLAKE3 of the chunk text this origin is bound to.
@@ -102,7 +108,9 @@ impl DeliveryOrigin {
 
 /// The downstream server and tool a chunk was returned by.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct DownstreamOrigin {
+// pub only for lean-ctx-engine-ext; not public API
+#[doc(hidden)]
+pub struct DownstreamOrigin {
     server: String,
     tool: String,
     /// Digest of the server's transport identity ([`transport_identity`]).
@@ -147,7 +155,9 @@ impl DownstreamOrigin {
 
 /// The bytes a document's chunks were extracted from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct DocumentOrigin {
+// pub only for lean-ctx-engine-ext; not public API
+#[doc(hidden)]
+pub struct DocumentOrigin {
     /// BLAKE3 of the file's bytes.
     digest: String,
     bytes: u64,
@@ -161,7 +171,9 @@ impl DocumentOrigin {
     /// This is the one read for the extractor and for the serve-time check.
     /// `None`: refused by a path rule, not a regular file inside the root,
     /// unreadable, or larger than [`MAX_DOCUMENT_BYTES`].
-    pub(crate) fn read(root: &Path, source: &str, tool: &str) -> Option<(Vec<u8>, Self)> {
+    // pub only for lean-ctx-engine-ext; not public API
+    #[doc(hidden)]
+    pub fn read(root: &Path, source: &str, tool: &str) -> Option<(Vec<u8>, Self)> {
         use std::io::Read;
         let path = root.join(source);
         // The rule of the rooted reader: a project the request bound is
@@ -191,7 +203,9 @@ impl DocumentOrigin {
 
     /// Whether the document is still readable for `tool` and still holds the
     /// bytes its chunks were extracted from.
-    pub(crate) fn unchanged(&self, root: &Path, source: &str, tool: &str) -> bool {
+    // pub only for lean-ctx-engine-ext; not public API
+    #[doc(hidden)]
+    pub fn unchanged(&self, root: &Path, source: &str, tool: &str) -> bool {
         Self::read(root, source, tool).is_some_and(|(_, now)| now == *self)
     }
 }
@@ -200,7 +214,9 @@ impl DocumentOrigin {
 /// source beside the index (`provider_origin`), never in it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum ChunkOrigin {
+// pub only for lean-ctx-engine-ext; not public API
+#[doc(hidden)]
+pub enum ChunkOrigin {
     Provider(Box<crate::core::providers::provenance::ProviderOrigin>),
     Delivery(Box<DeliveryOrigin>),
     Downstream(DownstreamOrigin),

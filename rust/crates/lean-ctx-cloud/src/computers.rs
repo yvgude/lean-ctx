@@ -42,7 +42,7 @@ use crate::transport::CloudClient;
 /// The cloud route (under `/v1`).
 const PATH: &str = "/computers";
 /// Largest answer read.
-const MAX_ANSWER_BYTES: usize = 256 * 1024;
+pub(crate) const MAX_ANSWER_BYTES: usize = 256 * 1024;
 /// Most rows kept from a list.
 pub const MAX_ROWS: usize = 64;
 /// Longest cloud message passed on.
@@ -281,7 +281,7 @@ impl Transition {
 }
 
 /// The answer of `status` and `body`; `done` reads a success body.
-fn classify<T>(
+pub(crate) fn classify<T>(
     status: u16,
     body: &Value,
     done: impl FnOnce(&Value) -> Result<T, CloudError>,
@@ -404,7 +404,7 @@ fn bounded(text: &str, max: usize) -> String {
 }
 
 /// A row with a string `id`, `name` and `state`; anything else is left out.
-fn checked_row(row: &Value) -> Option<Map<String, Value>> {
+pub(crate) fn checked_row(row: &Value) -> Option<Map<String, Value>> {
     let object = row.as_object()?;
     let text = |k: &str| object.get(k).and_then(Value::as_str);
     let id = text("id")?;

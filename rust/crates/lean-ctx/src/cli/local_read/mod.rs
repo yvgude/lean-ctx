@@ -38,6 +38,7 @@ pub(crate) mod decisions_part;
 pub(crate) mod docs;
 pub(crate) mod engine_files;
 pub(crate) mod evidence;
+pub(crate) mod hotspots_part;
 pub(crate) mod kinds;
 pub(crate) mod knowledge;
 pub(crate) mod knowledge_write;
@@ -179,6 +180,12 @@ pub(crate) const PARTS: &[Part] = &[
         answer: billing_part::answer,
     },
     Part {
+        routes: hotspots_part::ROUTES,
+        kinds: hotspots_part::KINDS,
+        commands: hotspots_part::COMMANDS,
+        answer: hotspots_part::answer,
+    },
+    Part {
         routes: cloud_models::ROUTES,
         kinds: cloud_models::KINDS,
         commands: cloud_models::COMMANDS,
@@ -276,6 +283,10 @@ pub(crate) enum Code {
     /// A route only LeanCTX Code may ask for (`app_key`), asked without the
     /// app key; nothing was done. A `403` like `forbidden`.
     AppOnly,
+    /// LeanCTX Cloud asks the person to confirm again (`403
+    /// step_up_required`, CI runners §45): sign in again in the browser,
+    /// then repeat. A `403` like `forbidden`.
+    StepUpRequired,
     /// A person's post needs the device chat key, and none is bound here
     /// (rc4-32). A `403`.
     ChatKeyMissing,
@@ -323,6 +334,7 @@ impl Code {
             Self::ComputerNotAvailable => "computer_not_available",
             Self::ConfirmationRequired => "confirmation_required",
             Self::AppOnly => "app_only",
+            Self::StepUpRequired => "step_up_required",
             Self::ChatKeyMissing => "chat_key_missing",
             Self::SignatureInvalid => "signature_invalid",
             Self::FrameExpired => "frame_expired",
@@ -952,6 +964,7 @@ const VALUE_FLAGS: &[&str] = &[
     "--contract",
     "--minutes",
     "--session",
+    "--brief-digest",
     "--project",
     "--kind",
     "--from",

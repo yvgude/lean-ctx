@@ -30,9 +30,9 @@ pub fn handle(
     {
         let (task_files, task_keywords) = parse_task_hints(t);
         let mut relevance = compute_relevance(gp, &task_files, &task_keywords);
-        lean_ctx::core::git_signals::apply_boost(&mut relevance, project_root);
+        lean_ctx_ext::core::git_signals::apply_boost(&mut relevance, project_root);
         lean_ctx::core::diagnostics_store::apply_boost(&mut relevance);
-        lean_ctx::core::editor_signal::apply_boost(&mut relevance);
+        lean_ctx_ext::core::editor_signal::apply_boost(&mut relevance);
         for r in relevance.iter().take(50) {
             if r.score < 0.1 {
                 break;

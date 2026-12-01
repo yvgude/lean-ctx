@@ -71,10 +71,11 @@ class BuildScriptTests(unittest.TestCase):
             self.assertNotEqual(blocked.returncode, 0)
             self.assertIn("BUILD BLOCKED", blocked.stderr)
 
-    def test_git_stamp_opt_out_keeps_a_new_commit_fresh(self):
-        """CI check jobs set LEANCTX_BUILD_GIT_STAMP=off (warm build farm):
-        a new commit must not re-run the script, while the default stamp
-        still follows HEAD."""
+    def test_dev_build_stamp_ignores_new_commits(self):
+        """The Engine stamps no commit outside a release build and watches no
+        git file: a new commit, with or without the CI opt-out
+        (LEANCTX_BUILD_GIT_STAMP=off), must not re-run the script, and the
+        stamped commit stays empty."""
         root = Path(__file__).resolve().parents[2]
         with tempfile.TemporaryDirectory(prefix="leanctx-build-stamp-") as tmp:
             project = Path(tmp)
@@ -137,10 +138,22 @@ class BuildScriptTests(unittest.TestCase):
             self.assertNotIn("Running", build("off"))
             git("commit", "-q", "--allow-empty", "-m", "two")
             self.assertNotIn("Running", build("off"))
-            # The default stamp still re-runs on a new commit.
-            self.assertIn("Running", build("on"))
+            # The default dev build re-runs once for the changed env, then
+            # stays fresh across new commits and a branch switch.
+            self.assertIn("Running", build("default"))
             git("commit", "-q", "--allow-empty", "-m", "three")
-            self.assertIn("Running", build("on"))
+            self.assertNotIn("Running", build("default"))
+            git("checkout", "-q", "-b", "other")
+            git("commit", "-q", "--allow-empty", "-m", "four")
+            self.assertNotIn("Running", build("default"))
+            # Build-script output: build/<pkg>-<hash>/output up to Cargo 1.99,
+            # build/<pkg>/<hash>/run/stdout from Cargo 1.100 on.
+            build_dir = project / "target/debug/build"
+            output = [*build_dir.glob("*/output"), *build_dir.glob("*/*/run/stdout")]
+            stamps = "".join(p.read_text(encoding="utf-8") for p in output)
+            self.assertIn("cargo::rustc-env=LEANCTX_BUILD_KIND=dev\n", stamps)
+            self.assertIn("cargo::rustc-env=LEANCTX_BUILD_COMMIT=\n", stamps)
+            self.assertNotIn("rerun-if-changed=" + str(project / ".git"), stamps)
 
 
 if __name__ == "__main__":

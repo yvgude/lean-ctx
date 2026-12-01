@@ -4,7 +4,7 @@
 //! verify on-disk behaviour, staleness rejection and batch atomicity.
 
 use super::*;
-use lean_ctx::core::anchor::line_hash;
+use lean_ctx_ext::core::anchor::line_hash;
 use std::io::Write;
 use tempfile::NamedTempFile;
 

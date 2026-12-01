@@ -5,9 +5,9 @@
 `lean_ctx_fs::managed`. Engine overlay and gates: `lean_ctx::core::config::managed`.
 
 An organisation preconfigures machines through its device management (MDM).
-The managed configuration names the LeanCTX Cloud server, the org, an identity-provider hint
+The managed configuration names the Cloud server, the org, an identity-provider hint
 and the update mode. It carries **no secret and no policy content**: policy
-stays in the signed policy bundle the LeanCTX Cloud server delivers.
+stays in the signed policy bundle the Cloud server delivers.
 
 ## Carriers
 
@@ -59,9 +59,9 @@ Registry and plist carriers may give booleans as `0`/`1` or
   is refused and the message names the managing org and the carrier.
 - **Fail closed.** A carrier that exists but cannot be read or validated (an
   unknown member, a wrong type, another schema, a wrong owner) is refused as a
-  whole. While it is refused, the LeanCTX Cloud server origin and root key are unavailable,
+  whole. While it is refused, the Cloud server origin and root key are unavailable,
   and under `cloud.require` (or any refused carrier) tools refuse.
-- **No probe, no tools.** The `cloud.require` gate asks the LeanCTX Cloud connector
+- **No probe, no tools.** The `cloud.require` gate asks the Cloud connector
   whether the machine is signed in. A build without the connector refuses.
 
 ## Unattended enrollment (enrollment token)
@@ -119,6 +119,6 @@ omitted when the machine is not managed):
 - Update enforcement for `updates.*` (ent4-3).
 - Use of `workspace.vaults` and `cloud.idp_hint` (ent4-7, ent1-5).
 - Recording the managed digest in audit receipts (ent3).
-- **Revocation on member removal.** Removing a member from an org in the LeanCTX Cloud server
-  does not revoke that member's instances today. This is a LeanCTX Cloud server change
+- **Revocation on member removal.** Removing a member from an org in the Cloud server
+  does not revoke that member's instances today. This is a Cloud server change
   (ent4-6), not part of the engine contract.

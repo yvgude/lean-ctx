@@ -185,7 +185,7 @@ fn cmd_session_readset(args: &[String]) {
         eprintln!("session readset: no project root");
         std::process::exit(2);
     };
-    match lean_ctx::core::session_readset::load(&root, &ids) {
+    match lean_ctx_ext::core::session_readset::load(&root, &ids) {
         Ok(set) => match serde_json::to_string_pretty(&set) {
             Ok(json) => println!("{json}"),
             Err(error) => {

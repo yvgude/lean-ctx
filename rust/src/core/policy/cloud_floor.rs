@@ -193,7 +193,7 @@ pub fn to_resolved(policy: &EffectivePolicyV1, version: u64) -> ResolvedPolicy {
     ResolvedPolicy {
         name: FLOOR_NAME.into(),
         version: version.to_string(),
-        description: format!("LeanCTX Cloud effective policy v{version}"),
+        description: format!("LeanCTX effective policy v{version}"),
         chain: Vec::new(),
         default_read_mode: c.read_mode.clone(),
         allow_tools: c.allowed_tools.clone(),
@@ -270,7 +270,7 @@ pub fn loosened_by_floor(floor: &ResolvedPolicy, local: &ResolvedPolicy) -> Vec<
         if let (Some(l), Some(a)) = (local, cloud)
             && l > a
         {
-            out.push(format!("{field}: local {l}, LeanCTX Cloud {a} applies"));
+            out.push(format!("{field}: local {l}, LeanCTX {a} applies"));
         }
     };
     let f = |v: Option<u32>| v.map(f64::from);
@@ -316,20 +316,20 @@ pub fn loosened_by_floor(floor: &ResolvedPolicy, local: &ResolvedPolicy) -> Vec<
             && lr < ar
         {
             out.push(format!(
-                "{field}: local {}, LeanCTX Cloud {} applies",
+                "{field}: local {}, LeanCTX {} applies",
                 l.as_deref().unwrap_or_default(),
                 a.as_deref().unwrap_or_default()
             ));
         }
     }
     if local.egress.block_secrets == Some(false) && floor.egress.block_secrets == Some(true) {
-        out.push("egress.block_secrets: local false, LeanCTX Cloud true applies".into());
+        out.push("egress.block_secrets: local false, LeanCTX true applies".into());
     }
     if let (Some(l), Some(a)) = (&local.default_read_mode, &floor.default_read_mode)
         && l != a
     {
         out.push(format!(
-            "context.default_read_mode: local {l}, LeanCTX Cloud {a} applies"
+            "context.default_read_mode: local {l}, LeanCTX {a} applies"
         ));
     }
     if let Some(local_allow) = &local.allow_tools {
@@ -346,7 +346,7 @@ pub fn loosened_by_floor(floor: &ResolvedPolicy, local: &ResolvedPolicy) -> Vec<
             .collect();
         if !extra.is_empty() {
             out.push(format!(
-                "context.allow_tools: local allows {}, LeanCTX Cloud does not",
+                "context.allow_tools: local allows {}, LeanCTX does not",
                 extra.join(", ")
             ));
         }

@@ -47,6 +47,8 @@ pub(crate) fn enforce_decision_for_test(input: &str) -> String {
 }
 mod observe;
 mod payload;
+// `cat <file> | head|tail` (optionally behind one `cd <dir>`) as a cached read (gh-2277).
+mod pipe_rewrite;
 // PowerShell-tool rewrites: PowerShell quoting, no `lean-ctx -c` wrap (#1848).
 mod powershell_rewrite;
 pub mod profile;

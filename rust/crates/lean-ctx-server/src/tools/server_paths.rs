@@ -227,6 +227,13 @@ impl LeanCtxServer {
         if lean_ctx::core::workspace_authority::is_configured() {
             return Ok(None);
         }
+        // A dependency looked up in a language or package cache (a crate in
+        // the registry, a PlatformIO framework) is read for the project, not
+        // the project itself: it never moves the session, or every later
+        // relative path resolves inside that package.
+        if lean_ctx::core::pathjail::detect_language_cache_root(resolved).is_some() {
+            return Ok(None);
+        }
         // A root pinned with `LEAN_CTX_PROJECT_ROOT` is a boundary the operator
         // set, not a guess to correct: a markerless pinned directory inside a
         // larger checkout must not be widened to that checkout — and every

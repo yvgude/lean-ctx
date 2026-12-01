@@ -296,7 +296,7 @@ pub(crate) fn run(args: &[String]) {
     if args.iter().any(|a| a == "--help" || a == "-h") || args.first().is_some_and(|a| a == "help")
     {
         println!(
-            "lean-ctx docs: the project's doc pages (local, or its linked LeanCTX Cloud vault)\n\nusage:\n{USAGE}"
+            "lean-ctx docs: the project's doc pages (local, or its linked Cloud vault)\n\nusage:\n{USAGE}"
         );
         return;
     }
@@ -353,7 +353,7 @@ pub(crate) fn json_answer(
             "list" | "show" => local_read::docs::answer(&vault_args(action, slug, root), via),
             _ => local_read::Answer::failure(&Failure::new(
                 Code::Forbidden,
-                "this checkout's docs are in its LeanCTX Cloud vault: write them through ctx_doc",
+                "this checkout's docs are in its Cloud vault: write them through ctx_doc",
             )),
         };
     }

@@ -84,7 +84,7 @@ fn scope(root: Option<&str>, source: DashboardProjectSource) -> Value {
             "kind": "local",
             // Each worktree is its own partition; `lean-ctx project link`
             // maps one to a team project (D01).
-            "mapping": lean_ctx::core::project_link::mapping_json(root),
+            "mapping": lean_ctx_ext::core::project_link::mapping_json(root),
         },
         "branch": git(&["rev-parse", "--abbrev-ref", "HEAD"]),
         "revision": git(&["rev-parse", "HEAD"]),
@@ -145,7 +145,7 @@ mod tests {
         };
         let (first, second) = (canonical("first"), canonical("second"));
 
-        lean_ctx::core::project_link::link(lean_ctx::core::project_link::ProjectLink {
+        lean_ctx_ext::core::project_link::link(lean_ctx_ext::core::project_link::ProjectLink {
             workspace_root: first.clone(),
             team_project_id: "gateway".to_owned(),
             organization_id: None,

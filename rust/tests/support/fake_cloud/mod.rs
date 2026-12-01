@@ -91,6 +91,10 @@ pub(crate) struct FakeOptions {
     /// `none` (may create). Off by default: without it the engine falls back
     /// to resolve, as against a Cloud without the route.
     pub(crate) vault_match: bool,
+    /// Announce `team_stop` on `GET /v1/capabilities` and answer
+    /// `GET /v1/stop` for a running team (#1314). Off by default: a Cloud
+    /// without either route, as the other suites expect.
+    pub(crate) team_stop: bool,
 }
 
 impl Default for FakeOptions {
@@ -118,6 +122,7 @@ impl Default for FakeOptions {
             hold_answers: false,
             instance_card: false,
             vault_match: false,
+            team_stop: false,
         }
     }
 }
@@ -1893,6 +1898,16 @@ fn route(
                 json!({"schema": ack_schema, "accepted": accepted, "duplicates": duplicates}),
             ))
         }
+        ("GET", ["capabilities"]) if inner.options.team_stop => Ok((
+            200,
+            json!({"schema": lean_ctx_protocol::cloud::CAPABILITIES_SCHEMA, "features": ["team_stop"]}),
+        )),
+        ("GET", ["stop"]) if inner.options.team_stop => Ok((
+            200,
+            json!({"team": "acme-ag", "stopped": false, "since": null, "by": null,
+                "reason": null, "generation": 0, "role": "contributor",
+                "may_stop": true, "may_release": false}),
+        )),
         ("GET", ["policy", "bundle"]) => {
             require(inner, CloudRight::PolicyPull)?;
             let if_none_match = headers.get("if-none-match").and_then(|v| v.to_str().ok());

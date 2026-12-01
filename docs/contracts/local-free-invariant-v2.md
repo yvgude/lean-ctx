@@ -1,15 +1,15 @@
 # Local-Free Invariant — v2
 
-Status: binding for the 3.12 line (LeanCTX Cloud). Supersedes
+Status: binding for the 3.12 line (Cloud). Supersedes
 [`local-free-invariant-v1.md`](local-free-invariant-v1.md), which stays as the
 historical record.
 
 ## The invariant
 
 > Everything the Engine and the cockpit do on one machine works without an
-> account, licence or plan. A paid right is granted only by a LeanCTX Cloud plan
-> and only for what LeanCTX Cloud delivers (filter packs and semantic detectors, shared
-> team state, governance). A LeanCTX Cloud plan adds capabilities; it never removes,
+> account, licence or plan. A paid right is granted only by a Cloud plan
+> and only for what the Cloud delivers (filter packs and semantic detectors, shared
+> team state, governance). A Cloud plan adds capabilities; it never removes,
 > degrades or gates a local one.
 
 Consequences:
@@ -26,9 +26,9 @@ Consequences:
    enterprise`. Personal Cloud (`pro.cloud_sync`, `pro.hosted_index`) and
    `team.revenue_share` are `retired`: known lookup names, granted by no plan.
 3. Plan, licence and entitlement checks live only in `rust/crates/lean-ctx-cloud/src/`
-   (the LeanCTX Cloud connector). No other Engine module decides from a plan, a licence,
+   (the Cloud connector). No other Engine module decides from a plan, a licence,
    a signed entitlement or the billing capability CLI.
-4. When LeanCTX Cloud is unreachable the Engine is unaffected; only LeanCTX Cloud-delivered
+4. When the Cloud is unreachable the Engine is unaffected; only Cloud-delivered
    capabilities (filter packs) fail closed.
 
 ## Gates
@@ -51,13 +51,13 @@ and the GitLab `checks` stage.
 
 `product/local-free-allowlist.toml` starts with every file that has a gating
 symbol today, each with the strand that removes or moves it (B: engine cleanup,
-C: LeanCTX Cloud connector) and a one-line reason. The list may only shrink: an entry
+C: Cloud connector) and a one-line reason. The list may only shrink: an entry
 whose file no longer has a hit fails the check until it is removed. Exit
 criterion at G1: the allowlist is empty, except `rust/src/core/billing/plans.rs`
 if the plan catalog is kept as data.
 
 ## Instance limits
 
-LeanCTX Cloud enforces connected Engine instances per plan (`product/tier-map.json`
+The Cloud enforces connected Engine instances per plan (`product/tier-map.json`
 `instance_limits`): without a plan 1 per account, Personal (map key `pro`) 2 per
 account, Team 2 per seat, Enterprise 3 per seat (contract).

@@ -528,7 +528,7 @@ fn bridge_pull_keeps_facts_written_in_parallel() {
     let project = tempfile::tempdir().unwrap();
     let root = project.path().to_string_lossy().to_string();
     let hash = lean_ctx::core::project_hash::hash_project_root(&root);
-    lean_ctx::core::knowledge_bridge::KnowledgeBridge::mutate_locked(&hash, |bridge| {
+    lean_ctx_ext::core::knowledge_bridge::KnowledgeBridge::mutate_locked(&hash, |bridge| {
         let mut shared = ProjectKnowledge::new(&root);
         shared.remember(
             "architecture",

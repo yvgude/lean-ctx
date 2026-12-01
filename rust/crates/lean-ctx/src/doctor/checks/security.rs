@@ -361,7 +361,7 @@ pub(crate) fn permission_inheritance_outcome() -> Outcome {
         };
     }
     let policy = dirs::home_dir()
-        .map(|home| lean_ctx::core::ide_permissions::load_opencode(&home, None))
+        .map(|home| lean_ctx_ext::core::ide_permissions::load_opencode(&home, None))
         .unwrap_or_default();
     let detail = if policy.is_empty() {
         "on, but no OpenCode permission rules found yet".to_string()

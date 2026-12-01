@@ -27,7 +27,7 @@ fn anchored_mode_emits_line_hash_anchors() {
     // Every source line appears as `N:hh|<line>` with the SSOT anchor hash.
     for (i, line) in content.lines().enumerate() {
         let n = i + 1;
-        let expected = format!("{n}:{}|{line}", lean_ctx::core::anchor::line_hash(line));
+        let expected = format!("{n}:{}|{line}", lean_ctx_ext::core::anchor::line_hash(line));
         assert!(
             r.content.contains(&expected),
             "missing anchor for line {n}: expected `{expected}` in:\n{}",

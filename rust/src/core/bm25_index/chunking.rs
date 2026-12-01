@@ -24,7 +24,9 @@ pub fn tokenize(text: &str) -> Vec<String> {
     split_camel_case_tokens(&tokens)
 }
 
-pub(crate) fn tokenize_for_index(text: &str) -> Vec<String> {
+// pub only for lean-ctx-engine-ext; not public API
+#[doc(hidden)]
+pub fn tokenize_for_index(text: &str) -> Vec<String> {
     tokenize(text)
 }
 

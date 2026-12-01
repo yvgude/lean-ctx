@@ -19,6 +19,23 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
+/// A loopback port that refuses connections. Binding `127.0.0.1:0` and
+/// dropping the listener freed the port for any other test process of a
+/// parallel run, which could then accept the connection the test expected to
+/// be refused. On Linux (the gate host) the returned socket keeps the port
+/// bound but never listening for as long as it lives, and Linux answers a
+/// connect to it with a reset. macOS silently drops that SYN instead (the
+/// connect would time out), so there the port is released as before.
+fn refused_loopback_port() -> (Option<tokio::net::TcpSocket>, std::net::SocketAddr) {
+    let socket = tokio::net::TcpSocket::new_v4().expect("loopback socket");
+    socket
+        .bind("127.0.0.1:0".parse().expect("loopback address"))
+        .expect("reserve loopback port");
+    let address = socket.local_addr().expect("reserved loopback address");
+    let reserved = cfg!(target_os = "linux").then_some(socket);
+    (reserved, address)
+}
+
 /// #1774: the scope-error annotation must add lean-ctx's diagnosis without
 /// discarding a byte of the upstream text, and must leave every other 401 alone.
 #[tokio::test]
@@ -252,9 +269,8 @@ async fn failed_send_keeps_attempt_ledger_without_advancing_prefix() {
     let isolation = lean_ctx::core::data_dir::isolated_data_dir();
     let _community = lean_ctx::core::policy::runtime::TestPolicyOverride::set(None);
     let body = cache_mode_request("failed-send-prefix-regression", &isolation);
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let upstream = format!("http://{}", listener.local_addr().unwrap());
-    drop(listener);
+    let (_reserved, address) = refused_loopback_port();
+    let upstream = format!("http://{address}");
     let state = proxy_test_state(&upstream);
     let stats = state.stats.clone();
     let mut driver = proxy_test_driver(state, &body, &upstream);
@@ -440,9 +456,8 @@ async fn policy_refusal_skips_context_preparation_and_dispatch() {
 async fn transport_failure_reaches_ledger_and_preserves_original_error() {
     let _isolation = lean_ctx::core::data_dir::isolated_data_dir();
     let _community = lean_ctx::core::policy::runtime::TestPolicyOverride::set(None);
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let upstream = format!("http://{}", listener.local_addr().unwrap());
-    drop(listener);
+    let (_reserved, address) = refused_loopback_port();
+    let upstream = format!("http://{address}");
     let (_sender, upstreams) =
         tokio::sync::watch::channel(Arc::new(lean_ctx::core::config::Upstreams {
             anthropic: upstream.clone(),

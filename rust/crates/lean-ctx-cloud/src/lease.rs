@@ -64,7 +64,7 @@ fn verify_signature(public_b64: &str, message: &[u8], signature_b64: &str) -> bo
 
 /// The refusal of a key set another root signed; `cloud connect` names
 /// which root it used (Cloud task lean-ctx #2).
-pub const ROOT_MISMATCH: &str = "the key set is not signed by the LeanCTX Cloud root key";
+pub const ROOT_MISMATCH: &str = "the key set is not signed by the Cloud root key";
 
 /// Verify a key set (raw JSON, as received) against the root key.
 ///

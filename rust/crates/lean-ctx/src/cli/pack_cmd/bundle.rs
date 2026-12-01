@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::cli::common::{CliToolRun, Printable};
-use lean_ctx::core::context_bundle::{
+use lean_ctx_ext::core::context_bundle::{
     self, BundleOptions, DEFAULT_KNOWLEDGE_CATEGORIES, Unit, parse_limit,
 };
 
@@ -507,7 +507,7 @@ fn deliver(args: &Args, root: &Path, released: String, again: &Again<'_>, headli
     }
     if args.copy {
         let document = text_for(Destination::Clipboard);
-        if lean_ctx::core::share::copy_to_clipboard(&document) {
+        if lean_ctx_ext::core::share::copy_to_clipboard(&document) {
             crate::cli::common::confirm_copied_to_clipboard(&document);
             eprint_human(root_text, &format!("{headline} → clipboard"));
         } else {

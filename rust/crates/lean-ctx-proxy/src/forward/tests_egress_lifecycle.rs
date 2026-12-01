@@ -367,11 +367,7 @@ async fn upstream_redirect_never_replays_admitted_body_to_another_origin() {
 async fn refused_loopback_connection_is_recorded_as_no_response() {
     let _data = isolated_governed_gateway();
     let _community = lean_ctx::core::policy::runtime::TestPolicyOverride::set(None);
-    let listener = TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("reserve loopback port");
-    let address = listener.local_addr().expect("reserved loopback address");
-    drop(listener);
+    let (_reserved, address) = refused_loopback_port();
     let upstream = format!("http://{address}");
     let (mut driver, context) = prepared_refused_driver(&upstream).await;
     let admission_digest = prepared_admission_digest(&driver);
@@ -561,9 +557,7 @@ async fn a_lost_retry_observation_is_stated_on_the_reply() {
 
     // The same gap where no response came back and the proxy answers 502
     // itself: both attempts were refused connections.
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("port");
-    let address = listener.local_addr().expect("address");
-    drop(listener);
+    let (_reserved, address) = refused_loopback_port();
     let upstream = format!("http://{address}");
     let (mut driver, context) = prepared_refused_driver(&upstream).await;
     let admission_digest = prepared_admission_digest(&driver);

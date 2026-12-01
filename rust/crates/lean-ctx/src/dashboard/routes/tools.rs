@@ -18,7 +18,7 @@ pub(super) fn handle(
             // computation the `lean-ctx tools health` CLI renders.
             let home = dirs::home_dir().unwrap_or_else(|| std::path::PathBuf::from("~"));
             let root_s = detect_project_root_for_dashboard();
-            let report = lean_ctx::core::tool_health::compute(&home, Path::new(&root_s));
+            let report = lean_ctx_ext::core::tool_health::compute(&home, Path::new(&root_s));
             let json = serde_json::to_string(&report).unwrap_or_else(|_| {
                 "{\"error\":\"failed to serialize tools-health report\"}".to_string()
             });

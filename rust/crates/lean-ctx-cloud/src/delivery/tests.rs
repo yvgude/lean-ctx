@@ -346,7 +346,8 @@ fn unlink_hides_the_bound_vault_from_recall() {
         },
     );
     map.save(data.path()).unwrap();
-    assert!(bound_vault(data.path(), repo.path()).is_some());
+    let store = crate::CloudStore::at(data.path().join("config"), data.path().to_path_buf());
+    assert!(bound_vault(&store, repo.path()).is_some());
     crate::unlinked::add(data.path(), repo.path()).unwrap();
-    assert!(bound_vault(data.path(), repo.path()).is_none());
+    assert!(bound_vault(&store, repo.path()).is_none());
 }

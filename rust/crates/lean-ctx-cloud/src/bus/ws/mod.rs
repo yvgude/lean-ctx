@@ -88,7 +88,7 @@ fn handshake_error(error: tokio_tungstenite::tungstenite::Error) -> CloudError {
                 CloudError::Server { .. } if status == 401 => CloudError::Unauthorized,
                 CloudError::Server { .. } if status == 403 => CloudError::Forbidden,
                 CloudError::Server { status, code } if status < 500 && status != 429 => {
-                    CloudError::Offline(format!("bus: LeanCTX Cloud answered {status} ({code})"))
+                    CloudError::Offline(format!("bus: the Cloud answered {status} ({code})"))
                 }
                 mapped => mapped,
             }
@@ -196,7 +196,7 @@ pub(super) async fn run(
                     continue;
                 }
                 report.say(&format!(
-                    "bus relay: LeanCTX Cloud's instance card did not confirm bus protocol 2.x: no socket is opened, asking again in {} s",
+                    "bus relay: the Cloud's instance card did not confirm bus protocol 2.x: no socket is opened, asking again in {} s",
                     CARD_RETRY.as_secs()
                 ));
             }
@@ -227,7 +227,7 @@ pub(super) async fn run(
                 continue;
             }
             Ok(SessionEnd::Closed) => report.say(&format!(
-                "bus relay: LeanCTX Cloud closed the socket (its workers left the bus); reconnecting in {} s",
+                "bus relay: the Cloud closed the socket (its workers left the bus); reconnecting in {} s",
                 delay.as_secs()
             )),
             Err(error) if fatal(&error) => return Some(stopped(&store, error)),
@@ -306,7 +306,7 @@ async fn open_socket(
     ),
     tokio_tungstenite::tungstenite::Error,
 > {
-    lean_ctx::core::crypto_provider::install_default();
+    lean_ctx_ext::core::crypto_provider::install_default();
     tokio_tungstenite::connect_async(request).await
 }
 

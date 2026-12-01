@@ -44,11 +44,18 @@ pub(crate) fn exceeds_inline_embed_budget(pending: usize, max: usize) -> bool {
 /// cannot safely bound (#512). Returns the pending-chunk count when the call
 /// should degrade instead of embedding inline; `None` keeps the normal path
 /// (warm index, or an incremental embed of only a few changed chunks).
+///
+/// A resident index shrunk to snippets after embedding never embeds inline:
+/// `ensure_embeddings` only re-aligns it. Its snippet bodies hash as changed,
+/// so counting them would refuse every search after the first (gh-2282).
 #[cfg(feature = "embeddings")]
 pub(crate) fn cold_start_embed_guard(
     embed_idx: &EmbeddingIndex,
     index: &BM25Index,
 ) -> Option<usize> {
+    if index.content_truncated {
+        return None;
+    }
     let pending = embed_idx.pending_chunk_count(&index.chunks);
     exceeds_inline_embed_budget(pending, inline_embed_max_chunks()).then_some(pending)
 }
@@ -130,7 +137,7 @@ pub(crate) fn hybrid_search_mode(
                 Err(e) => return format!("ERR: {e}"),
             };
 
-        let backend = match lean_ctx::core::dense_backend::DenseBackendKind::try_from_env() {
+        let backend = match lean_ctx_ext::core::dense_backend::DenseBackendKind::try_from_env() {
             Ok(v) => v,
             Err(e) => return format!("ERR: {e}"),
         };
@@ -140,7 +147,7 @@ pub(crate) fn hybrid_search_mode(
             .then_some(&filter_fn as &dyn Fn(&str) -> bool);
         let graph_ranks = graph_rrf_ranks_for_search_root(root);
         let graph_ranks_ref = graph_ranks.as_ref();
-        let mut results = match lean_ctx::core::dense_backend::hybrid_results(
+        let mut results = match lean_ctx_ext::core::dense_backend::hybrid_results(
             backend,
             root,
             index,
@@ -158,7 +165,7 @@ pub(crate) fn hybrid_search_mode(
         };
 
         if cfg.splade_weight > 0.0 {
-            let splade = lean_ctx::core::splade_retrieval::hybrid_retrieve(query, index, top_k);
+            let splade = lean_ctx_ext::core::splade_retrieval::hybrid_retrieve(query, index, top_k);
             if !splade.is_empty() {
                 boost_with_splade(&mut results, &splade, cfg.splade_weight);
             }
@@ -258,7 +265,7 @@ pub(crate) fn dense_search_mode(
                 Err(e) => return format!("ERR: {e}"),
             };
 
-        let backend = match lean_ctx::core::dense_backend::DenseBackendKind::try_from_env() {
+        let backend = match lean_ctx_ext::core::dense_backend::DenseBackendKind::try_from_env() {
             Ok(v) => v,
             Err(e) => return format!("ERR: {e}"),
         };
@@ -269,7 +276,7 @@ pub(crate) fn dense_search_mode(
             .then_some(&filter_fn as &dyn Fn(&str) -> bool);
 
         let candidate_k = filtered_candidate_k(top_k, filter.is_active());
-        let mut results = match lean_ctx::core::dense_backend::dense_results_as_hybrid(
+        let mut results = match lean_ctx_ext::core::dense_backend::dense_results_as_hybrid(
             backend,
             root,
             index,

@@ -4,8 +4,8 @@ use rmcp::model::Tool;
 use serde_json::{Map, Value, json};
 
 use crate::server::tool_trait::{McpTool, ToolContext, ToolOutput};
-use lean_ctx::core::output_shapers::OutputShapers;
 use lean_ctx::tool_defs::tool_def;
+use lean_ctx_ext::core::output_shapers::OutputShapers;
 
 /// Shapes the output of a host-native tool *after* it ran (concept K2,
 /// "shape, don't redirect"): a host mod (Claude Code `tool.call`) forwards the
@@ -97,7 +97,7 @@ impl McpTool for CtxShapeTool {
 /// with the registered `core::output_shapers`.
 pub fn shape(tool: &str, command: Option<&str>, exit_code: Option<i32>, output: &str) -> String {
     shape_with(
-        lean_ctx::core::output_shapers::output_shapers(),
+        lean_ctx_ext::core::output_shapers::output_shapers(),
         tool,
         command,
         exit_code,

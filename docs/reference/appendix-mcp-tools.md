@@ -51,7 +51,7 @@ smallest pinned profile that advertises the tool (`M` minimal, `S` standard,
 | `ctx_compose` | First-pass context for one task: ranked files with inline source | `task`* | ✓ | S |
 | `ctx_patch` | Hash-anchored edits from `ctx_read mode="anchored"`; `replace_unique`, `create` | `op` / `ops[]` | ✓ | S |
 | `ctx_edit` | Legacy search-and-replace edit with race guards | — | | P |
-| `ctx_shell` | Run shell commands with output compression | `raw`, `inline`, `run_in_background` | ✓ | M |
+| `ctx_shell` | Run shell commands with output compression | `raw`, `inline`, `run_in_background` (an MCP Task for clients that declare SEP-2663 Tasks) | ✓ | M |
 | `shell` | Alias of `ctx_shell` for clients whose model prefers a `shell` tool | — | ✓ | P |
 | `ctx_execute` | Code execution in a restricted subprocess (11 languages; OS sandbox opt-in) | code \| batch \| file | | S |
 | `ctx_expand` | Retrieve archived or withheld tool output | retrieve \| list \| search_all | ✓ | S |

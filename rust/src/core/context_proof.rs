@@ -13,7 +13,9 @@ pub struct ProofStatsSnapshot {
     pub last_written_at: Option<String>,
 }
 
-pub(crate) fn proof_stats_snapshot() -> ProofStatsSnapshot {
+// pub only for lean-ctx-engine-ext; not public API
+#[doc(hidden)]
+pub fn proof_stats_snapshot() -> ProofStatsSnapshot {
     let collected = PROOFS_COLLECTED.load(Ordering::Relaxed);
     let written = PROOFS_WRITTEN.load(Ordering::Relaxed);
     let last_ms = LAST_WRITTEN_UNIX_MS.load(Ordering::Relaxed);

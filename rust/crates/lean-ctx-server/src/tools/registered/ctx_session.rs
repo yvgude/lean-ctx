@@ -21,7 +21,7 @@ fn handle_compact_action(
     let session = lean_ctx::core::activity::session_id_from_env();
     let text = if action == "restore" {
         match session.as_deref() {
-            Some(session) if lean_ctx::core::compact_directive::clear(session) => {
+            Some(session) if lean_ctx_ext::core::compact_directive::clear(session) => {
                 "Compaction cleared — the next request carries the full original history again."
                     .to_string()
             }
@@ -34,7 +34,7 @@ fn handle_compact_action(
             .to_string()
     } else if let Some(session) = session.as_deref()
         && value.is_some_and(|v| !v.is_empty())
-        && !lean_ctx::core::compact_directive::is_carried(session)
+        && !lean_ctx_ext::core::compact_directive::is_carried(session)
     {
         "Compaction not armed: no proxy carries this session (no request with its \
          session id reached a LeanCTX proxy recently), and only a proxy can shorten \
@@ -55,8 +55,11 @@ fn handle_compact_action(
                  requests verbatim; drop dead-end exploration."
                 .to_string(),
             Some(summary) => {
-                match lean_ctx::core::compact_directive::create(&session, keep, summary.to_string())
-                {
+                match lean_ctx_ext::core::compact_directive::create(
+                    &session,
+                    keep,
+                    summary.to_string(),
+                ) {
                     Ok(()) => format!(
                         "Compaction armed (keeps last {keep} user turns verbatim). It applies \
                          to your NEXT request onward, only outside the provider-cached \

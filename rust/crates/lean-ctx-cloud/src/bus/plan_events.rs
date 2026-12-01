@@ -551,7 +551,7 @@ pub fn decision_directive(
         (DecisionStatus::Active, _) => format!("is now active; follow {id} from here on"),
     };
     let text = format!(
-        "LeanCTX Cloud: team decision {id} {what}. Re-read the project's decisions before you go on. {hint}",
+        "Cloud: team decision {id} {what}. Re-read the project's decisions before you go on. {hint}",
         hint = ack_hint(&directive_id),
     );
     DirectiveIssue {
@@ -724,8 +724,7 @@ fn ack_key(plan_id: &str, version: u64, body: &Value) -> String {
 /// Cloud has no control key yet, so it publishes and serves no plans
 /// (`409 not_ready`, §37.2): plan updates are not available. Not an error
 /// to retry; nothing is applied.
-pub const PLANS_NOT_READY: &str =
-    "plan updates not available (LeanCTX Cloud has no signing key yet)";
+pub const PLANS_NOT_READY: &str = "plan updates not available (the Cloud has no signing key yet)";
 
 /// Whether a `hello.ack` names [`PLAN_UPDATES`]: without it the relay
 /// ignores `plan.advanced` and `decision.changed` and pulls nothing (§37.1).

@@ -112,7 +112,7 @@ mod tests {
         assert_eq!(
             entries[0].privacy,
             PrivacyLevel::Private,
-            "mirrors never reach LeanCTX Cloud"
+            "mirrors never reach LeanCTX"
         );
         assert_eq!(entries[0].message, "build green");
     }

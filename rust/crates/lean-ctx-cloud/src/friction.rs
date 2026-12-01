@@ -127,7 +127,7 @@ fn append_hour(dir: &std::path::Path, finding: &HourFinding) {
 /// carries the conflicted checkouts from one sample to the next, so one
 /// conflict counts once however long it lasts.
 pub fn sample_merge_conflicts(store: &CloudStore, seen: &mut std::collections::BTreeSet<String>) {
-    let vaults = VaultMap::load(store.data_dir());
+    let vaults = crate::vault::connected_map(store);
     let registry = lean_ctx::core::agents::AgentRegistry::load_or_create();
     let mut roots: BTreeMap<&str, &str> = BTreeMap::new();
     for agent in registry.list_active(None) {
@@ -382,6 +382,7 @@ mod tests {
             transport: None,
             role_source: None,
             parent: None,
+            parent_client: None,
             app_session_id: None,
             display_name: None,
         }
@@ -648,7 +649,7 @@ mod tests {
         assert_eq!(
             emit_due(&store, next_hour),
             0,
-            "a 1.x LeanCTX Cloud server gets none"
+            "a 1.x Cloud server gets none"
         );
 
         super::super::bus::relay_v2::record_protocol(&store, true).unwrap();

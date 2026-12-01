@@ -190,7 +190,9 @@ impl CodeGraph {
     /// This graph, gated for `project_root`: for an in-memory copy of a
     /// project's graph that is read back through the serving surface.
     #[must_use]
-    pub(crate) fn gated_for(mut self, project_root: &str) -> Self {
+    // pub only for lean-ctx-engine-ext; not public API
+    #[doc(hidden)]
+    pub fn gated_for(mut self, project_root: &str) -> Self {
         self.gate = Some(GraphGate::for_root(project_root));
         self
     }

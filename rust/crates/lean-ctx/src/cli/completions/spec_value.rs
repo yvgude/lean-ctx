@@ -255,6 +255,27 @@ pub(super) const GATEWAY: CommandNode = CommandNode {
     hidden: false,
 };
 
+pub(super) const COMPUTER: CommandNode = CommandNode {
+    name: "computer",
+    aliases: &[],
+    description: "On a cloud computer: the agent, SSH access and the diagnostic menu",
+    subcommands: &[
+        gateway_action(
+            "run",
+            "Enrol once, then meter and fetch SSH grants every minute",
+        ),
+        gateway_action(
+            "sync-users",
+            "Turn the fetched grants into Unix users (root)",
+        ),
+        gateway_action("diag", "Diagnostic menu for SSH logins: status, help"),
+        gateway_action("unit", "Print a systemd unit: agent, users or path"),
+    ],
+    flags: &[],
+    positional: None,
+    hidden: false,
+};
+
 pub(super) const INSPECT: CommandNode = CommandNode {
     name: "inspect",
     aliases: &[],

@@ -32,7 +32,9 @@
 //! default location in the real home. Without a file there the secure
 //! defaults apply.
 //!
-//! Tests and debug builds (`cfg(test)` / `debug_assertions`) keep the ambient
+//! Tests and debug builds (`cfg(test)` / `debug_assertions`, and the
+//! dev-dependency-only `test-support` feature, so release test builds of
+//! dependent crates behave the same, #2273) keep the ambient
 //! resolution (`Config::load` plus the environment variables) so the test
 //! suites stay hermetic through `isolated_data_dir` and the env helpers. A
 //! unit test pins the release resolution with `pin_for_test`.
@@ -45,7 +47,10 @@ use super::{Config, ShellApproval};
 /// The source the gate reads its policy from.
 enum Source {
     /// `Config::load()` and the environment: test and debug builds only.
-    #[cfg_attr(not(any(test, debug_assertions)), allow(dead_code))]
+    #[cfg_attr(
+        not(any(test, debug_assertions, feature = "test-support")),
+        allow(dead_code)
+    )]
     Ambient,
     /// The real user's home (`None`: unresolvable, so built-in defaults).
     /// Debug builds outside tests never construct it.
@@ -79,11 +84,14 @@ fn source() -> Source {
             None => {}
         }
     }
-    #[cfg(any(test, debug_assertions))]
+    // `test-support` is enabled only as a dev-dependency feature, so a
+    // `cargo test --release` of a dependent crate keeps the ambient source
+    // its env-override tests rely on (#2273); shipped binaries never set it.
+    #[cfg(any(test, debug_assertions, feature = "test-support"))]
     {
         Source::Ambient
     }
-    #[cfg(not(any(test, debug_assertions)))]
+    #[cfg(not(any(test, debug_assertions, feature = "test-support")))]
     {
         Source::Pinned(real_user_home())
     }

@@ -119,9 +119,10 @@ fn outbox_drafts(cloud_data: &std::path::Path) -> u64 {
 }
 
 /// The rejected facts of the vault `vault_id` (a place id) on this machine.
-fn rejected_of(cloud_data: &std::path::Path, vault_id: &str) -> Vec<RejectedFact> {
+fn rejected_of(store: &lean_ctx_cloud::CloudStore, vault_id: &str) -> Vec<RejectedFact> {
     use lean_ctx_cloud::sync::place::place_id;
-    let map = lean_ctx_cloud::vault::VaultMap::load(cloud_data);
+    let cloud_data = store.data_dir();
+    let map = lean_ctx_cloud::vault::connected_map(store);
     let knowledge = map
         .vaults
         .values()
@@ -324,9 +325,12 @@ fn installed_doc(
     })
 }
 
-/// The `policy.sessions` body of the Cloud data in `cloud_data` at `now`.
+/// The `policy.sessions` body of the Cloud data in `cloud_data` at `now`;
+/// its vaults as the Cloud and account at `scope` see them (`None`: not
+/// connected, the map as it is on disk; rc4-266).
 pub(crate) fn sessions_doc(
     cloud_data: &std::path::Path,
+    scope: Option<&str>,
     now: lean_ctx_time::UtcDateTime,
 ) -> SessionsDoc {
     let policy = policy_sessions::installed(cloud_data, now);
@@ -335,7 +339,10 @@ pub(crate) fn sessions_doc(
         policy,
         &lean_ctx_cloud::policy::load_pulls(cloud_data),
         policy_vaults(
-            &lean_ctx::core::vault_map::VaultMap::load(cloud_data),
+            &lean_ctx_cloud::vault::in_scope(
+                lean_ctx::core::vault_map::VaultMap::load(cloud_data),
+                scope,
+            ),
             vault_entries(cloud_data).as_deref(),
         ),
         enforced,
@@ -400,13 +407,14 @@ pub(crate) fn answer(kind: &str, args: &[String], via: Via) -> Answer {
             Ok(sync_doc(
                 lean_ctx_cloud::sync::auto::load_status(store.data_dir()),
                 now,
-                &|vault| rejected_of(store.data_dir(), vault),
+                &|vault| rejected_of(&store, vault),
                 outbox_drafts(store.data_dir()),
             ))
         }),
         "policy.sessions" => super::answer_released("ctx_policy", NO_PROJECT, kind, via, || {
             let store = store()?;
-            Ok(sessions_doc(store.data_dir(), now))
+            let scope = lean_ctx_cloud::vault::connected_scope(&store);
+            Ok(sessions_doc(store.data_dir(), scope.as_deref(), now))
         }),
         "policy.session" => super::answer_released("ctx_policy", NO_PROJECT, kind, via, || {
             let id = named_session(args)?;
@@ -485,7 +493,7 @@ mod tests {
             vaults: vec![VaultSyncStatus {
                 vault_id: "v".into(),
                 failures: 2,
-                error: Some("the cloud asks to retry in 420 s".into()),
+                error: Some("the cloud asks to try again in 420 s".into()),
                 code: Some("rate_limited".into()),
                 retry_after_s: Some(420),
                 ..VaultSyncStatus::default()
@@ -502,7 +510,7 @@ mod tests {
     #[test]
     fn no_policy_installed_is_null_and_sessions_list_empty() {
         let dir = tempfile::tempdir().unwrap();
-        let doc = sessions_doc(dir.path(), lean_ctx_time::UtcDateTime::now());
+        let doc = sessions_doc(dir.path(), None, lean_ctx_time::UtcDateTime::now());
         assert_eq!(
             doc,
             SessionsDoc {
@@ -634,6 +642,65 @@ mod tests {
         std::fs::write(dir.join(REQUIRED_FILE), br#"{"version":3}"#).unwrap();
     }
 
+    /// rc4-266 (bd, !690): `policy.sessions` lists the vaults as the connected
+    /// Cloud and account see them; records stamped for another account name
+    /// no vault and no checkout here, the policy's own entries still show.
+    #[test]
+    fn installed_vaults_of_another_account_are_not_listed() {
+        let scope = |org: &str| {
+            lean_ctx_cloud::state::InstanceRecord {
+                instance_id: "inst_a".into(),
+                org_id: org.into(),
+                org_name: "Acme".into(),
+                label: "mac".into(),
+                url: "https://cloud.example".into(),
+                org_salt_id: "salt".into(),
+                enrolled_at: "2026-10-24T00:00:00Z".into(),
+                web_url: None,
+                org_kind: None,
+                company_name: None,
+            }
+            .vault_scope()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        install_floor(dir.path(), &["v_team"]);
+        let mut map = VaultMap::default();
+        map.vaults.insert(
+            "stable-api".into(),
+            record("v_team", "platform", "api", &["/code/api"]),
+        );
+        map.origin = Some(scope("org_b"));
+        map.save(dir.path()).unwrap();
+        let listed = |connected: &str| {
+            sessions_doc(
+                dir.path(),
+                Some(connected),
+                lean_ctx_time::UtcDateTime::now(),
+            )
+            .installed
+            .expect("a verified policy is installed")
+            .vaults
+        };
+        let only_policy = PolicyVault {
+            vault_id: "v_team".into(),
+            ns: None,
+            name: None,
+            roots: Vec::new(),
+            policy: "vault",
+        };
+        assert_eq!(listed(&scope("org_a")), vec![only_policy]);
+        assert_eq!(
+            listed(&scope("org_b")),
+            vec![PolicyVault {
+                vault_id: "v_team".into(),
+                ns: Some("platform".into()),
+                name: Some("api".into()),
+                roots: vec!["/code/api".into()],
+                policy: "vault",
+            }]
+        );
+    }
+
     /// pp7: `installed` names the vaults it governs, with the checkouts
     /// linked to each, so a project is matched to its policy.
     #[test]
@@ -651,7 +718,7 @@ mod tests {
         );
         map.save(dir.path()).unwrap();
 
-        let doc = sessions_doc(dir.path(), lean_ctx_time::UtcDateTime::now());
+        let doc = sessions_doc(dir.path(), None, lean_ctx_time::UtcDateTime::now());
         let installed = doc
             .installed
             .as_ref()
@@ -714,10 +781,10 @@ mod tests {
                 .clone()
         };
         assert_eq!(
-            enforcement(&sessions_doc(dir.path(), now)),
+            enforcement(&sessions_doc(dir.path(), None, now)),
             serde_json::json!({"applied_version": null, "acknowledged_at": null,
                 "sessions": ["app-live"], "reported_at": null}),
-            "verified and in force, not yet acknowledged by LeanCTX Cloud"
+            "verified and in force, not yet acknowledged by the Cloud"
         );
         let digest = format!("sha256:{}", "a".repeat(64));
         let state = serde_json::json!({"effective": {
@@ -742,7 +809,7 @@ mod tests {
             },
         );
         assert_eq!(
-            enforcement(&sessions_doc(dir.path(), now)),
+            enforcement(&sessions_doc(dir.path(), None, now)),
             serde_json::json!({"applied_version": 3,
                 "acknowledged_at": "2026-11-05T11:00:00Z",
                 "sessions": ["app-live"], "reported_at": "2026-11-05T11:00:05Z"})

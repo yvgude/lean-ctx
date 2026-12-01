@@ -10,6 +10,10 @@
 #     `cargo +stable`). RUST_STABLE_VERSION records which stable this image
 #     carries: the build fails when the channel has moved on, so a new stable
 #     is a deliberate bump of this file and therefore a new image tag,
+#   - the x86_64-pc-windows-gnu target of that toolchain, with the MinGW C
+#     compiler from packages.txt, for the Windows cross-check (mr-windows,
+#     v4-runtime): cfg(windows) code fails before the merge, not first in
+#     the GitHub Actions Windows job,
 #   - cargo-nextest and sccache as pinned upstream binaries, checked against
 #     the SHA-256 recorded here before they are unpacked.
 #
@@ -47,6 +51,7 @@ RUN printf 'path-exclude=/usr/share/doc/*\npath-exclude=/usr/share/man/*\npath-e
 RUN set -eu \
  && rustup toolchain install stable --profile minimal --component clippy --component rustfmt \
  && rustup default stable \
+ && rustup target add x86_64-pc-windows-gnu --toolchain stable \
  && rustup toolchain uninstall "${RUST_VERSION}-x86_64-unknown-linux-gnu" \
  && if ! rustc +stable --version | grep -q "^rustc ${RUST_STABLE_VERSION} "; then \
       echo "stable is not ${RUST_STABLE_VERSION}: bump RUST_STABLE_VERSION" >&2; rustc +stable --version >&2; exit 1; \
@@ -76,6 +81,8 @@ LABEL org.opencontainers.image.title="lean-ctx-ci-rust" \
 RUN rustc -V && cargo clippy -V && cargo fmt --version && cargo nextest --version \
  && sccache --version && mold --version && node -v && npm -v && cmake --version \
  && clang --version && python3 --version && git --version \
+ && x86_64-w64-mingw32-gcc --version \
+ && rustup target list --installed --toolchain stable | grep -qx x86_64-pc-windows-gnu \
  && runuser -u nobody -- env HOME=/tmp CARGO_HOME=/tmp/cargo-home cargo +stable clippy -V \
  && runuser -u nobody -- env HOME=/tmp CARGO_HOME=/tmp/cargo-home cargo nextest --version \
  && rm -rf /tmp/cargo-home

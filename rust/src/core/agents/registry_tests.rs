@@ -704,6 +704,7 @@ fn test_entry(agent_id: &str, project_root: &str, pid: u32) -> AgentEntry {
         transport: None,
         role_source: None,
         parent: None,
+        parent_client: None,
         app_session_id: None,
         display_name: None,
     }
@@ -862,6 +863,7 @@ fn legacy_identity_recovery_requires_the_original_lean_ctx_process() {
         transport: None,
         role_source: None,
         parent: None,
+        parent_client: None,
         app_session_id: None,
         display_name: None,
     };
@@ -913,6 +915,7 @@ fn only_the_known_legacy_false_positive_is_recoverable() {
         transport: None,
         role_source: None,
         parent: None,
+        parent_client: None,
         app_session_id: None,
         display_name: None,
     };
@@ -963,6 +966,7 @@ fn mutate_locked_survives_concurrent_writers() {
                             transport: None,
                             role_source: None,
                             parent: None,
+                            parent_client: None,
                             app_session_id: None,
                             display_name: None,
                         });
@@ -1393,4 +1397,109 @@ fn a_new_agent_gets_no_backlog_of_old_broadcasts() {
             "new broadcast\n"
         ]
     );
+}
+
+/// rc4-39: a subagent that names no app (`ctx_agent` defaults it to
+/// `subagent`) is recorded with its parent's app, so Cloud never announces
+/// it as `unknown`; a type it names itself is kept.
+#[test]
+fn a_subagent_without_an_app_takes_its_parents() {
+    let mut reg = AgentRegistry::new();
+    let lead = reg
+        .register("codex", Some("lead"), "/tmp/project", None)
+        .expect("parent");
+    let child = reg
+        .register_child("subagent", "web-2", "/tmp/project", &lead)
+        .expect("child");
+    let type_of = |reg: &AgentRegistry, id: &str| {
+        reg.agents
+            .iter()
+            .find(|a| a.agent_id == id)
+            .map(|a| a.agent_type.clone())
+    };
+    assert_eq!(type_of(&reg, &child).as_deref(), Some("codex"));
+    let own = reg
+        .register_child("cursor", "web-3", "/tmp/project", &lead)
+        .expect("child with its own type");
+    assert_eq!(type_of(&reg, &own).as_deref(), Some("cursor"));
+
+    // The parent's handshake outranks the type it declared.
+    set_parent(&mut reg, &lead, "unknown", "claude-code");
+    assert_eq!(reg.child_agent_type("", &lead), "claude-code");
+    assert_eq!(reg.child_agent_type("unknown", &lead), "claude-code");
+    // Nothing better known: the type stays as named.
+    set_parent(&mut reg, &lead, "mcp", "unknown");
+    assert_eq!(reg.child_agent_type("subagent", &lead), "subagent");
+    assert_eq!(reg.child_agent_type("subagent", "not-here"), "subagent");
+}
+
+fn set_parent(reg: &mut AgentRegistry, id: &str, agent_type: &str, host: &str) {
+    let parent = reg
+        .agents
+        .iter_mut()
+        .find(|a| a.agent_id == id)
+        .expect("parent entry");
+    parent.agent_type = agent_type.into();
+    parent.transport = Some(super::TransportClient {
+        host: host.into(),
+        name: None,
+        version: None,
+    });
+}
+
+/// rc4-39 review: a subagent keeps the `subagent` prefix in its id (only
+/// the type it is recorded with changes) and carries its parent's MCP
+/// client, also for an app outside every host table (Zed), and that copy
+/// follows a later handshake.
+#[test]
+fn a_subagent_keeps_its_id_prefix_and_carries_its_parents_client() {
+    let mut reg = AgentRegistry::new();
+    let lead = reg
+        .register("codex", Some("lead"), "/tmp/project", None)
+        .expect("parent");
+    set_parent(&mut reg, &lead, "mcp", "unknown");
+    let zed = super::TransportClient {
+        host: "unknown".into(),
+        name: Some("Zed".into()),
+        version: None,
+    };
+    reg.agents
+        .iter_mut()
+        .find(|a| a.agent_id == lead)
+        .expect("parent entry")
+        .transport = Some(zed.clone());
+
+    let child = reg
+        .register_child("subagent", "web-2", "/tmp/project", &lead)
+        .expect("child");
+    assert!(child.starts_with("subagent-"), "{child}");
+    let entry = |reg: &AgentRegistry, id: &str| {
+        reg.agents
+            .iter()
+            .find(|a| a.agent_id == id)
+            .cloned()
+            .expect("entry")
+    };
+    let recorded = entry(&reg, &child);
+    assert_eq!(recorded.parent.as_deref(), Some(lead.as_str()));
+    assert_eq!(recorded.parent_client.as_ref(), Some(&zed));
+    // Attribution only: the subagent is no transport presence.
+    assert!(recorded.transport.is_none());
+
+    // A later handshake reaches the parent and its subagent alike.
+    let named = super::TransportClient {
+        host: "zed".into(),
+        name: Some("Zed".into()),
+        version: Some("0.200".into()),
+    };
+    reg.record_transport_client(&named);
+    assert_eq!(entry(&reg, &lead).transport.as_ref(), Some(&named));
+    assert_eq!(entry(&reg, &child).parent_client.as_ref(), Some(&named));
+    assert!(entry(&reg, &child).transport.is_none());
+
+    // Registering the same role again refreshes the copy and keeps the id.
+    let again = reg
+        .register_child("subagent", "web-2", "/tmp/project", &lead)
+        .expect("same child");
+    assert_eq!(again, child);
 }

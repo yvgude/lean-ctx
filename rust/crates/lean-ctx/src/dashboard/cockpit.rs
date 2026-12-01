@@ -20,9 +20,9 @@ use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use lean_ctx::core::app_presence::AppPresence;
 pub(crate) use lean_ctx::core::intelligence_runtime::cockpit::CockpitUnavailable;
 use lean_ctx::core::intelligence_runtime::cockpit::{CockpitLaunch, cockpit_endpoint};
+use lean_ctx_ext::core::app_presence::AppPresence;
 
 /// Proves to the Cockpit that a request comes from this engine.
 pub(crate) const COCKPIT_HEADER: &str = "X-LeanCTX-Cockpit";
@@ -301,7 +301,7 @@ pub(crate) async fn forward(
 /// What `/` shows while the Cockpit is not installed or not running, for
 /// this machine (managed by LeanCTX Code or not).
 pub(crate) fn unavailable_page(reason: CockpitUnavailable) -> String {
-    render_unavailable_page(reason, lean_ctx::core::app_presence::detect().as_ref())
+    render_unavailable_page(reason, lean_ctx_ext::core::app_presence::detect().as_ref())
 }
 
 /// "Managed in LeanCTX Code" with the link that opens the app, when it gave
@@ -479,7 +479,7 @@ mod tests {
 
     #[test]
     fn a_machine_managed_in_leanctx_code_shows_that_calmly_without_install_controls() {
-        use lean_ctx::core::app_presence::AppPresence;
+        use lean_ctx_ext::core::app_presence::AppPresence;
         let presence = AppPresence {
             open_url: Some("leanctx://cockpit".into()),
         };

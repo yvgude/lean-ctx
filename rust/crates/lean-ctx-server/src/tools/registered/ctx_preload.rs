@@ -120,8 +120,9 @@ impl McpTool for CtxPreloadTool {
                         .iter()
                         .map(|f| f.path.clone())
                         .collect();
-                    let deficit =
-                        lean_ctx::core::context_deficit::detect_deficit(&ledger, intent, &known);
+                    let deficit = lean_ctx_ext::core::context_deficit::detect_deficit(
+                        &ledger, intent, &known,
+                    );
                     if !deficit.suggested_files.is_empty() {
                         result.push_str("\n\n--- SUGGESTED FILES ---");
                         for s in &deficit.suggested_files {

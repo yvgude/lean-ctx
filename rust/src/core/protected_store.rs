@@ -7,7 +7,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
-pub(crate) const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
+// pub only for lean-ctx-engine-ext; not public API
+#[doc(hidden)]
+pub const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 /// Fixed opening of every profile this module compiles.
 const PROFILE_HEADER: &str = "(version 1)\n(allow default)\n";
 const MAX_ENTRIES: usize = 4096;

@@ -206,7 +206,9 @@ impl BM25Index {
     /// which has no lexical candidates to bring forward — is answered from
     /// the first `MAX_SOURCES` sources of that order only (truncated closed).
     #[cfg(any(feature = "qdrant", feature = "pgvector"))]
-    pub(crate) fn admitted_sources(&self, query: &str, gate: &mut SourceGate) -> Vec<String> {
+    // pub only for lean-ctx-engine-ext; not public API
+    #[doc(hidden)]
+    pub fn admitted_sources(&self, query: &str, gate: &mut SourceGate) -> Vec<String> {
         let mut order = self.candidate_sources(query);
         let lexical: HashSet<&str> = order.iter().copied().collect();
         let rest: BTreeSet<&str> = self

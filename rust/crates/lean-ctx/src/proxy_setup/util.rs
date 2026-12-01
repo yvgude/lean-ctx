@@ -14,6 +14,23 @@ use lean_ctx::core::proxy_endpoint::{
 /// proxy.
 pub(crate) const ANTHROPIC_OMITTED_NOTE: &str = "ANTHROPIC_BASE_URL omitted: a Claude Pro/Max subscription login stays on api.anthropic.com (set ANTHROPIC_API_KEY to route Claude through the proxy)";
 
+/// Comment written in place of the `ANTHROPIC_BASE_URL` export when the shell
+/// that runs setup already points Claude at a custom endpoint (#2280): the
+/// proxy export would shadow it and send the gateway's key to
+/// api.anthropic.com.
+pub(crate) const ANTHROPIC_CUSTOM_NOTE: &str = "ANTHROPIC_BASE_URL omitted: your shell already points Claude at a custom endpoint (run `lean-ctx proxy enable --force` to route it through the proxy)";
+
+/// The custom Anthropic endpoint this process's environment points Claude
+/// at, normalized: a non-empty `ANTHROPIC_BASE_URL` that is not the lean-ctx
+/// proxy itself (#2280). A gateway exported in a shell rc or `.zshenv` is as
+/// much the user's as one in Claude Code's `settings.json`.
+pub(crate) fn shell_anthropic_endpoint() -> Option<String> {
+    std::env::var("ANTHROPIC_BASE_URL")
+        .ok()
+        .and_then(|v| lean_ctx::core::config::normalize_url_opt(&v))
+        .filter(|url| !is_local_lean_ctx_url(url))
+}
+
 /// Comment written when Grok is not routable through the proxy (no session and no API key).
 pub(crate) const GROK_OMITTED_NOTE: &str = "Grok proxy env omitted: run `grok login` (subscription) or set XAI_API_KEY to route Grok through lean-ctx";
 

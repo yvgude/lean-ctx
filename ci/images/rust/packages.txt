@@ -2,6 +2,10 @@
 # Debian packages of the prebuilt Rust CI image (ci/images/rust/Dockerfile).
 # The union of what the Rust jobs in ci/gitlab-ci.yml installed per run:
 # v4-runtime (all of these) and v4-provenance (git, ca-certificates, python3).
+# gcc-mingw-w64-x86-64: the C cross compiler that the cc build scripts
+# (tree-sitter, zstd-sys, aws-lc-sys, blake3) need for the
+# x86_64-pc-windows-gnu check of mr-windows and v4-runtime; they compile
+# even under `cargo check`.
 # Changing this file changes the image tag (ci/images/rust/build.sh).
 git
 ca-certificates
@@ -15,3 +19,4 @@ nodejs
 npm
 passwd
 util-linux
+gcc-mingw-w64-x86-64

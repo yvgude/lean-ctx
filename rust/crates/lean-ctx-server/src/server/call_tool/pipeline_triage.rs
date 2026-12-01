@@ -83,7 +83,7 @@ pub(in crate::server::call_tool) fn verbatim_requested(
 pub(super) fn apply_task_triage_filter(
     result_text: String,
     profile: Option<&lean_ctx::core::triage::profile::TaskProfileLocal>,
-    decision_context: &mut Option<lean_ctx::core::decision_loop_runtime::TaskContext>,
+    decision_context: &mut Option<lean_ctx_ext::core::decision_loop_runtime::TaskContext>,
     max_filter_level: u8,
 ) -> String {
     if max_filter_level == 0 {

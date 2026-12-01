@@ -11,7 +11,7 @@
 use std::path::{Path, PathBuf};
 
 use super::cockpit_hint::{self, Surroundings};
-use lean_ctx::core::app_presence;
+use lean_ctx_ext::core::app_presence;
 
 /// The hint, word for word.
 pub(super) const APP_HINT: &str = "LeanCTX Code is the free desktop app for LeanCTX: leanctx.com \u{2014} hide with LEAN_CTX_NO_APP_HINT=1";

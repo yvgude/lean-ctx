@@ -43,8 +43,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
-use lean_ctx::core::context_policies::{ContextPolicy, PolicyAction, PolicySet, PolicySource};
 use lean_ctx_cloud::effective_floor;
+use lean_ctx_ext::core::context_policies::{ContextPolicy, PolicyAction, PolicySet, PolicySource};
 use lean_ctx_protocol::cloud::effective_policy::EffectivePolicyV1;
 
 use super::policies::policy_row;
@@ -1038,7 +1038,7 @@ pub(crate) fn change(
                 layer: Some("cloud"),
                 rule: req.rule.id.clone(),
                 origin: Some(row.map_or_else(cloud_origin, |r| r.origin.clone())),
-                message: "Cloud rules are set in LeanCTX Cloud; no local layer changes them".into(),
+                message: "Cloud rules are set in the Cloud; no local layer changes them".into(),
                 current_revision: None,
             },
             None,

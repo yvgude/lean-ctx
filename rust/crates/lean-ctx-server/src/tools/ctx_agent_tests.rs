@@ -394,7 +394,7 @@ fn a_late_cloud_veto_releases_the_local_lease_and_reaches_the_next_call() {
 
     let next = call("control_status", Some(&agent), None);
     assert!(
-        next.starts_with("LeanCTX Cloud answered your earlier requests:"),
+        next.starts_with("The Cloud answered your earlier requests:"),
         "{next}"
     );
     assert!(next.contains("a workspace veto bars this agent"), "{next}");
@@ -404,10 +404,7 @@ fn a_late_cloud_veto_releases_the_local_lease_and_reaches_the_next_call() {
         "the local lease was released: {taken}"
     );
     let again = call("control_status", Some(&agent), None);
-    assert!(
-        !again.contains("LeanCTX Cloud answered"),
-        "shown once: {again}"
-    );
+    assert!(!again.contains("The Cloud answered"), "shown once: {again}");
 }
 
 #[cfg(unix)]

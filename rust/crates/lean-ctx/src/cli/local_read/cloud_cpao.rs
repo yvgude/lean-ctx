@@ -157,7 +157,7 @@ pub(crate) fn render(doc: &CpaoDoc, account: Account) -> String {
     let Some(cpao) = doc.cpao.as_ref().filter(|_| doc.available) else {
         return match account {
             Account::NotConnected => {
-                "Cost per accepted outcome: not connected to LeanCTX Cloud (run `lean-ctx cloud connect`)\n"
+                "Cost per accepted outcome: not connected to the Cloud (run `lean-ctx cloud connect`)\n"
             }
             Account::Personal => {
                 "Cost per accepted outcome: shown for teams only; this machine is connected to a Personal account\n"
@@ -302,7 +302,7 @@ mod tests {
         let none = build(None);
         assert_eq!(
             render(&none, Account::NotConnected),
-            "Cost per accepted outcome: not connected to LeanCTX Cloud (run `lean-ctx cloud connect`)\n"
+            "Cost per accepted outcome: not connected to the Cloud (run `lean-ctx cloud connect`)\n"
         );
         assert_eq!(
             render(&none, Account::Personal),

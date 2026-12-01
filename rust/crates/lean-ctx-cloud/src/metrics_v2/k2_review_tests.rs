@@ -207,7 +207,7 @@ fn k2_finding_unregistered_tool_names_are_sent_verbatim() {
     assert_eq!(
         tool.as_str(),
         "other",
-        "an unregistered tool name goes to LeanCTX Cloud"
+        "an unregistered tool name goes to the Cloud"
     );
 }
 
@@ -334,7 +334,7 @@ fn k2_finding_disconnect_keeps_metrics_and_receipts_recording() {
     );
     assert!(
         !cloud.join("receipts.enabled").is_file(),
-        "Engine receipts keep being queued for LeanCTX Cloud after disconnect"
+        "Engine receipts keep being queued for the Cloud after disconnect"
     );
 }
 

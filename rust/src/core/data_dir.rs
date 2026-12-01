@@ -55,6 +55,7 @@ pub(crate) fn resolve_data_dir() -> Result<PathBuf, String> {
 #[cfg(all(not(test), feature = "test-support"))]
 const UNIT_TEST_HARNESSES: &[&str] = &[
     "lean_ctx_apps-",
+    "lean_ctx_ext-",
     "lean_ctx_cli-",
     "lean_ctx_hooks-",
     "lean_ctx_cloud-",
