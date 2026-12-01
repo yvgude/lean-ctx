@@ -136,11 +136,13 @@ fn cat_pipe_near_misses_are_not_rewritten() {
         "cat a.rs | head\nrm x",
         // outside the jail.
         "cat ~/.ssh/id_rsa | head",
-        "cat /etc/hosts | head",
         "cat /tmp/x | head",
     ] {
         assert_eq!(pipe(cmd), None, "{cmd:?}");
     }
+    // Refused by the jailed read; with `no-jail` the read takes it (#1903).
+    let jailed = !cfg!(feature = "no-jail");
+    assert_eq!(pipe("cat /etc/hosts | head").is_none(), jailed);
 }
 
 #[test]
@@ -163,12 +165,13 @@ fn cd_prefix_near_misses_are_not_rewritten() {
         "cd $HOME && cat f.rs | head",
         "cd src* && cat f.rs | head",
         "cd src || cat f.rs | head",
-        "cd /etc && cat hosts | head",
         "pushd src && cat f.rs | head",
         "true && cat f.rs | head",
     ] {
         assert_eq!(pipe(cmd), None, "{cmd:?}");
     }
+    let jailed = !cfg!(feature = "no-jail");
+    assert_eq!(pipe("cd /etc && cat hosts | head").is_none(), jailed);
 }
 
 /// The hook's full decision for the requested shapes: a `cd` prefix in front
