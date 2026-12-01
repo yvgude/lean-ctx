@@ -200,6 +200,7 @@ fn gh2276_followup_unprovable_cd_keeps_the_run_directory() {
     ]);
 }
 
+#[cfg(unix)]
 /// A symlink is followed where the shell follows it: `cd link/../x` falls
 /// back to the physical path when the lexical one does not exist.
 #[test]
@@ -225,6 +226,7 @@ fn gh2276_followup_cd_through_symlinks_stays_blocked() {
     blocked(&cmds);
 }
 
+#[cfg(unix)]
 #[test]
 fn gh2276_followup_cd_through_a_dangling_symlink_stays_blocked() {
     // The link names a directory in the state that does not exist (yet),
@@ -347,6 +349,7 @@ fn gh2276_followup_git_config_options() {
     ]);
 }
 
+#[cfg(unix)]
 /// A fake home `t` holding lean-ctx's state (`t/.config/lean-ctx`), a
 /// project without `.git`, a real repository, a worktree with a gitdir file
 /// and a symlink to the project, with or without `t` being a dotfiles
@@ -375,6 +378,7 @@ fn discovery_home(dotfiles: bool) -> tempfile::TempDir {
     t
 }
 
+#[cfg(unix)]
 /// The gate's verdicts on `cmds` run from `run`, with lean-ctx's config
 /// directory moved into the fake home `t`: the commands that passed (or,
 /// with `expect_pass`, were refused), for the assertion.
@@ -416,6 +420,7 @@ fn discovery_mismatches(
     wrong
 }
 
+#[cfg(unix)]
 /// gh-2276: git placed in a directory that is no repository works on the
 /// repository it discovers above it. Under a dotfiles checkout of the home
 /// directory, that is an ancestor of lean-ctx's state.
