@@ -33,7 +33,8 @@ SEMVER_RE = re.compile(
     r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
     r"(?:-((?:0|[0-9A-Za-z-]+)(?:\.(?:0|[0-9A-Za-z-]+))*))?$"
 )
-PACKAGE_RE = re.compile(r"^\[package\]\s*$([\s\S]*?)(?=^\[[^\]]+\]|\Z)", re.MULTILINE)
+# A TOML table header line; matched per line, so no input can make it backtrack.
+TABLE_HEADER_RE = re.compile(r"\[[^\]]+\]")
 VERSION_RE = re.compile(r'^version\s*=\s*"([^"]+)"\s*(?:#.*)?$', re.MULTILINE)
 WORKSPACE_VERSION_RE = re.compile(
     r"^version(?:\.workspace\s*=\s*true|\s*=\s*\{\s*workspace\s*=\s*true\s*\})", re.MULTILINE
@@ -102,10 +103,15 @@ def previous_tag(root: Path, tag: str, names: list[str] | None = None) -> str:
 
 
 def manifest_section(text: str, label: str) -> str:
-    section = PACKAGE_RE.search(text)
-    if section is None:
+    lines = text.splitlines(keepends=True)
+    start = next((i for i, line in enumerate(lines) if line.rstrip() == "[package]"), None)
+    if start is None:
         raise GuardError(f"{label} has no [package] section")
-    return section.group(1)
+    end = next(
+        (i for i in range(start + 1, len(lines)) if TABLE_HEADER_RE.match(lines[i])),
+        len(lines),
+    )
+    return "".join(lines[start + 1 : end])
 
 
 def manifest_version(text: str, label: str) -> str:

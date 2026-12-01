@@ -146,7 +146,10 @@ class BuildScriptTests(unittest.TestCase):
             git("checkout", "-q", "-b", "other")
             git("commit", "-q", "--allow-empty", "-m", "four")
             self.assertNotIn("Running", build("default"))
-            output = (project / "target").glob("debug/build/*/output")
+            # Build-script output: build/<pkg>-<hash>/output up to Cargo 1.99,
+            # build/<pkg>/<hash>/run/stdout from Cargo 1.100 on.
+            build_dir = project / "target/debug/build"
+            output = [*build_dir.glob("*/output"), *build_dir.glob("*/*/run/stdout")]
             stamps = "".join(p.read_text(encoding="utf-8") for p in output)
             self.assertIn("cargo::rustc-env=LEANCTX_BUILD_KIND=dev\n", stamps)
             self.assertIn("cargo::rustc-env=LEANCTX_BUILD_COMMIT=\n", stamps)

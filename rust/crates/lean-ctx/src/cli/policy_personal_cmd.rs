@@ -7,8 +7,10 @@ use lean_ctx::core::windows_private::{Directory, Privacy};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 #[cfg(not(windows))]
+use std::fs;
+#[cfg(not(windows))]
 use std::io::Write;
-use std::{fs, io::Read, path::Path};
+use std::{io::Read, path::Path};
 
 const PREFIX: &str = "personal_";
 const ERROR: &str = "personal policy operation refused";
