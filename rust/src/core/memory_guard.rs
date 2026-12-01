@@ -32,8 +32,9 @@ pub fn set_process_rss_cap(bytes: u64) {
 /// was refused although nothing evictable was left to reclaim.
 static PINNED_RESIDENT: AtomicU64 = AtomicU64::new(0);
 
-/// Record `bytes` of permanently resident memory of this process (see
-/// [`PINNED_RESIDENT`]). Called once per permanent load; adds up.
+/// Record `bytes` of permanently resident memory of this process, such as
+/// the embedding model; they raise [`rss_limit_bytes`]. Called once per
+/// permanent load; adds up.
 pub fn pin_resident_bytes(bytes: u64) {
     PINNED_RESIDENT.fetch_add(bytes, Ordering::Relaxed);
 }

@@ -498,8 +498,14 @@ const RUST_IMPACT_TRANSITIVE_SHOWN: usize = 50;
 /// file that declares `mod x;`. A file outside every crate's module tree, or a
 /// crate root, has no resolved users, so its dependents are reported as
 /// unknown rather than as none.
+///
+/// Files are compared by `/`-separated keys: the property graph stores its
+/// node keys with `/`, while a relative path is resolved with the platform
+/// separator (`src\store.rs` on Windows).
 fn rust_impact(target: &str, rel_target: &str, gp: &GraphProvider) -> String {
     let shown = lean_ctx::core::protocol::shorten_path(target);
+    let rel_target = rel_target.replace('\\', "/");
+    let rel_target = rel_target.as_str();
     let edges: Vec<_> = gp
         .edges()
         .into_iter()
@@ -508,6 +514,11 @@ fn rust_impact(target: &str, rel_target: &str, gp: &GraphProvider) -> String {
                 && Path::new(&e.to)
                     .extension()
                     .is_some_and(|ext| ext.eq_ignore_ascii_case("rs"))
+        })
+        .map(|mut e| {
+            e.from = e.from.replace('\\', "/");
+            e.to = e.to.replace('\\', "/");
+            e
         })
         .collect();
 
@@ -1098,6 +1109,19 @@ mod rust_impact_tests {
         assert!(!direct.contains("cli.rs"), "cli.rs is transitive: {out}");
         assert!(transitive.contains("cli.rs"), "{out}");
         assert!(!out.contains("notes.rs"), "comment-only mention: {out}");
+        lean_ctx::test_env::remove_var("LEAN_CTX_DATA_DIR");
+    }
+
+    /// A path given with `\` (as Windows resolves a relative path) matches the
+    /// `/`-keyed graph: the Windows CI answered "unknown" for `src/store.rs`.
+    #[test]
+    fn impact_of_backslash_rust_path_matches_slash_keys() {
+        let _lock = lean_ctx::core::data_dir::test_env_lock();
+        let (_tmp, root) = rust_fixture();
+        let _ = handle_build(&root);
+        let out = handle_impact(Some("src\\store.rs"), &root);
+        assert!(out.contains("(2 direct, 1 transitive)"), "{out}");
+        assert!(out.contains("lib.rs (mod declaration)"), "{out}");
         lean_ctx::test_env::remove_var("LEAN_CTX_DATA_DIR");
     }
 

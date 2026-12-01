@@ -17348,11 +17348,11 @@
    "size": 26571
   },
   {
-   "blob": "1bb4fb733af8642a8577f9cd0154c4f4f95ff7b4",
+   "blob": "2662d081a7e594584bb0ce91516d1a10005f6865",
    "mode": "100644",
    "path": "rust/crates/lean-ctx-server/src/tools/ctx_graph.rs",
-   "sha256": "29397e492604e237cb70ea82593fd742d1238bcff4b14dd7765048108ff215b1",
-   "size": 48006
+   "sha256": "ac7033a66f7e3c4adcc01c6a9d288449e00c88a6a3076f78aea563d844a3a161",
+   "size": 49080
   },
   {
    "blob": "b8f882cd9818820f1e0aa33ac71624b3adb3a4f2",
@@ -27918,11 +27918,11 @@
    "size": 15909
   },
   {
-   "blob": "cf93478917d1cd2af6afb1aafc2a770d7e6e8b33",
+   "blob": "bc268ff7f2a0b90929d21d98cbe1b98f4c5eef60",
    "mode": "100644",
    "path": "rust/src/core/config/migration_journal_tests.rs",
-   "sha256": "22a0e012ac3a420b1852276247990f43e302af9efd7fa6035e4fdce23d58fad3",
-   "size": 11820
+   "sha256": "b81d7af0b7fafba805c568432f95f285567258b584664e2e881d755ae5200973",
+   "size": 12471
   },
   {
    "blob": "5bcaad6f39907e4b3a25743c7899ae27704d5918",
@@ -31754,11 +31754,11 @@
    "size": 919
   },
   {
-   "blob": "e2e2b6405ea587ae1971568373483d16e6011b48",
+   "blob": "b9240dc25537659d9923b635fcf7eb93d6ece80c",
    "mode": "100644",
    "path": "rust/src/core/memory_guard.rs",
-   "sha256": "9d8db6e4859270686beaf183b1cdc2f732fa5da8800acc4b352a2b3ba027e46f",
-   "size": 42039
+   "sha256": "9e60ffb875874d36651b5dc9301104bd68720925f0eec2177951e5c66ba99901",
+   "size": 42078
   },
   {
    "blob": "1e95065b75e3e07c982aca5e5952aebeeceeafba",
@@ -39557,7 +39557,7 @@
  ],
  "manifest_sha256": "7a9468bf6e562fc9ef4f10f11401e97136b976ae63a19daf31b6e5d8f01c0d23",
  "schema": 1,
- "source_commit": "b7bb059b743705f29ea7b36d2d3c40c467e7b998",
+ "source_commit": "d90e2ce6080ddabd8ff2befbb5c7856e400c0166",
  "tool_sha256": "86ea08dc440cce975409b9f805c74bf5beb402284f3200800381def3714c8f3c",
- "tree_sha256": "df114f163953c2916650c801b747df39b50ef66131b43649ac30ddd8214cd5d7"
+ "tree_sha256": "5d5968bf92040947d2ef69151e3a8c1c9b4f92ff57a9411ec5b10a0df738dded"
 }
