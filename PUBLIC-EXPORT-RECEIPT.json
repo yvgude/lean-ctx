@@ -27113,11 +27113,11 @@
    "size": 55384
   },
   {
-   "blob": "7d0034a922a661800fd29163934f7c102a7c184c",
+   "blob": "6e3f29893a8981a216f1fb1365bcb52312b183fb",
    "mode": "100644",
    "path": "rust/src/core/agents/registry_logical_session.rs",
-   "sha256": "043297670054acc6aece068153b7bffd91394ea1f47f2a4126a5463facdae9c9",
-   "size": 4579
+   "sha256": "19fc2b55d7d3d40cf32fe5bbc63cf0812b9037d3e578dcea928033d8e4712198",
+   "size": 4774
   },
   {
    "blob": "65d5ab0e69523744db7ae460806885e6f10b3c7c",
@@ -37669,11 +37669,11 @@
    "size": 12193
   },
   {
-   "blob": "05b51cb4a151f69ef9895123b72a67b88f6982dc",
+   "blob": "f9eb55fd8ff8f12839cdb916c3eae559540fa121",
    "mode": "100755",
    "path": "scripts/check-crate-version-bumps.py",
-   "sha256": "174fde22d30cbf4116f7bfc6f351067ecef7f203451c53aeeed1f9b23e658b10",
-   "size": 12857
+   "sha256": "499b71ce9a32c119b5fbf48b55032535e74606013a63b8121bfaaece33a3e8e7",
+   "size": 12937
   },
   {
    "blob": "4545f7242b116fe46972b3e501bf8cad49108a8f",
@@ -39550,7 +39550,7 @@
  ],
  "manifest_sha256": "f9600d61a19796a8188fdde800460fa2c19513fba045682b008a5ed6b0480ae1",
  "schema": 1,
- "source_commit": "19ef182761affd04456d22238df42b7c08d3cb87",
+ "source_commit": "a9c8a2bbf629d32eef25930473257c814d80a014",
  "tool_sha256": "86ea08dc440cce975409b9f805c74bf5beb402284f3200800381def3714c8f3c",
- "tree_sha256": "a480f0c418b716ae392eb89efba895be8c3998c53be4258b4cd45bbf9530f04d"
+ "tree_sha256": "280d48bb52afd6b1563ea6e34cb40aa7d963aa045e12406c256e18769b2d6b38"
 }

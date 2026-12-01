@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Logical-session presence on the agent registry, kept beside `registry.rs`.
 
-use super::*;
+use super::{
+    AgentRegistry, AgentStatus, LOGICAL_SESSION_ID_MAX_BYTES, LOGICAL_SESSION_SOURCE_MAX_BYTES,
+    LOGICAL_SESSION_WORKSPACE_MAX_BYTES, LogicalSessionPresence, UtcDateTime, mutate_persistent,
+};
 
 impl AgentRegistry {
     /// Records explicit logical-session presence supplied by an owning editor

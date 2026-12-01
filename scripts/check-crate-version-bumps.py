@@ -31,7 +31,8 @@ from typing import Any
 
 SEMVER_RE = re.compile(
     r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
-    r"(?:-((?:0|[0-9A-Za-z-]+)(?:\.(?:0|[0-9A-Za-z-]+))*))?$"
+    # One alternative per identifier ("0" is already in the class), so no input backtracks.
+    r"(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$"
 )
 # A TOML table header line; matched per line, so no input can make it backtrack.
 TABLE_HEADER_RE = re.compile(r"\[[^\]]+\]")
