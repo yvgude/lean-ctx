@@ -450,6 +450,17 @@ fn cmd_validate() {
         }
     }
 
+    // gh-2283: a known key can still carry a value the loader rejects (e.g. an
+    // enum variant it does not know). The loader then drops the whole file and
+    // runs on defaults, so validation must fail on exactly the same check.
+    let mut unreadable = false;
+    if let Err(e) = config::check_config_document(&raw) {
+        unreadable = true;
+        eprintln!(
+            "[ERROR] The loader cannot read this config, lean-ctx would run on defaults: {e}"
+        );
+    }
+
     let cfg = config::Config::load();
     let budget = cfg.max_disk_mb_effective();
     if budget > 0 {
@@ -465,6 +476,13 @@ fn cmd_validate() {
     }
 
     let total = validated + warnings;
+    if unreadable {
+        println!(
+            "[RESULT] {} cannot be loaded: fix the value reported above.",
+            path.display()
+        );
+        std::process::exit(1);
+    }
     if warnings == 0 {
         println!(
             "[OK] All {total} keys validated successfully ({}).",

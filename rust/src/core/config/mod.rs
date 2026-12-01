@@ -70,6 +70,7 @@ pub use intelligence::{
     record_decline, record_decline_at,
 };
 pub use loader::ConfigLoadFailure;
+pub use loader::check_config_document;
 pub use loader::global_string_list;
 pub use loader::last_config_parse_error;
 pub use loader::local_sensitive_overrides;

@@ -54,3 +54,8 @@ rust/crates/vendor/oauth2/UPGRADE.md -whitespace
 # Cloud's signed test vector is hashed byte for byte (`plan_events` tests);
 # a CRLF checkout on Windows would change its digest.
 rust/crates/lean-ctx-cloud/tests/fixtures/plan.vector.json -text
+
+# systemd units are embedded with include_str! and written verbatim to Linux
+# hosts; Windows checkouts must not turn them into CRLF (3.12.10 Windows CI).
+rust/crates/lean-ctx/src/cli/computer_cmd/*.service text eol=lf
+rust/crates/lean-ctx/src/cli/computer_cmd/*.path text eol=lf

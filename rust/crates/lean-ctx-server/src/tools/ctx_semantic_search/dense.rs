@@ -44,11 +44,18 @@ pub(crate) fn exceeds_inline_embed_budget(pending: usize, max: usize) -> bool {
 /// cannot safely bound (#512). Returns the pending-chunk count when the call
 /// should degrade instead of embedding inline; `None` keeps the normal path
 /// (warm index, or an incremental embed of only a few changed chunks).
+///
+/// A resident index shrunk to snippets after embedding never embeds inline:
+/// `ensure_embeddings` only re-aligns it. Its snippet bodies hash as changed,
+/// so counting them would refuse every search after the first (gh-2282).
 #[cfg(feature = "embeddings")]
 pub(crate) fn cold_start_embed_guard(
     embed_idx: &EmbeddingIndex,
     index: &BM25Index,
 ) -> Option<usize> {
+    if index.content_truncated {
+        return None;
+    }
     let pending = embed_idx.pending_chunk_count(&index.chunks);
     exceeds_inline_embed_budget(pending, inline_embed_max_chunks()).then_some(pending)
 }

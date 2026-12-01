@@ -252,6 +252,39 @@ mod cold_start_guard_tests {
         }
     }
 
+    /// gh-2282: after the first hybrid/dense search the resident index is
+    /// shrunk to snippets. Those bodies hash as changed, so the pending count
+    /// covers every chunk, yet `ensure_embeddings` only re-aligns them. The
+    /// guard must let that search through instead of refusing it as a cold
+    /// start.
+    #[test]
+    fn truncated_resident_index_is_never_a_cold_start() {
+        use lean_ctx::core::bm25_index::{BM25Index, ChunkKind, CodeChunk};
+        let chunks = inline_embed_max_chunks().min(5_000) + 1;
+        let mut index = BM25Index::from_chunks_for_test(
+            (0..chunks)
+                .map(|i| CodeChunk {
+                    input_origin: None,
+                    file_path: format!("f{i}.rs"),
+                    symbol_name: format!("f{i}"),
+                    kind: ChunkKind::Function,
+                    start_line: 1,
+                    end_line: 12,
+                    content: (0..12).map(|l| format!("line {l}\n")).collect(),
+                    tokens: vec![format!("f{i}")],
+                    token_count: 1,
+                })
+                .collect(),
+        );
+        let embed_idx = EmbeddingIndex::new(8);
+        if inline_embed_max_chunks() > 0 && inline_embed_max_chunks() < chunks {
+            assert_eq!(cold_start_embed_guard(&embed_idx, &index), Some(chunks));
+        }
+        index.shrink_resident_content_to_snippet(5);
+        assert!(index.content_truncated);
+        assert_eq!(cold_start_embed_guard(&embed_idx, &index), None);
+    }
+
     #[test]
     fn dense_build_hint_always_points_at_the_cli_build() {
         let full = dense_build_hint(22_741, false);

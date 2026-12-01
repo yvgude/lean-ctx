@@ -185,7 +185,37 @@ pub fn config_keys_markdown() -> String {
             out.push_str(&keys);
         }
     }
+
+    // gh-2283: keys the loader accepts (and `config init --full` writes) that
+    // have no schema entry yet still belong in the reference.
+    let undocumented = schema.undocumented_keys();
+    if !undocumented.is_empty() {
+        out.push_str("## Keys without a schema entry\n\n");
+        out.push_str(
+            "The loader accepts these keys and `lean-ctx config init --full` writes them, \
+             but they have no description in the schema yet. `config set` does not know \
+             them; edit `config.toml` directly.\n\n",
+        );
+        for (key, default) in undocumented {
+            out.push_str(&format!(
+                "- `{key}` (default `{}`)\n",
+                toml_default_inline(&default)
+            ));
+        }
+        out.push('\n');
+    }
     out
+}
+
+/// Compact inline rendering of a TOML default; long lists are summarised.
+fn toml_default_inline(v: &toml::Value) -> String {
+    match v {
+        toml::Value::Array(a) if a.len() > 8 => format!("built-in list of {} entries", a.len()),
+        toml::Value::Table(t) if t.is_empty() => "{}".to_string(),
+        // Defaults are f32 fields: print 0.9, not 0.8999999761581421.
+        toml::Value::Float(f) => format!("{}", *f as f32),
+        other => other.to_string(),
+    }
 }
 
 fn render_section_keys(section: &crate::core::config::schema::SectionSchema) -> String {
@@ -235,6 +265,19 @@ mod tests {
             assert!(
                 md.contains(&format!("`{key}`")),
                 "config key `{key}` missing from generated doc"
+            );
+        }
+    }
+
+    /// gh-2283: the reference names every leaf key the loader accepts, with or
+    /// without a schema entry.
+    #[test]
+    fn config_keys_doc_lists_undocumented_keys() {
+        let md = config_keys_markdown();
+        for (key, _) in ConfigSchema::generate().undocumented_keys() {
+            assert!(
+                md.contains(&format!("- `{key}` (default")),
+                "accepted config key `{key}` missing from generated doc"
             );
         }
     }

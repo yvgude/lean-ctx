@@ -342,3 +342,43 @@ fn unresolved_dependents_reason_matches_module_tree_position() {
     assert!(unresolved_dependents_reason(false, true).is_some_and(|r| r.contains("crate root")));
     assert!(unresolved_dependents_reason(false, false).is_some_and(|r| r.contains("module tree")));
 }
+
+/// Windows: the graph index keys files with `\\`. The resolver must place
+/// them exactly like `/`-separated keys and name every file by the caller's key.
+#[test]
+fn backslash_keys_resolve_like_slash_keys() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    for (path, body) in FIXTURE {
+        let full = dir.path().join(path);
+        std::fs::create_dir_all(full.parent().expect("parent")).expect("mkdir");
+        std::fs::write(&full, body).expect("write fixture");
+    }
+    let rs: Vec<&(&str, &str)> = FIXTURE.iter().filter(|(p, _)| is_rs(p)).collect();
+    let files: Vec<String> = rs.iter().map(|(p, _)| p.replace('/', "\\")).collect();
+    // Cached sources keyed like the files, as the index scan passes them.
+    let contents: HashMap<String, String> = rs
+        .iter()
+        .map(|(p, body)| (p.replace('/', "\\"), (*body).to_string()))
+        .collect();
+    let graph = resolve_workspace(dir.path(), &files, &contents);
+    let slash = resolve_fixture();
+    let back = |list: &[(String, String)]| -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = list
+            .iter()
+            .map(|(a, b)| (a.replace('/', "\\"), b.replace('/', "\\")))
+            .collect();
+        out.sort();
+        out
+    };
+    assert!(!slash.imports.is_empty() && !slash.modules.is_empty());
+    assert_eq!(graph.imports, back(&slash.imports));
+    assert_eq!(graph.modules, back(&slash.modules));
+    let mapped = |set: &HashSet<String>| -> Vec<String> {
+        let mut out: Vec<String> = set.iter().map(|f| f.replace('/', "\\")).collect();
+        out.sort();
+        out
+    };
+    assert_eq!(mapped(&graph.mapped), mapped(&slash.mapped));
+    assert!(graph.mapped.contains("a-lib\\src\\config.rs"));
+    assert_eq!(mapped(&graph.facades), mapped(&slash.facades));
+}

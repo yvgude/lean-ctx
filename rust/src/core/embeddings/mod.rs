@@ -903,9 +903,22 @@ pub fn shared_engine() -> Option<&'static EmbeddingEngine> {
 #[cfg(feature = "embeddings")]
 pub fn shared_engine_result() -> anyhow::Result<&'static EmbeddingEngine> {
     SHARED_ENGINE
-        .get_or_init(EmbeddingEngine::load_default)
+        .get_or_init(load_default_pinned)
         .as_ref()
         .map_err(|e| anyhow::anyhow!("{e}"))
+}
+
+/// Loads the shared engine and records what the load added to this process's
+/// resident memory as pinned (gh-2282): the engine lives until the process
+/// exits, so the memory guard must not count it as reclaimable pressure.
+#[cfg(feature = "embeddings")]
+fn load_default_pinned() -> anyhow::Result<EmbeddingEngine> {
+    let before = crate::core::memory_guard::get_rss_bytes();
+    let engine = EmbeddingEngine::load_default()?;
+    if let (Some(before), Some(after)) = (before, crate::core::memory_guard::get_rss_bytes()) {
+        crate::core::memory_guard::pin_resident_bytes(after.saturating_sub(before));
+    }
+    Ok(engine)
 }
 
 /// Non-blocking variant: returns the engine ONLY if already loaded.

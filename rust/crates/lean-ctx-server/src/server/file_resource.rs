@@ -289,7 +289,12 @@ mod tests {
         let _iso = lean_ctx::core::data_dir::isolated_data_dir();
         let dir = tempfile::tempdir().unwrap();
         let root = root_of(&dir);
-        let escape = format!("{root}/missing/../../../../../../etc/hostname");
+        // Built from the plain temp path: on Windows the canonical root carries
+        // the `\\?\` prefix, which is no absolute path a client sends.
+        let escape = format!(
+            "{}/missing/../../../../../../etc/hostname",
+            dir.path().to_string_lossy()
+        );
         let result = read_file_resource(&escape, Some(&root), None, &[]);
         assert!(
             matches!(result, Err(FileResourceError::OutsideJail(_))),

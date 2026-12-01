@@ -616,6 +616,7 @@ new_paths = [
   "rust/src/core/archive/presented.rs",
   "rust/src/core/graph_index/rust_modules.rs",
   "rust/src/core/graph_index/rust_modules_tests.rs",
+  "rust/src/core/config/schema/drift_tests.rs",
   "rust/src/core/pathjail_ide_dirs.rs",
   "rust/src/core/redaction/structured.rs",
   "rust/src/core/archive/recovery.rs",

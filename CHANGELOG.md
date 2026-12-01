@@ -6,9 +6,15 @@ Current positioning: [LeanCTX Engine — Context Gateway for AI Systems](docs/PO
 
 ## [Unreleased]
 
-## [3.12.10] — 2026-11-30
+## [3.12.10] — 2026-12-01
 
 ### Upgrade notes
+
+- **`lean-ctx config validate` exits with 1 when the loader cannot read the
+  config (gh-2283).** A known key with a value the loader rejects made
+  lean-ctx run on defaults while `validate` reported success; it now names the
+  value and fails, so scripts that ran `validate` on such a config see exit
+  code 1.
 
 - **Vault links now belong to the Cloud and account they were made on.**
   After connecting to another Cloud, or to another account on the
@@ -142,6 +148,22 @@ Current positioning: [LeanCTX Engine — Context Gateway for AI Systems](docs/PO
   field names are unchanged.
 
 ### Fixed
+- **Hybrid and dense `ctx_semantic_search` keep working after the first query
+  (gh-2282).** After the first search the resident index is shrunk to snippets,
+  and the cold-start guard counted every snippet as a pending embedding, so the
+  next hybrid search fell back to BM25 and dense reported "not built". The
+  embedding model loaded into an MCP server is also no longer counted against
+  its memory cap, which held a 512 MB server at hard pressure and refused every
+  later semantic search.
+- **The config reference matches the code (gh-2283).** `response_verbosity`
+  documents `full` and `headers_only`; the values `normal`, `compact` and
+  `minimal` from older docs still load instead of dropping the whole config to
+  defaults. The documented defaults of `auto_capture`, `journal_enabled`,
+  `memory_cleanup`, `shell_allowlist` and `graph_index_max_files` are the ones
+  the code uses, and `config-keys.md` lists every key the loader accepts.
+- **On Windows, `ctx_impact` and `ctx_graph` resolve Rust modules (gh-2269).**
+  The graph index keys files with `\`, and the resolver found no crate root,
+  so every file showed unknown dependents.
 - **The team stop shows right after `cloud connect` (#1314).** `cloud status`
   showed `team_stop: null` until the daemon's next pass, and a daemon the app
   supervises, or one in an isolated instance, is not restarted by the connect,

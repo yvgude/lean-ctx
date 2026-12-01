@@ -622,9 +622,10 @@ mod tests {
         ];
         let product = regex::Regex::new(r"LeanCTX\s+(\\\s*)?[Cc]loud").unwrap();
         let capital = regex::Regex::new(r"\bCloud\b").unwrap();
-        let help_const =
-            regex::Regex::new(r#"(?s)const [A-Z_]*(?:HELP|USAGE|MENU)[A-Z_]*: &str = "(.*?)";\n"#)
-                .unwrap();
+        let help_const = regex::Regex::new(
+            r#"(?s)const [A-Z_]*(?:HELP|USAGE|MENU)[A-Z_]*: &str = "(.*?)";\r?\n"#,
+        )
+        .unwrap();
         let description = regex::Regex::new(r#"description: "([^"]*)""#).unwrap();
         for (file, source) in SOURCES {
             let mut seen = 0;

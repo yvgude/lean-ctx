@@ -113,10 +113,50 @@ pub const UNKNOWN_DEPENDENTS_ADVICE: &str =
 
 /// Resolve the Rust module graph of every Cargo target below `root`.
 ///
-/// `rs_files` are project-relative `/`-separated paths; `contents` is an
-/// optional in-memory cache keyed the same way (files missing from it are read
-/// from disk, size-capped).
+/// `rs_files` are project-relative paths as the caller keys them (`\` on
+/// Windows, where the graph index keeps the platform separator); `contents`
+/// is an optional in-memory cache keyed the same way (files missing from it
+/// are read from disk, size-capped). The graph names every file by the
+/// caller's own key.
 pub fn resolve_workspace(
+    root: &Path,
+    rs_files: &[String],
+    contents: &HashMap<String, String>,
+) -> RustModuleGraph {
+    if !rs_files.iter().any(|f| f.contains('\\')) {
+        return resolve_slash_separated(root, rs_files, contents);
+    }
+    // The resolver joins and splits module paths on `/`: resolve under
+    // `/`-separated names, then hand every file back under the caller's key.
+    let caller_key: HashMap<String, &String> =
+        rs_files.iter().map(|f| (f.replace('\\', "/"), f)).collect();
+    let files: Vec<String> = rs_files.iter().map(|f| f.replace('\\', "/")).collect();
+    let slash_contents: HashMap<String, String> = contents
+        .iter()
+        .map(|(f, text)| (f.replace('\\', "/"), text.clone()))
+        .collect();
+    let graph = resolve_slash_separated(root, &files, &slash_contents);
+    let key = |f: &String| {
+        caller_key
+            .get(f)
+            .map_or_else(|| f.clone(), |k| (*k).clone())
+    };
+    let pairs = |list: Vec<(String, String)>| {
+        let mut out: Vec<(String, String)> = list.iter().map(|(a, b)| (key(a), key(b))).collect();
+        out.sort();
+        out.dedup();
+        out
+    };
+    RustModuleGraph {
+        imports: pairs(graph.imports),
+        modules: pairs(graph.modules),
+        mapped: graph.mapped.iter().map(key).collect(),
+        facades: graph.facades.iter().map(key).collect(),
+    }
+}
+
+/// [`resolve_workspace`] for `/`-separated project-relative paths.
+fn resolve_slash_separated(
     root: &Path,
     rs_files: &[String],
     contents: &HashMap<String, String>,

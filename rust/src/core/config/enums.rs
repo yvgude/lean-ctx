@@ -187,11 +187,19 @@ impl OutputDensity {
 /// `terse_agent`, `output_density`, `terse_mode`, and `crp_mode`.
 ///
 /// Controls how much detail tool responses include.
+///
+/// The config reference of 3.12.9 and earlier documented `normal`, `compact`
+/// and `minimal` (gh-2283). A config written from those docs must still load
+/// instead of failing the whole file: `normal`/`compact` read as `full` (the
+/// output is still compressed as usual), `minimal` as `headers_only` (same
+/// mapping as `LEAN_CTX_RESPONSE_VERBOSITY`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum ResponseVerbosity {
     #[default]
+    #[serde(alias = "normal", alias = "compact")]
     Full,
+    #[serde(alias = "minimal", alias = "headers")]
     HeadersOnly,
 }
 
@@ -200,7 +208,7 @@ impl ResponseVerbosity {
         if let Ok(v) = std::env::var("LEAN_CTX_RESPONSE_VERBOSITY") {
             match v.trim().to_lowercase().as_str() {
                 "headers_only" | "headers" | "minimal" => return Self::HeadersOnly,
-                "full" | "" => return Self::Full,
+                "full" | "normal" | "compact" | "" => return Self::Full,
                 _ => {}
             }
         }

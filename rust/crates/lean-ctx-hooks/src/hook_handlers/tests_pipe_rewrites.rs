@@ -141,8 +141,11 @@ fn cat_pipe_near_misses_are_not_rewritten() {
         assert_eq!(pipe(cmd), None, "{cmd:?}");
     }
     // Refused by the jailed read; with `no-jail` the read takes it (#1903).
-    let jailed = !cfg!(feature = "no-jail");
-    assert_eq!(pipe("cat /etc/hosts | head").is_none(), jailed);
+    // Unix only: on Windows `/etc` is a drive-relative path, not a system one.
+    if cfg!(unix) {
+        let jailed = !cfg!(feature = "no-jail");
+        assert_eq!(pipe("cat /etc/hosts | head").is_none(), jailed);
+    }
 }
 
 #[test]
@@ -170,8 +173,10 @@ fn cd_prefix_near_misses_are_not_rewritten() {
     ] {
         assert_eq!(pipe(cmd), None, "{cmd:?}");
     }
-    let jailed = !cfg!(feature = "no-jail");
-    assert_eq!(pipe("cd /etc && cat hosts | head").is_none(), jailed);
+    if cfg!(unix) {
+        let jailed = !cfg!(feature = "no-jail");
+        assert_eq!(pipe("cd /etc && cat hosts | head").is_none(), jailed);
+    }
 }
 
 /// The hook's full decision for the requested shapes: a `cd` prefix in front

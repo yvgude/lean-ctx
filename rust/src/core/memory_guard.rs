@@ -25,6 +25,24 @@ pub fn set_process_rss_cap(bytes: u64) {
     PROCESS_RSS_CAP.store(bytes, Ordering::Relaxed);
 }
 
+/// Resident bytes this process holds for its lifetime and can never evict,
+/// such as the embedding model the semantic search loads once (gh-2282).
+/// They are added on top of the RSS limit: counted against it, a loaded model
+/// alone kept a 512 MB stdio server at hard pressure, and every later search
+/// was refused although nothing evictable was left to reclaim.
+static PINNED_RESIDENT: AtomicU64 = AtomicU64::new(0);
+
+/// Record `bytes` of permanently resident memory of this process (see
+/// [`PINNED_RESIDENT`]). Called once per permanent load; adds up.
+pub fn pin_resident_bytes(bytes: u64) {
+    PINNED_RESIDENT.fetch_add(bytes, Ordering::Relaxed);
+}
+
+/// Permanently resident bytes recorded with [`pin_resident_bytes`].
+pub fn pinned_resident_bytes() -> u64 {
+    PINNED_RESIDENT.load(Ordering::Relaxed)
+}
+
 /// Current process memory in bytes, or `None` if unavailable: resident set
 /// size on Linux and Windows, physical footprint on macOS (see
 /// `macos_footprint` — resident size there hides compressed pages).
@@ -162,9 +180,23 @@ fn windows_system_ram() -> Option<u64> {
     }
 }
 
-/// Returns the RSS limit in bytes: the `max_ram_percent` target, lowered to
-/// the process cap when one is installed ([`set_process_rss_cap`]).
+/// Returns this process's RSS limit in bytes: the `max_ram_percent` target,
+/// lowered to the process cap when one is installed ([`set_process_rss_cap`]),
+/// plus the memory it keeps resident for good ([`pin_resident_bytes`]).
 pub fn rss_limit_bytes() -> Option<u64> {
+    Some(limit_with_pinned(
+        base_rss_limit_bytes()?,
+        pinned_resident_bytes(),
+    ))
+}
+
+const fn limit_with_pinned(base_limit: u64, pinned: u64) -> u64 {
+    base_limit.saturating_add(pinned)
+}
+
+/// The configured limit alone, without this process's pinned memory: the
+/// limit another process (the daemon) is measured against.
+fn base_rss_limit_bytes() -> Option<u64> {
     let sys_ram = get_system_ram_bytes()?;
     let cfg = super::config::Config::load();
     let pct = super::config::MemoryGuardConfig::effective(&cfg).max_ram_percent;
@@ -239,6 +271,33 @@ fn batch_size_for_headroom(
 }
 
 #[cfg(test)]
+pub mod pinned_resident_tests {
+    use super::{PressureLevel, limit_with_pinned, pressure_for};
+
+    const MB: u64 = 1024 * 1024;
+
+    /// gh-2282: a stdio server capped at 512 MB holds ~1.2 GB once the
+    /// embedding model is loaded. Against the bare cap that is permanent hard
+    /// pressure (every search refused); with the model's resident bytes
+    /// pinned on top only the evictable rest is measured.
+    #[test]
+    fn a_loaded_model_does_not_hold_the_cap_at_hard_pressure() {
+        let rss = 1_200 * MB;
+        assert_eq!(pressure_for(rss, 512 * MB), PressureLevel::Critical);
+        let limit = limit_with_pinned(512 * MB, 700 * MB);
+        assert!(pressure_for(rss, limit) < PressureLevel::Hard);
+        // Growth beyond the model still climbs the same ladder.
+        assert_eq!(pressure_for(2_200 * MB, limit), PressureLevel::Hard);
+    }
+
+    #[test]
+    fn nothing_pinned_keeps_the_configured_limit() {
+        assert_eq!(limit_with_pinned(512 * MB, 0), 512 * MB);
+        assert_eq!(limit_with_pinned(u64::MAX, 1), u64::MAX);
+    }
+}
+
+#[cfg(test)]
 pub mod adaptive_batch_tests {
     use super::{batch_size_for_headroom, hard_headroom_bytes};
 
@@ -304,19 +363,20 @@ impl PressureLevel {
 impl MemorySnapshot {
     /// Capture memory snapshot of the **current** process.
     pub fn capture() -> Option<Self> {
-        Self::capture_impl(get_rss_bytes()?)
+        Self::capture_impl(get_rss_bytes()?, rss_limit_bytes()?)
     }
 
     /// Capture memory snapshot for the **daemon** process (by PID).
     /// Falls back to the current process if the PID is dead or unreadable.
     pub fn capture_for_pid(pid: u32) -> Option<Self> {
-        let rss = get_rss_bytes_for_pid(pid).or_else(get_rss_bytes)?;
-        Self::capture_impl(rss)
+        if let Some(rss) = get_rss_bytes_for_pid(pid) {
+            return Self::capture_impl(rss, base_rss_limit_bytes()?);
+        }
+        Self::capture()
     }
 
-    fn capture_impl(rss: u64) -> Option<Self> {
+    fn capture_impl(rss: u64, limit: u64) -> Option<Self> {
         let sys = get_system_ram_bytes()?;
-        let limit = rss_limit_bytes()?;
         let pct = if sys > 0 {
             (rss as f64 / sys as f64) * 100.0
         } else {
