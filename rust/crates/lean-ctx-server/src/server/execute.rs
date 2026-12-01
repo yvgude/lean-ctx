@@ -269,7 +269,7 @@ pub(crate) fn execute_command_with_env_cancellable(
 
 /// Test seam: every production caller now goes through the cancellable,
 /// detachable path (`background_shell::run_foreground_or_detach_captured`).
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn execute_command_with_env_captured(
     command: &str,
     cwd: &str,

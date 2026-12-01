@@ -391,7 +391,7 @@ pub(crate) fn request_rights(
         })
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn forget_for_test(task_id: &str) {
     table().handles.remove(task_id);
 }
