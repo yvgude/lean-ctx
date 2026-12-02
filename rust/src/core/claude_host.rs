@@ -38,7 +38,7 @@ impl GovernorArm {
 const RULES_MCP: &str = "\
 <!-- lean-ctx -->
 <!-- lean-ctx-governor-v1 -->
-lean-ctx keeps native Read/Bash results lossless; an identical repeat may show `[unchanged …]` (the full result is earlier in this conversation).
+lean-ctx keeps Read results lossless. Long Bash output may be cut; its `[lean-ctx: …]` marker names the full copy to Read. A repeat may show `[unchanged …]` (full result earlier in this conversation).
 Optional `ctx_*` tools (e.g. ctx_compose for ranked files with source) load on demand via tool search.
 <!-- /lean-ctx -->";
 

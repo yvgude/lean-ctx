@@ -723,6 +723,94 @@ fn shaping_returns_an_output_that_carries_its_stub_whole() {
     }
 }
 
+/// #2284: the reproduction prose — 330 lines of 11 random words, ~23 kB.
+fn issue_2284_prose() -> String {
+    let words = [
+        "alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india", "juliet",
+    ];
+    let mut state = 1_u64;
+    let mut next = || {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1);
+        words[usize::try_from(state >> 60).expect("small") % words.len()]
+    };
+    (0..330)
+        .map(|_| (0..11).map(|_| next()).collect::<Vec<_>>().join(" "))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// #2284: `cat` of the tee copy — the command its hint names — returns the
+/// copy whole; `cat` of any other large file is still shaped.
+#[test]
+fn shaping_keeps_a_cat_of_the_recovery_copy_whole() {
+    let _data = lean_ctx::core::data_dir::isolated_data_dir();
+    let _community = lean_ctx::core::policy::runtime::TestPolicyOverride::set(None);
+    let prose = issue_2284_prose();
+    let shaped = shape_command_output("cat prose.md", &prose, Some(0));
+    assert!(shaped.len() < prose.len(), "a large cat is shaped");
+
+    let tee = lean_ctx::core::paths::state_dir_read_only()
+        .expect("state directory")
+        .join("tee");
+    let copy = tee.join("proxy_0123456789abcdef.log");
+    let copy = copy.to_str().expect("utf-8 state path");
+    for command in [
+        format!("cat {copy}"),
+        format!("cat '{copy}'"),
+        format!("  cat -- \"{copy}\"  "),
+    ] {
+        assert_eq!(
+            shape_command_output(&command, &prose, Some(0)),
+            prose,
+            "{command}"
+        );
+        assert_eq!(shape_command_output(&command, &prose, None), prose);
+    }
+    for other in [
+        format!("cat {copy} prose.md"),
+        format!("cat {copy} | head -n 400"),
+        format!("cat {copy}; cat prose.md"),
+        format!("cat {}", tee.join("sub").join("x.log").display()),
+        format!("less {copy}"),
+    ] {
+        assert_ne!(
+            shape_command_output(&other, &prose, Some(0)),
+            prose,
+            "{other}"
+        );
+    }
+}
+
+/// #2284: the recognizer — one plain read, every operand directly in the
+/// store, `~/` resolved against the home.
+#[test]
+fn a_recovery_copy_read_is_recognized_exactly() {
+    let home = std::ffi::OsStr::new("/home/u");
+    let dir = std::path::Path::new("/home/u/.local/state/lean-ctx/tee");
+    let reads = |command: &str| super::reads_file_in(command, dir, Some(home));
+    assert!(reads("cat ~/.local/state/lean-ctx/tee/proxy_ab.log"));
+    assert!(reads("cat ~/\".local/state/lean-ctx/tee/proxy_ab.log\""));
+    assert!(reads(
+        "/bin/cat /home/u/.local/state/lean-ctx/tee/a.log /home/u/.local/state/lean-ctx/tee/b.log"
+    ));
+    assert!(reads(
+        "Get-Content ~/.local/state/lean-ctx/tee/proxy_ab.log"
+    ));
+    assert!(!reads("cat"));
+    assert!(!reads("cat ~/.local/state/lean-ctx/tee"));
+    assert!(!reads("cat ~/.local/state/lean-ctx/tee/../config.toml"));
+    assert!(!reads("cat ~/.local/state/lean-ctx/tee/a.log > out"));
+    assert!(!reads("cat $(echo ~/.local/state/lean-ctx/tee/a.log)"));
+    assert!(!reads("grep x ~/.local/state/lean-ctx/tee/a.log"));
+    assert!(!super::reads_file_in(
+        "cat ~/.local/state/lean-ctx/tee/a.log",
+        dir,
+        None
+    ));
+}
+
 #[cfg(feature = "http-server")]
 /// `shape_command_output` under protection: the route knows no tool list of
 /// the host that reads the result, so no stub may be issued and no recovery
@@ -1011,8 +1099,9 @@ fn the_tee_hint_names_its_copy_once() {
     if crate::session_elide::home_location(std::path::Path::new(outside)).is_none() {
         assert_eq!(
             super::tee_hint(outside),
-            "[lean-ctx: full original at /var/state/lean-ctx/tee/proxy_ab12.log — `cat` it to \
-             re-read it exactly (no MCP), or ctx_expand(id=\"proxy_ab12.log\", \
+            "[lean-ctx: full original at /var/state/lean-ctx/tee/proxy_ab12.log — `cat` it or \
+             open it with a file-read tool to re-read it in full (no MCP), \
+             or ctx_expand(id=\"proxy_ab12.log\", \
              head=N|search=\"…\"|json_path=\"…\") for a slice]"
         );
     }

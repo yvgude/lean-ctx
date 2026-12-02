@@ -1,5 +1,5 @@
 schema = "leanctx.third-party-notices-approval/v1"
-approved_content_sha256 = "4ec0b540ec124c31f6b4e859a2ed22738b6324edb2e19c46dbe8b822f55bd5a0"
+approved_content_sha256 = "9aa181389b17e597b05ddc897692ac0b29cc16c3aa8f3da5004690c14191032a"
 approving_owner = "Yves Gugger"
-approval_evidence = "Copyright owner approval of the generated THIRD_PARTY_NOTICES (GENERATED AND APPROVED variant of scripts/generate-third-party-notices.py) for release 3.12.10 after the library crate version bump (lean-ctx-protocol 0.10.1, lean-ctx-doc 0.2.2, lean-ctx-fs 0.2.2, lean-ctx-activity 0.2.1) for the crates.io publish; no third-party package added or removed, no license changed; only the Cargo.lock, SBOM and asset manifest digests changed. Pending variant file sha256 659cb79288a839df323d4e69c6f1529cbc20c2d3a684f6e3d2c90654b27c6f56, approved variant file sha256 4ec0b540ec124c31f6b4e859a2ed22738b6324edb2e19c46dbe8b822f55bd5a0. Owner approval in the release session on 2026-11-30 (answer \"Freigeben\")."
-approved_at = "2026-11-30"
+approval_evidence = "Copyright owner approval of the generated THIRD_PARTY_NOTICES (GENERATED AND APPROVED variant of scripts/generate-third-party-notices.py) for release 3.12.11 after the engine version bump to 3.12.11; no library crate version changed, no third-party package added or removed, no license changed; only the Cargo.lock, SBOM, npm lock and asset manifest digests changed. Pending variant file sha256 b022dd48964ef0052b438722bfbc419fc7311eb99909b13d00f1d6254c252d71, approved variant file sha256 9aa181389b17e597b05ddc897692ac0b29cc16c3aa8f3da5004690c14191032a. Owner approval in the release session on 2026-12-02 (answer \"Approve\")."
+approved_at = "2026-12-02"

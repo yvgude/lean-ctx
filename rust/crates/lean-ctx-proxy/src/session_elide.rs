@@ -174,7 +174,7 @@ fn locator(path: &std::path::Path) -> String {
 /// The home directory the host shell expands `~` to: `HOME`, and on Windows,
 /// where `HOME` is usually unset, `USERPROFILE` (#2180). `var` is injected so
 /// tests never touch the process environment.
-fn shell_home(
+pub(crate) fn shell_home(
     var: impl Fn(&str) -> Option<std::ffi::OsString>,
     windows: bool,
 ) -> Option<std::ffi::OsString> {

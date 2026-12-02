@@ -260,6 +260,7 @@ mod cold_start_guard_tests {
     #[test]
     fn truncated_resident_index_is_never_a_cold_start() {
         use lean_ctx::core::bm25_index::{BM25Index, ChunkKind, CodeChunk};
+        use std::fmt::Write as _;
         let chunks = inline_embed_max_chunks().min(5_000) + 1;
         let mut index = BM25Index::from_chunks_for_test(
             (0..chunks)
@@ -270,7 +271,10 @@ mod cold_start_guard_tests {
                     kind: ChunkKind::Function,
                     start_line: 1,
                     end_line: 12,
-                    content: (0..12).map(|l| format!("line {l}\n")).collect(),
+                    content: (0..12).fold(String::new(), |mut s, l| {
+                        let _ = writeln!(s, "line {l}");
+                        s
+                    }),
                     tokens: vec![format!("f{i}")],
                     token_count: 1,
                 })

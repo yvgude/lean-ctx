@@ -6,6 +6,34 @@ Current positioning: [LeanCTX Engine — Context Gateway for AI Systems](docs/PO
 
 ## [Unreleased]
 
+## [3.12.11] — 2026-12-02
+
+### Upgrade notes
+
+- **The lean-ctx line in an existing `CLAUDE.md` or agent rules file changes
+  on the next `lean-ctx init` or setup refresh (#2284).** Installs set up
+  earlier keep the previous wording, which still calls shell output lossless,
+  until then.
+
+### Fixed
+
+- **Reading the full copy that a shortened shell output points to returns it
+  whole (#2284).** A `[lean-ctx: full original at …]` marker said to `cat` the
+  copy, yet the proxy shortened that `cat` again, so the full output could not
+  be recovered without MCP. A plain `cat`, `type` or `Get-Content` of files in
+  lean-ctx's own copy folder now passes through unshortened; pipes, redirects
+  and other files are shaped as before. The marker, `ctx_shell` and the
+  Claude Code rule line now say the copy is read with `cat` or a file-read
+  tool, and no longer claim that shell output stays lossless.
+
+- **The output firewall no longer asks to re-run a command whose output it
+  archived (#2285).** Its guidance told the agent to narrow the command and run
+  it again, while the lean-ctx skill says to query the archive instead. It now
+  starts with "Query it, do not re-run the command", offers the matching
+  `ctx_expand` slices (`json_path`/`json_keys` for JSON, `search`/`head`/line
+  range otherwise) and keeps narrowing at the source as advice for the next
+  command. Both copies of the skill say the same.
+
 ## [3.12.10] — 2026-12-01
 
 ### Upgrade notes
