@@ -106,7 +106,7 @@ pub(crate) fn refresh_if_installed(agent: &str, home: &Path) -> bool {
 /// the standard rules so a revert removes only its own text.
 pub(crate) const GOVERNOR_MARKER: &str = "<!-- lean-ctx-governor-v1 -->";
 
-const LINE_FULL: &str = "lean-ctx keeps native Read/Bash results lossless; an identical repeat may show `[unchanged …]` (the full result is earlier in this conversation).";
+const LINE_FULL: &str = "lean-ctx keeps file reads lossless. Long shell output may be cut; its `[lean-ctx: …]` marker names the full copy to open with your file-read tool. An identical repeat may show `[unchanged …]` (the full result is earlier in this conversation).";
 const LINE_ENFORCE: &str = "lean-ctx checks native shell commands against its allowlist; tool results stay native and unchanged.";
 const LINE_COMPOSE: &str = "Ranked files with source for a task: `lean-ctx call ctx_compose --project-root \"$PWD\" --json '{\"task\":\"…\"}'`.";
 

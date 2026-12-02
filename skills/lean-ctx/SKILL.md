@@ -61,7 +61,8 @@ small core) is still callable: `ctx_call(name="ctx_knowledge", arguments={…})`
 
 Compressed or archived output ends with a recovery handle. Fetch only the
 slice you need: `ctx_expand(id, search=… | head=N | json_path=…)`, or
-`ctx_read(path, raw=true)` for exact bytes. Do not re-run the command.
+`ctx_read(path, raw=true)` for exact bytes. Do not re-run the command; narrow
+the next command at the source instead (`grep -m N`, `head`, a `--jq` filter).
 
 ## Without MCP (CLI)
 

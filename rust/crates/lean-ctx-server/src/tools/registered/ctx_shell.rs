@@ -586,10 +586,10 @@ impl McpTool for CtxShellTool {
                                 // The raw path stays right after "full output at": the
                                 // Claude Code mod parses it there (`register.ts`).
                                 format!(
-                                    "\n[compressed {pct:.0}%: full output at {p} — `cat` it to re-read it exactly (no MCP), or ctx_expand(id=\"{p}\", search=\"…\"|head=N|json_path=\"…\") for a slice]"
+                                    "\n[compressed {pct:.0}%: full output at {p} — `cat` it or open it with a file-read tool to re-read it in full (no MCP), or ctx_expand(id=\"{p}\", search=\"…\"|head=N|json_path=\"…\") for a slice]"
                                 )
                             } else {
-                                format!("\n[full output: {p} — `cat` it to re-read it exactly (no MCP), or ctx_expand(id=\"{p}\")]")
+                                format!("\n[full output: {p} — `cat` it or open it with a file-read tool to re-read it in full (no MCP), or ctx_expand(id=\"{p}\")]")
                             }
                         })
                         .unwrap_or_default()

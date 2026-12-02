@@ -806,12 +806,18 @@ fn zombie_thread_does_not_block_subsequent_cache_access() {
     let cache: Arc<tokio::sync::RwLock<u32>> = Arc::new(tokio::sync::RwLock::new(0));
 
     // Simulate a zombie: hold the write-lock on a background thread for 2s.
+    // It reports once it holds the lock; a fixed sleep raced a busy Windows
+    // runner that had not started the thread yet.
     let zombie_lock = cache.clone();
+    let (held_tx, held_rx) = std::sync::mpsc::channel();
     let _zombie = std::thread::spawn(move || {
         let _guard = zombie_lock.blocking_write();
+        let _ = held_tx.send(());
         std::thread::sleep(std::time::Duration::from_secs(2));
     });
-    std::thread::sleep(std::time::Duration::from_millis(50));
+    held_rx
+        .recv_timeout(std::time::Duration::from_secs(30))
+        .expect("zombie thread takes the write lock");
 
     // A try_read() must fail immediately (zombie holds write-lock).
     assert!(cache.try_read().is_err());

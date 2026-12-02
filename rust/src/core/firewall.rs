@@ -147,17 +147,28 @@ pub fn summarize(
     }
 
     // GH #1432: content-aware guidance instead of a blanket "read 100%" mandate.
+    // #2285: the archive holds the exact output, so the guidance queries it
+    // and never asks for a re-run (the shipped skill: "Do not re-run the
+    // command"); a re-run repeats slow, billed or non-idempotent work and can
+    // print something else. Narrowing at the source is advice for the next
+    // command only. P10: after a firewalled log grep the agent re-ran
+    // everything with raw=true, which skips this digest — so both branches
+    // point at the routes that return less, not more.
     out.push_str("--- guidance ---\n");
+    out.push_str("The full output is archived. Query it, do not re-run the command.\n");
     if json_structure_preview(full).is_some() {
-        out.push_str("Content is JSON. Use targeted extraction (ctx_expand with json_keys or search) rather than reading sequentially.\n");
+        out.push_str(&format!(
+            "Content is JSON: extract what you need, ctx_expand(id=\"{archive_id}\", json_keys=true | json_path=\"…\" | search=\"KEYWORD\"), rather than reading sequentially.\n"
+        ));
         if command.contains("--json") && !command.contains("--jq") {
-            out.push_str("TIP: re-run the command with a --jq filter to select only the fields you need at the source.\n");
+            out.push_str(
+                "Next time, a --jq filter selects only the fields you need at the source.\n",
+            );
         }
     } else {
-        // P10: after a firewalled log grep the agent re-ran everything with
-        // raw=true, which skips this digest and delivers the whole output.
-        // Point at the two routes that return less, not more.
-        out.push_str("Narrow the command at the source (grep -m N, sed -n 'A,Bp', head/tail), or use ctx_expand(search=\"KEYWORD\") on this archive. Only read the full archive if you genuinely need every line.\n");
+        out.push_str(&format!(
+            "Slice it: ctx_expand(id=\"{archive_id}\", search=\"KEYWORD\" | head=N | start_line=A, end_line=B). For the next command, narrow at the source (grep -m N, sed -n 'A,Bp', head/tail). Only read the full archive if you genuinely need every line.\n"
+        ));
     }
 
     out.push_str("--- retrieve full output ---\n");
@@ -300,6 +311,53 @@ fn json_value_shape_depth(value: &Value, depth: usize) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #2285: the footer agrees with the shipped skill ("Do not re-run the
+    /// command"): it queries the archive and never asks for a re-run.
+    #[test]
+    fn guidance_queries_the_archive_and_never_asks_for_a_re_run() {
+        let skill = include_str!("../templates/SKILL.md");
+        assert!(skill.contains("Do not re-run the command"), "{skill}");
+        let prose = (0..400).fold(String::new(), |mut s, i| {
+            s.push_str(&format!("src/x.rs:{i}: match line {i}\n"));
+            s
+        });
+        let json = format!(
+            "[{}]",
+            (0..200)
+                .map(|i| format!("{{\"n\":{i},\"t\":\"title {i}\"}}"))
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        for (full, command) in [
+            (prose.as_str(), "grep -rn match src"),
+            (json.as_str(), "gh issue list --json number,title"),
+        ] {
+            let digest = summarize(full, "abc123", "ctx_shell", 5000, command);
+            let guidance = digest
+                .split("--- guidance ---\n")
+                .nth(1)
+                .and_then(|rest| rest.split("--- retrieve full output ---").next())
+                .expect("guidance block");
+            assert!(
+                guidance.starts_with(
+                    "The full output is archived. Query it, do not re-run the command.\n"
+                ),
+                "{guidance}"
+            );
+            assert!(guidance.contains("ctx_expand(id=\"abc123\""), "{guidance}");
+            let lower = guidance.to_lowercase();
+            assert!(!lower.contains("re-run the command with"), "{guidance}");
+            assert!(
+                !lower.contains("narrow the command at the source"),
+                "{guidance}"
+            );
+            assert_eq!(
+                digest,
+                summarize(full, "abc123", "ctx_shell", 5000, command)
+            );
+        }
+    }
 
     #[test]
     fn firewallable_tools_are_outputs_not_reads() {

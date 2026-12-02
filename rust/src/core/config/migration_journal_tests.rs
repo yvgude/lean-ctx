@@ -27,10 +27,31 @@ fn write_config(raw: &str) -> std::path::PathBuf {
     path
 }
 
+/// Windows CI refused the config replace now and then (write-refused): a
+/// scanner held the freshly written temp config longer than the one-second
+/// retry in `windows_move`. The product answer is the documented one — the
+/// interrupted journal resumes on the next command — so the helper takes that
+/// next command once.
 fn load_and_migrate(raw: &str) -> Config {
     let mut cfg: Config = toml::from_str(raw).expect("config parses");
     cfg.migrate_v4_config_on_disk();
+    if cfg!(windows) && refused_by_a_transient_write_error() {
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        cfg = toml::from_str(raw).expect("config parses");
+        cfg.migrate_v4_config_on_disk();
+    }
     cfg
+}
+
+fn refused_by_a_transient_write_error() -> bool {
+    let Some(path) = Config::path() else {
+        return false;
+    };
+    // A config made read-only on purpose stays refused; retrying costs time.
+    let read_only = std::fs::metadata(&path).is_ok_and(|meta| meta.permissions().readonly());
+    !read_only
+        && super::config_migration_pause_status(&path)
+            .is_some_and(|pause| pause.label == "write-refused")
 }
 
 fn pause_marker() -> std::path::PathBuf {
@@ -249,18 +270,6 @@ fn pause_marker_is_keyed_by_config_path() {
 
     // The real config migrates; only its marker goes.
     load_and_migrate("terse_agent = \"full\"\n");
-    // Windows CI twice refused the config replace here (write-refused) after
-    // the journal was written: a scanner held the freshly written temp config
-    // longer than the one-second retry in `windows_move`. The product answer
-    // to that is the documented one — the interrupted journal resumes on the
-    // next command — so the test takes that next command once.
-    if cfg!(windows)
-        && super::config_migration_pause_status(&path)
-            .is_some_and(|pause| pause.label == "write-refused")
-    {
-        std::thread::sleep(std::time::Duration::from_secs(2));
-        load_and_migrate("terse_agent = \"full\"\n");
-    }
     assert_migration_persisted(&path);
     assert!(!marker.exists());
     assert!(other_marker.exists());
