@@ -260,6 +260,7 @@ fn inline_false_stays_on_the_ordinary_budget() {
     assert!(!verbatim_requested("ctx_shell", Some(&none)));
 }
 
+#[cfg(unix)]
 fn routed_shell(command: &str) -> rmcp::model::CallToolRequestParams {
     let args = serde_json::Map::from_iter([
         ("name".to_owned(), serde_json::json!("ctx_shell")),
@@ -271,6 +272,7 @@ fn routed_shell(command: &str) -> rmcp::model::CallToolRequestParams {
     rmcp::model::CallToolRequestParams::new("ctx_call").with_arguments(args)
 }
 
+#[cfg(unix)]
 fn result_text(result: &rmcp::model::CallToolResult) -> String {
     result
         .content
