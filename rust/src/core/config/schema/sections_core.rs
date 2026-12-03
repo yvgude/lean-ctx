@@ -398,6 +398,58 @@ pub(super) fn build(sections: &mut BTreeMap<String, SectionSchema>) {
             "LEAN_CTX_TURN_FRESH_LIMIT_VERBATIM",
         ),
     );
+    // #2283: keys the loader and `config init --full` know, described here so
+    // `config set` accepts them and the reference lists them.
+    root.insert(
+        "annotation_threshold_pct".into(),
+        key(
+            "u8",
+            serde_json::json!(cfg.annotation_threshold_pct),
+            "Minimum savings in percent for a savings annotation in a tool response; below it the annotation is left out because it would cost more than it says",
+        ),
+    );
+    root.insert(
+        "compression_annotation".into(),
+        key_enum_with_env(
+            &["quantized", "full", "none"],
+            "quantized",
+            "Style of the savings annotation: quantized (default) rounds to 10 % steps, full shows the exact percentage, none leaves annotations out",
+            "LEAN_CTX_COMPRESSION_ANNOTATION",
+        ),
+    );
+    root.insert(
+        "progressive_signatures_max".into(),
+        key(
+            "u32",
+            serde_json::json!(cfg.progressive_signatures_max),
+            "Progressive reads: a file longer than progressive_threshold_lines and up to this many lines is shown as signatures; a longer file is shown as a map",
+        ),
+    );
+    root.insert(
+        "proxy_allowed_hosts".into(),
+        key(
+            "string[]",
+            serde_json::json!(cfg.proxy_allowed_hosts),
+            "Host names or IPs (without port) the proxy accepts in the Host header when it listens on a non-loopback address; guards against DNS rebinding. Loopback names are always allowed. Empty with a non-loopback bind: only loopback Host headers pass",
+        ),
+    );
+    root.insert(
+        "shell_allow_inline_scripts".into(),
+        key_with_env(
+            "bool",
+            serde_json::json!(cfg.shell_allow_inline_scripts),
+            "Allow inline code such as python3 -c or node -e in ctx_shell. Off by default because inline code leaves no file to audit",
+            "LEAN_CTX_SHELL_ALLOW_INLINE_SCRIPTS",
+        ),
+    );
+    root.insert(
+        "shell_heavy_prefixes".into(),
+        key(
+            "string[]",
+            serde_json::json!(cfg.shell_heavy_prefixes),
+            "Extra command prefixes that get the long timeout for heavy commands, added to the built-in list. Example: [\"python3 \", \"./scripts/\"]",
+        ),
+    );
     root.insert(
         "progressive_disclosure".into(),
         key_with_env(

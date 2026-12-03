@@ -15,6 +15,7 @@ Top-level configuration keys
 - `allow_ide_config_dirs` (bool, default `null` — env `LEAN_CTX_ALLOW_IDE_DIRS`) — Allow jailed ctx_* tools to read home-level IDE config dirs (registry-derived; covers all editors). Off by default — exposes other agents' sessions/credentials
 - `allow_paths` (string[], default `[]` — env `LEAN_CTX_ALLOW_PATH`) — Additional paths allowed by PathJail (absolute)
 - `allow_symlink_roots` (string[], default `[]` — env `LEAN_CTX_ALLOW_SYMLINK_ROOTS`) — Trusted roots OUTSIDE $HOME lean-ctx may follow when an agent config is symlinked there (#596). Empty = strict $HOME-only
+- `annotation_threshold_pct` (u8, default `5`) — Minimum savings in percent for a savings annotation in a tool response; below it the annotation is left out because it would cost more than it says
 - `auto_capture` (bool, default `false`) — Automatic knowledge capture from tool findings
 - `auto_mode_learning` (bool, default `false` — env `LEAN_CTX_AUTO_MODE_LEARNING`) — No effect (kept so existing configs load): the learned `auto` signals are retired, so `auto` is always the deterministic capability-guard and size/task cascade. Per-path bounce memory still applies. LEAN_CTX_AUTO_MODE_LEARNING is ignored as well
 - `behavior_nudges` (String, default `auto`) — In-band behavior hints (heavy full/raw reads, search→read→search chains): auto (default, one hint per pattern per session) or off. Detections are always counted for `tools health`.
@@ -26,6 +27,7 @@ Top-level configuration keys
 - `cache_policy` (enum(aggressive|safe|off), default `aggressive` — env `LEAN_CTX_CACHE_POLICY`) — Cache policy for ctx_read: aggressive (13-tok stubs), safe (map on hit), off (always disk)
 - `checkpoint_interval` (u32, default `15`) — Session checkpoint interval in minutes
 - `compression_aggressiveness` (f64, default `null` — env `LEAN_CTX_AGGRESSIVENESS`) — Global compression intensity 0.0 (lossless) – 1.0 (max), mapped onto read modes/entropy/IB. Empty = per-mode defaults
+- `compression_annotation` (enum: quantized | full | none, default `quantized` — env `LEAN_CTX_COMPRESSION_ANNOTATION`) — Style of the savings annotation: quantized (default) rounds to 10 % steps, full shows the exact percentage, none leaves annotations out
 - `compression_level` (enum: off | lite | standard | max, default `lite` — env `LEAN_CTX_COMPRESSION`) — Unified output-style level for the model's prose (not tool-output compression). lite=plain concise (default), standard/max=denser symbolic 'power modes'
 - `config_profile` (string, default `""` — env `LEAN_CTX_CONFIG_PROFILE`) — Named configuration overlay to merge from [profiles.<name>]
 - `content_defined_chunking` (bool, default `false`) — Enable Rabin-Karp chunking for cache-optimal output ordering
@@ -68,9 +70,11 @@ Top-level configuration keys
 - `profile` (string, default `""`) — Persistent profile name. Checked after LEAN_CTX_PROFILE env var. Set via: lean-ctx config set profile passthrough
 - `profiles` (table, default `{}`) — Named partial configuration overlays; nested tables merge recursively over base settings
 - `progressive_disclosure` (bool, default `true` — env `LEAN_CTX_PROGRESSIVE_DISCLOSURE`) — First reads of large files return a compact overview (signatures or map) instead of the full content; explicit mode= or lines= always bypass it
+- `progressive_signatures_max` (u32, default `500`) — Progressive reads: a file longer than progressive_threshold_lines and up to this many lines is shown as signatures; a longer file is shown as a map
 - `progressive_threshold_lines` (u32, default `100`) — With progressive_disclosure, files with fewer lines than this are always delivered in full
 - `project_root` (string?, default `null` — env `LEAN_CTX_PROJECT_ROOT`) — Explicit project root directory. Prevents accidental home-directory scans
 - `prompt_reinject` (enum: auto | on | off, default `auto` — env `LEAN_CTX_PROMPT_REINJECT`) — Per-turn tool-routing reinjection (#1288): the UserPromptSubmit hook emits a one-line additionalContext reminder of the ctx_* routing, so it post-dates session-level harness instructions preferring native Bash. auto (default): off — the rules channel already carries the routing once (A3); on: every turn. Costs ~45 tokens per turn when active
+- `proxy_allowed_hosts` (string[], default `[]`) — Host names or IPs (without port) the proxy accepts in the Host header when it listens on a non-loopback address; guards against DNS rebinding. Loopback names are always allowed. Empty with a non-loopback bind: only loopback Host headers pass
 - `proxy_enabled` (bool?, default `null`) — Enable/disable the proxy layer. null = auto-detect, true = force on, false = force off
 - `proxy_loopback_open` (bool, default `false`) — Skip ALL proxy authentication on loopback binds. MCP/HTTP clients work without tokens. Ignored on non-loopback (gateway mode)
 - `proxy_port` (u16?, default `null`) — Custom proxy port (default: 4444). Useful for multi-user systems. Env: LEAN_CTX_PROXY_PORT
@@ -91,11 +95,13 @@ Top-level configuration keys
 - `session_retention_days` (u32, default `7` — env `LEAN_CTX_SESSION_RETENTION_DAYS`) — Retention window for explicit session cleanup; independent from archive retention and preserves the newest session per project
 - `shadow_mode` (bool, default `true` — env `LEAN_CTX_SHADOW_MODE`) — Default on: lean-ctx steers agents to ctx_* MCP tools, and an explicit hook_mode = "replace" may deny native tools. shadow_mode = false caps every agent at Hybrid — native tools are never denied.
 - `shell_activation` (enum: always | agents-only | off, default `agents-only` — env `LEAN_CTX_SHELL_ACTIVATION`) — Controls when the shell hook auto-activates aliases (agents-only since #699: transparent in plain human terminals)
+- `shell_allow_inline_scripts` (bool, default `false` — env `LEAN_CTX_SHELL_ALLOW_INLINE_SCRIPTS`) — Allow inline code such as python3 -c or node -e in ctx_shell. Off by default because inline code leaves no file to audit
 - `shell_allow_writes` (bool, default `false` — env `LEAN_CTX_SHELL_ALLOW_WRITES`) — Allow ctx_shell file-write redirects (>, >>, tee, heredoc-to-file, curl -o, wget default mode). Default false — prefer the native Write/Edit tool. The real command gating (allowlist, dangerous-pattern, interpreter-eval) still applies
 - `shell_allowlist` (array, default `null` — env `LEAN_CTX_SHELL_ALLOWLIST`) — Shell command allowlist: only listed binaries are permitted. Unset = the built-in list of common dev tools. Setting it replaces the whole built-in list; use shell_allowlist_extra to add commands. An empty list disables the allowlist
 - `shell_allowlist_extra` (array, default `[]`) — Commands merged on top of shell_allowlist without replacing the defaults. Managed via `lean-ctx allow <cmd>`
 - `shell_allowlist_subcommand_scoping` (bool, default `true`) — Scope a multi-word shell_allowlist entry to the exact subcommand/prefix it names (GH #1419). Default true; set false to fall back to base-binary-only matching.
 - `shell_approval` (enum: ask | off, default `ask` — env `LEAN_CTX_SHELL_APPROVAL`) — Whether ctx_shell may ask you to approve a command the shell allowlist does not name. ask (default): when the MCP client supports elicitation, a command refused only for unlisted programs is put to you (allow once, for this session, always, or deny); hard blocks (eval, inline interpreter code, dangerous flags) are never asked about. off: refuse without asking. Global only
+- `shell_heavy_prefixes` (string[], default `[]`) — Extra command prefixes that get the long timeout for heavy commands, added to the built-in list. Example: ["python3 ", "./scripts/"]
 - `shell_heavy_timeout_secs` (u64?, default `null` — env `LEAN_CTX_SHELL_HEAVY_TIMEOUT_SECS`) — Shell command timeout (seconds) for heavy commands (cargo build/test, make, docker build, git commit/push). null = built-in 10-minute ceiling
 - `shell_hook_disabled` (bool, default `false` — env `LEAN_CTX_NO_HOOK`) — Disable shell hook injection
 - `shell_hook_mode` (enum: auto | rewrite | deny, default `auto` — env `LEAN_CTX_SHELL_HOOK_MODE`) — How the PreToolUse shell hook treats native Bash/Shell calls (#1278). rewrite: rewrite known read/search/list commands, unknown commands pass through raw. deny: block native shell outright so every command goes through ctx_shell (fail-opens: lean-ctx disabled, MCP daemon dead, explicit shadow-only surface). auto (default): currently rewrite
@@ -601,7 +607,6 @@ The loader accepts these keys and `lean-ctx config init --full` writes them, but
 - `agents.max_scratchpad_entries` (default `200`)
 - `agents.presence_ttl_hours` (default `24`)
 - `agents.scratchpad_default_ttl_hours` (default `12`)
-- `annotation_threshold_pct` (default `5`)
 - `cache.compose_cache_enabled` (default `true`)
 - `cache.derivations_enabled` (default `false`)
 - `cache.derivations_max_bytes` (default `0`)
@@ -615,7 +620,6 @@ The loader accepts these keys and `lean-ctx config init --full` writes them, but
 - `code_health.gate` (default `"warn"`)
 - `code_health.inject_context` (default `false`)
 - `code_health.naming` (default `true`)
-- `compression_annotation` (default `"quantized"`)
 - `conversation.compression_enabled` (default `false`)
 - `conversation.compression_threshold_tokens` (default `50000`)
 - `conversation.drop_score_below` (default `0.2`)
@@ -648,7 +652,6 @@ The loader accepts these keys and `lean-ctx config init --full` writes them, but
 - `ocla.delivery.enabled` (default `true`)
 - `ocla.delivery.max_entries` (default `4096`)
 - `ocla.delivery.ttl_minutes` (default `30`)
-- `progressive_signatures_max` (default `500`)
 - `providers.mcp_bridges` (default `{}`)
 - `proxy.baseline` (default `{}`)
 - `proxy.cache_share.open_model_patterns` (default `[]`)
@@ -659,13 +662,10 @@ The loader accepts these keys and `lean-ctx config init --full` writes them, but
 - `proxy.pipeline.min_savings_pct` (default `5`)
 - `proxy.providers` (default `[]`)
 - `proxy.routing.aliases` (default `{}`)
-- `proxy_allowed_hosts` (default `[]`)
 - `response_shaping.enabled` (default `true`)
 - `response_shaping.mode` (default `"gentle"`)
 - `shadow.enabled` (default `false`)
 - `shadow.report_dir` (default `""`)
 - `shadow.report_interval` (default `10`)
-- `shell_allow_inline_scripts` (default `false`)
-- `shell_heavy_prefixes` (default `[]`)
 - `value_display.statusline` (default `"brand"`)
 

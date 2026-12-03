@@ -121,6 +121,106 @@ pub fn with_original_pointer(tool: &str, label: &str, original: &str, truncated:
     }
 }
 
+/// #2284: the command a tee marker names — `cat` of a recovery copy — is the
+/// way back itself. Neither the proxy's shaping nor the MCP turn budget may
+/// cut it again, or the agent gets the same cut and the same marker. True when
+/// `command` is one plain file read whose every operand is a file directly in
+/// the tee store; `home` resolves a leading `~/` (the marker's form).
+pub fn reads_recovery_copy_with_home(command: &str, home: Option<&std::ffi::OsStr>) -> bool {
+    let Ok(state) = crate::core::paths::state_dir_read_only() else {
+        return false;
+    };
+    reads_file_in(command, &state.join("tee"), home)
+}
+
+/// [`reads_recovery_copy_with_home`] with the shell's home: `HOME`, and on
+/// Windows `USERPROFILE` when `HOME` is unset (as the proxy's marker writer).
+pub fn reads_recovery_copy(command: &str) -> bool {
+    let set = |key: &str| std::env::var_os(key).filter(|value| !value.is_empty());
+    let home = set("HOME").or_else(|| {
+        if cfg!(windows) {
+            set("USERPROFILE")
+        } else {
+            None
+        }
+    });
+    reads_recovery_copy_with_home(command, home.as_deref())
+}
+
+/// [`reads_recovery_copy_with_home`] against an explicit store directory.
+/// Only a single command qualifies: no pipe, list, redirection or
+/// substitution, so the output is the file and nothing else. Quotes are
+/// honoured (`cat ~/"My State/…"`, the form the proxy marker writes) and a
+/// leading `~/` is the home.
+pub fn reads_file_in(command: &str, dir: &std::path::Path, home: Option<&std::ffi::OsStr>) -> bool {
+    const READERS: [&str; 4] = ["cat", "type", "gc", "Get-Content"];
+    let command = command.trim();
+    if command.is_empty() || command.contains(['|', ';', '&', '<', '>', '$', '`', '\n', '(']) {
+        return false;
+    }
+    let Some(words) = shell_words(command) else {
+        return false;
+    };
+    let mut words = words.into_iter();
+    let Some((reader, _)) = words.next() else {
+        return false;
+    };
+    let reader = reader.rsplit(['/', '\\']).next().unwrap_or(&reader);
+    if !READERS.iter().any(|name| reader.eq_ignore_ascii_case(name)) {
+        return false;
+    }
+    let mut operands = 0;
+    for (word, tilde) in words.filter(|(word, _)| !word.starts_with('-')) {
+        let path = match (tilde, home) {
+            (true, Some(home)) => std::path::Path::new(home).join(&word[2..]),
+            (true, None) => return false,
+            (false, _) => std::path::PathBuf::from(&word),
+        };
+        if path.parent() != Some(dir) || path.file_name().is_none() {
+            return false;
+        }
+        operands += 1;
+    }
+    operands > 0
+}
+
+/// `command` split into shell words the way the tee hint quotes a path:
+/// `'…'` and `"…"` keep spaces, `'\''` closes, escapes and reopens a single
+/// quote. A backslash outside quotes escapes only a quote or a space, so an
+/// unquoted Windows path keeps its separators. Each word says whether it
+/// starts with an unquoted `~/`. `None` for an unterminated quote.
+fn shell_words(command: &str) -> Option<Vec<(String, bool)>> {
+    let mut words = Vec::new();
+    let mut word: Option<(String, bool)> = None;
+    let mut chars = command.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            c if c.is_whitespace() => words.extend(word.take()),
+            '\'' | '"' => {
+                let (text, _) = word.get_or_insert_with(|| (String::new(), false));
+                loop {
+                    match chars.next()? {
+                        close if close == c => break,
+                        inner => text.push(inner),
+                    }
+                }
+            }
+            '\\' if chars.peek().is_some_and(|next| "'\" ".contains(*next)) => {
+                let escaped = chars.next()?;
+                word.get_or_insert_with(|| (String::new(), false))
+                    .0
+                    .push(escaped);
+            }
+            '~' if word.is_none() && chars.peek() == Some(&'/') => {
+                word = Some((String::from("~"), true));
+            }
+            c => word.get_or_insert_with(|| (String::new(), false)).0.push(c),
+        }
+    }
+    words.extend(word);
+    Some(words)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

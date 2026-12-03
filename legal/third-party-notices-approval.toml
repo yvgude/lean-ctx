@@ -1,5 +1,5 @@
 schema = "leanctx.third-party-notices-approval/v1"
-approved_content_sha256 = "9aa181389b17e597b05ddc897692ac0b29cc16c3aa8f3da5004690c14191032a"
+approved_content_sha256 = "8f1498a9fd7fe380550a578bb5876a183da84b3e2fdda6b8ca498c55d0ee000e"
 approving_owner = "Yves Gugger"
-approval_evidence = "Copyright owner approval of the generated THIRD_PARTY_NOTICES (GENERATED AND APPROVED variant of scripts/generate-third-party-notices.py) for release 3.12.11 after the engine version bump to 3.12.11; no library crate version changed, no third-party package added or removed, no license changed; only the Cargo.lock, SBOM, npm lock and asset manifest digests changed. Pending variant file sha256 b022dd48964ef0052b438722bfbc419fc7311eb99909b13d00f1d6254c252d71, approved variant file sha256 9aa181389b17e597b05ddc897692ac0b29cc16c3aa8f3da5004690c14191032a. Owner approval in the release session on 2026-12-02 (answer \"Approve\")."
-approved_at = "2026-12-02"
+approval_evidence = "Copyright owner approval of the generated THIRD_PARTY_NOTICES (GENERATED AND APPROVED variant of scripts/generate-third-party-notices.py) for release 3.12.12 after the engine version bump to 3.12.12; no library crate version changed, no third-party package added or removed, no license changed; only the Cargo.lock, SBOM, npm lock and asset manifest digests changed. Pending variant file sha256 e5d2d6252083f42d3e032f203a489987f8a2808f4032765590ed3a07c84c8e7a, approved variant file sha256 8f1498a9fd7fe380550a578bb5876a183da84b3e2fdda6b8ca498c55d0ee000e. Owner approval in the release session on 2026-12-03 (answer \"Approve\")."
+approved_at = "2026-12-03"
