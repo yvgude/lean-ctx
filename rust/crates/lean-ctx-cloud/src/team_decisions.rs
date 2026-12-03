@@ -592,9 +592,15 @@ mod tests {
                 })
             })
             .collect();
-        for thread in threads {
-            thread.join().unwrap();
-        }
+        // Join every writer before judging, so a failed one cannot remove the
+        // directory under the others (that showed as a second, unrelated
+        // `os error 2` on Windows).
+        let failed = threads
+            .into_iter()
+            .map(std::thread::JoinHandle::join)
+            .filter(Result::is_err)
+            .count();
+        assert_eq!(failed, 0, "every writer got the lock");
         let record: SentRecord = read_state(dir.path(), SENT_FILE).unwrap();
         assert_eq!(record.vaults["acme/app"].len(), 80);
     }

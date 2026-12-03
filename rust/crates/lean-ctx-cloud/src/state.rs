@@ -694,7 +694,10 @@ const STATE_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 /// Held only around local file work, never across a network request.
 /// Unlocked explicitly when dropped ([`lean_ctx::core::file_lock::FlockGuard`]).
 pub(crate) struct StateLock {
+    // Field order is drop order: the file lock ends before the next thread
+    // of this process gets its turn.
     _file: lean_ctx::core::file_lock::FlockGuard,
+    _turn: lean_ctx::core::file_lock::Turn,
 }
 
 /// Take the lock for the state file `dir/name`, waiting at most
@@ -712,6 +715,16 @@ pub(crate) fn lock_state_within(
     private_dir(dir)?;
     let path = dir.join(format!("{name}.lock"));
     let local = |what: &str| CloudError::Local(format!("{what} {}", path.display()));
+    // Threads of this process queue in arrival order and wait only while the
+    // queue stands still, so eight writers whose Windows replace each take a
+    // few hundred ms do not fail the last one; other processes stay bounded
+    // by the polled file lock below.
+    let turn = lean_ctx::core::file_lock::take_turn(&path, wait).ok_or_else(|| {
+        local(&format!(
+            "lock (no turn within {}ms — giving up)",
+            wait.as_millis()
+        ))
+    })?;
     let mut options = std::fs::OpenOptions::new();
     options.read(true).write(true).create(true).truncate(false);
     #[cfg(unix)]
@@ -726,7 +739,10 @@ pub(crate) fn lock_state_within(
         .map_err(|e| local(&format!("open ({e})")))?;
     let file = lean_ctx::core::file_lock::FlockGuard::exclusive_timeout(file, wait)
         .map_err(|e| local(&format!("lock ({e})")))?;
-    Ok(StateLock { _file: file })
+    Ok(StateLock {
+        _file: file,
+        _turn: turn,
+    })
 }
 
 #[cfg(test)]
@@ -829,6 +845,28 @@ mod tests {
             b"broken 3",
             "the newest copy is the last damaged file"
         );
+    }
+
+    /// PR #2286 Windows flake: writers of one process that each hold the
+    /// lock a while queue in turn; the last one waits longer than `wait` in
+    /// total but never `wait` without progress, so none gives up.
+    #[test]
+    fn state_lock_waiters_of_one_process_queue_instead_of_timing_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let wait = std::time::Duration::from_millis(400);
+        let hold = std::time::Duration::from_millis(150);
+        let writers: Vec<_> = (0..6)
+            .map(|_| {
+                let dir = dir.path().to_path_buf();
+                std::thread::spawn(move || {
+                    let lock = lock_state_within(&dir, "sent.json", wait);
+                    std::thread::sleep(hold);
+                    lock.is_ok()
+                })
+            })
+            .collect();
+        let got: Vec<bool> = writers.into_iter().map(|w| w.join().unwrap()).collect();
+        assert_eq!(got, [true; 6], "six holds of 150ms exceed one 400ms wait");
     }
 
     #[test]

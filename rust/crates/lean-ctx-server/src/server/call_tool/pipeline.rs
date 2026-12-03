@@ -370,7 +370,15 @@ pub(in crate::server) async fn reversible_post_process(
         let arg_bypass = helpers::get_bool(delivery_args, "bypass").unwrap_or(false);
         arg_raw || arg_bypass || lean_ctx::core::runtime_flags::raw_enabled()
     };
+    // #2284: a `cat` of the tee copy a marker names is the recovery itself.
+    // Digesting it, or holding it to the 4096-token turn budget, cut almost
+    // every copy a second time and pointed at yet another archive; it passes
+    // like dataset output, up to the verbatim cap, as `ctx_expand` does.
+    let reads_recovery_copy = delivery_name == "ctx_shell"
+        && helpers::get_str(delivery_args, "command")
+            .is_some_and(|command| lean_ctx::core::recovery::reads_recovery_copy(&command));
     let is_raw_shell = explicit_verbatim_shell
+        || reads_recovery_copy
         || (delivery_name == "ctx_shell"
             && (inline_shell
                 // #1260: dataset output (sqlite3/psql/jq/`gh --json`) is destroyed,
@@ -1283,7 +1291,7 @@ pub(in crate::server) async fn reversible_post_process(
     // because it is budget policy, not pipeline sequencing.
     result_text = lean_ctx::core::budget::enforce_turn_budget(
         &result_text,
-        verbatim_requested(delivery_name, delivery_args),
+        verbatim_requested(delivery_name, delivery_args) || reads_recovery_copy,
         recovery_line.as_deref(),
         name,
     );

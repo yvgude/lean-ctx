@@ -2175,7 +2175,7 @@ checksum = "bbd2bcb4c963f2ddae06a2efc7e9f3591312473c50c6685e1f298068316e66fe"
 
 [[package]]
 name = "lean-ctx"
-version = "3.12.11"
+version = "3.12.12"
 dependencies = [
  "anyhow",
  "axum",
@@ -2258,7 +2258,7 @@ dependencies = [
 
 [[package]]
 name = "lean-ctx-apps"
-version = "3.12.11"
+version = "3.12.12"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -2278,7 +2278,7 @@ dependencies = [
 
 [[package]]
 name = "lean-ctx-cloud"
-version = "3.12.11"
+version = "3.12.12"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -2361,7 +2361,7 @@ dependencies = [
 
 [[package]]
 name = "lean-ctx-engine"
-version = "3.12.11"
+version = "3.12.12"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2464,7 +2464,7 @@ dependencies = [
 
 [[package]]
 name = "lean-ctx-engine-ext"
-version = "3.12.11"
+version = "3.12.12"
 dependencies = [
  "anyhow",
  "blake3",
@@ -2525,7 +2525,7 @@ dependencies = [
 
 [[package]]
 name = "lean-ctx-hooks"
-version = "3.12.11"
+version = "3.12.12"
 dependencies = [
  "blake3",
  "dirs",
@@ -2590,7 +2590,7 @@ dependencies = [
 
 [[package]]
 name = "lean-ctx-proxy"
-version = "3.12.11"
+version = "3.12.12"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2631,7 +2631,7 @@ dependencies = [
 
 [[package]]
 name = "lean-ctx-server"
-version = "3.12.11"
+version = "3.12.12"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2681,7 +2681,7 @@ dependencies = [
 
 [[package]]
 name = "lean-ctx-shell-policy"
-version = "3.12.11"
+version = "3.12.12"
 dependencies = [
  "dirs",
  "lean-ctx-engine",
@@ -3427,9 +3427,9 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.17"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pkcs8"

@@ -259,3 +259,81 @@ fn inline_false_stays_on_the_ordinary_budget() {
     let none = args(&[]);
     assert!(!verbatim_requested("ctx_shell", Some(&none)));
 }
+
+#[cfg(unix)]
+fn routed_shell(command: &str) -> rmcp::model::CallToolRequestParams {
+    let args = serde_json::Map::from_iter([
+        ("name".to_owned(), serde_json::json!("ctx_shell")),
+        (
+            "arguments".to_owned(),
+            serde_json::json!({ "command": command }),
+        ),
+    ]);
+    rmcp::model::CallToolRequestParams::new("ctx_call").with_arguments(args)
+}
+
+#[cfg(unix)]
+fn result_text(result: &rmcp::model::CallToolResult) -> String {
+    result
+        .content
+        .iter()
+        .filter_map(|block| block.as_text())
+        .map(|block| block.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// #2284 end to end through `ctx_call`: the `cat` a tee marker names is the
+/// recovery itself and comes back whole, while the same bytes read from
+/// anywhere else stay on the ordinary turn budget. Before the fix the 4096
+/// token cap cut the recovery copy again and pointed at yet another copy.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn reading_a_tee_copy_through_ctx_call_takes_the_verbatim_budget() {
+    let data = lean_ctx::core::data_dir::isolated_data_dir();
+    let tee = data.path().join("tee");
+    std::fs::create_dir_all(&tee).unwrap();
+    // ~9k tokens: over the ordinary 4096 cap, under the verbatim one.
+    let body = (0..1500).fold(String::new(), |mut body, i| {
+        use std::fmt::Write as _;
+        let _ = writeln!(body, "row {i:04} payload alpha{i} beta{} gamma", i * 7);
+        body
+    });
+    let copy = tee.join("cargo_test_0123abcd.log");
+    std::fs::write(&copy, &body).unwrap();
+    let elsewhere = data.path().join("plain.log");
+    std::fs::write(&elsewhere, &body).unwrap();
+
+    let root = tempfile::tempdir().unwrap();
+    let server = crate::tools::LeanCtxServer::new_with_project_root(Some(
+        root.path().to_str().expect("temporary root is UTF-8"),
+    ));
+
+    let recovered = server
+        .call_tool_guarded(routed_shell(&format!("cat {}", copy.display())))
+        .await
+        .expect("the routed read succeeds");
+    let text = result_text(&recovered);
+    for row in ["row 0000 payload", "row 0750 payload", "row 1499 payload"] {
+        assert!(
+            text.contains(row),
+            "the recovery copy must come back whole, {row} is missing"
+        );
+    }
+    assert!(
+        !text.contains("ctx_expand(id="),
+        "the recovery read must not be cut and archived again: {}",
+        &text[text.len().saturating_sub(600)..]
+    );
+
+    let plain = server
+        .call_tool_guarded(routed_shell(&format!("cat {}", elsewhere.display())))
+        .await
+        .expect("the routed read succeeds");
+    let text = result_text(&plain);
+    assert!(
+        text.contains("ctx_expand(id=") && !text.contains("row 0750 payload"),
+        "a file outside the tee store keeps the ordinary budget: {}",
+        &text[text.len().saturating_sub(600)..]
+    );
+}

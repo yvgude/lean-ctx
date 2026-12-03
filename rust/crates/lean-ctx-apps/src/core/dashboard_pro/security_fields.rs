@@ -104,6 +104,12 @@ pub(crate) const FIELDS: &[Field] = &[
     field("shell_strict_mode", Kind::Bool, None, None),
     field("shell_allow_writes", Kind::Bool, Some("false"), None),
     field(
+        "shell_allow_inline_scripts",
+        Kind::Bool,
+        Some("false"),
+        None,
+    ),
+    field(
         "boundary_policy.cross_project_search",
         Kind::Bool,
         Some("false"),
@@ -205,4 +211,22 @@ pub(crate) fn security_config() -> Map<String, Value> {
         .iter()
         .filter_map(|f| lookup_wire(&root, f.key).map(|w| (f.key.to_string(), expected_of(f, &w))))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FIELDS, weakening};
+
+    /// Inline code leaves no file to audit, so a plan that turns it on lowers
+    /// protection like `shell_allow_writes` and needs confirmation.
+    #[test]
+    fn allowing_inline_scripts_is_a_weakening() {
+        let field = FIELDS
+            .iter()
+            .find(|f| f.key == "shell_allow_inline_scripts")
+            .expect("inline scripts is a security field");
+        assert!(weakening(field, "false", "true"));
+        assert!(!weakening(field, "true", "false"));
+        assert!(!weakening(field, "false", "false"));
+    }
 }

@@ -809,6 +809,49 @@ fn a_recovery_copy_read_is_recognized_exactly() {
         dir,
         None
     ));
+    assert!(
+        !reads("cat '~/.local/state/lean-ctx/tee/a.log'"),
+        "a quoted ~ is literal"
+    );
+    assert!(
+        !reads("cat \"~/.local/state/lean-ctx/tee/a.log"),
+        "unterminated quote"
+    );
+}
+
+/// #2284 review: a store below a path with spaces is named quoted in the
+/// hint, and exactly that quoted form is recognized.
+#[test]
+fn a_recovery_copy_under_a_path_with_spaces_is_recognized() {
+    let home = std::ffi::OsStr::new("/Users/My Name");
+    let dir = std::path::Path::new("/Users/My Name/Library/Application Support/lean-ctx/tee");
+    let reads = |command: &str| super::reads_file_in(command, dir, Some(home));
+    assert!(reads(
+        "cat ~/\"Library/Application Support/lean-ctx/tee/proxy_ab.log\""
+    ));
+    assert!(reads(
+        "cat '/Users/My Name/Library/Application Support/lean-ctx/tee/a.log'"
+    ));
+    assert!(reads(
+        "cat /Users/My\\ Name/Library/Application\\ Support/lean-ctx/tee/a.log"
+    ));
+    assert!(reads(
+        "cat '/Users/My Name/Library/Application Support/lean-ctx/tee/it'\\''s.log'"
+    ));
+    assert!(!reads(
+        "cat /Users/My Name/Library/Application Support/lean-ctx/tee/a.log"
+    ));
+    assert!(!reads(
+        "cat '/Users/My Name/Library/Application Support/lean-ctx/tee/../x.log'"
+    ));
+    assert_eq!(
+        super::reads_file_in(
+            r"Get-Content C:\Users\u\AppData\Local\lean-ctx\tee\a.log",
+            std::path::Path::new(r"C:\Users\u\AppData\Local\lean-ctx\tee"),
+            None
+        ),
+        cfg!(windows)
+    );
 }
 
 #[cfg(feature = "http-server")]
@@ -1099,8 +1142,8 @@ fn the_tee_hint_names_its_copy_once() {
     if crate::session_elide::home_location(std::path::Path::new(outside)).is_none() {
         assert_eq!(
             super::tee_hint(outside),
-            "[lean-ctx: full original at /var/state/lean-ctx/tee/proxy_ab12.log — `cat` it or \
-             open it with a file-read tool to re-read it in full (no MCP), \
+            "[lean-ctx: full original at /var/state/lean-ctx/tee/proxy_ab12.log — open it \
+             with a file-read tool or `cat` it to re-read it in full (no MCP), \
              or ctx_expand(id=\"proxy_ab12.log\", \
              head=N|search=\"…\"|json_path=\"…\") for a slice]"
         );

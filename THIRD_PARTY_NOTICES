@@ -2,16 +2,16 @@
 Schema: leanctx.third-party-notices/v1
 Status: GENERATED AND APPROVED
 Content-Digest-Scope: SHA-256 of this file with the Content-Digest value zeroed
-Content-Digest: sha256:a230536632b28b54f1a1613248ca92e0d855b469ba7055c54ef6fc74d6136b2f
+Content-Digest: sha256:131f3970890d725fb31b898a999a05cddbbd5b05ac06e5a9693a8b23e033f997
 Source inventory: rust/Cargo.lock + cargo metadata --locked --offline --all-features + SBOM.cdx.json + legal/third-party-assets.toml + packages/pi-lean-ctx/package-lock.json
 Generation command: cargo metadata --locked --offline --all-features --manifest-path rust/Cargo.toml --format-version 1
 Approval contract: legal/third-party-notices-approval.toml binds approved_content_sha256 to this file's exact SHA-256
-Cargo.lock SHA-256: 67307d7303e56b4c46d60c22c5dcca5be3bfee42ea5dbbefafb81ee3c89be3a5
-Cargo metadata inventory SHA-256: 2ae65e9b24e33be10d5139373786fccb7abaaff6201ef8e550d2682bbbe797fe
-SBOM.cdx.json SHA-256: 5fcb9378cb2d8d212929544fd1012ee014e5a9d0df850189b5afd02fb4c8f676
+Cargo.lock SHA-256: 8061f505b08d53f9c475627edbaa73ecd7d88cf5b3b85716fef449edf6a6d22e
+Cargo metadata inventory SHA-256: 7da9fd266282300a7bcbff353000f861c1314c55c3d73a032c5d4626a9da1e98
+SBOM.cdx.json SHA-256: 1d11f758c92a4918a2d216586c150fe1534df68e787c34e33dc9a24c861cae13
 SBOM components: 561
-Asset manifest SHA-256: 1104c79965bab878a468b539e9516247c36136bea3ab95fef17a554c3817b664
-npm package-lock.json SHA-256: c7dc7cd7d7e1ef3a75b8f34773b2e65c43bbc58d665499e4a38930e12b37de11
+Asset manifest SHA-256: 130dccfd52d5ec010de69d0c50921291b20ecbcb2c29b397ba84e7a71c040836
+npm package-lock.json SHA-256: 0d0a9a738735e1325cc390d5fd6e0440a25bc20c405edcacde22e63e4fe4dfec
 Bundled MCP SDK: @modelcontextprotocol/sdk 1.32.1 (sha512-2DdE+SJDtzLEEWzY1ZjY7Q+VcPhcV1KisD3zI4u0XZyktsjHum1mwbMI+JaulUBi2OZk+KJAi2uPXzxichPkdw==)
 Cargo graph packages: 628
 Third-party Cargo packages: 601
@@ -2321,7 +2321,7 @@ Targets: percent_encoding[lib]
 Features: alloc, default, std
 Dependencies: (none)
 
-### pin-project-lite 0.2.17
+### pin-project-lite 0.2.19
 Source: registry+https://github.com/rust-lang/crates.io-index
 Package source: https://github.com/taiki-e/pin-project-lite
 SPDX-License-Identifier: Apache-2.0 OR MIT

@@ -85,56 +85,16 @@ fn keeps_filtered_output(command: &str, output: &str) -> bool {
     output.len() <= FILTERED_VERBATIM_MAX_BYTES && is_filtering_command(command)
 }
 
-/// #2284: the command the tee hint names — `cat` of a recovery copy — is
-/// the way back itself. Shortening its output again would hand the agent the
-/// same cut and the same hint. True when `command` is one plain file read
-/// whose every operand is a file directly in the tee store.
+/// #2284: a `cat` of a recovery copy is the way back itself; shortening it
+/// again would hand the agent the same cut and the same hint. The engine
+/// owns the recognizer, so the MCP turn budget agrees with this route.
 fn reads_recovery_copy(command: &str) -> bool {
-    let Ok(state) = lean_ctx::core::paths::state_dir_read_only() else {
-        return false;
-    };
     let home = super::session_elide::shell_home(|key| std::env::var_os(key), cfg!(windows));
-    reads_file_in(command, &state.join("tee"), home.as_deref())
+    lean_ctx::core::recovery::reads_recovery_copy_with_home(command, home.as_deref())
 }
 
-/// [`reads_recovery_copy`] against an explicit store directory and home.
-/// Only a single command qualifies: no pipe, list, redirection or
-/// substitution, so the output is the file and nothing else. Quotes are
-/// dropped (`cat ~/"My State/…"`, the form `session_elide` writes) and a
-/// leading `~/` is the home.
-pub(crate) fn reads_file_in(
-    command: &str,
-    dir: &std::path::Path,
-    home: Option<&std::ffi::OsStr>,
-) -> bool {
-    const READERS: [&str; 4] = ["cat", "type", "gc", "Get-Content"];
-    let command = command.trim();
-    if command.is_empty() || command.contains(['|', ';', '&', '<', '>', '$', '`', '\n', '(']) {
-        return false;
-    }
-    let unquoted = command.replace(['"', '\''], "");
-    let mut words = unquoted.split_whitespace();
-    let Some(reader) = words.next() else {
-        return false;
-    };
-    let reader = reader.rsplit(['/', '\\']).next().unwrap_or(reader);
-    if !READERS.iter().any(|name| reader.eq_ignore_ascii_case(name)) {
-        return false;
-    }
-    let mut operands = 0;
-    for word in words.filter(|word| !word.starts_with('-')) {
-        let path = match (word.strip_prefix("~/"), home) {
-            (Some(rest), Some(home)) => std::path::Path::new(home).join(rest),
-            (Some(_), None) => return false,
-            (None, _) => std::path::PathBuf::from(word),
-        };
-        if path.parent() != Some(dir) || path.file_name().is_none() {
-            return false;
-        }
-        operands += 1;
-    }
-    operands > 0
-}
+#[cfg(test)]
+pub(crate) use lean_ctx::core::recovery::reads_file_in;
 
 /// True when `command` already selects the lines its output shows: a
 /// verbatim command of the engine's classifier
@@ -204,7 +164,7 @@ pub(crate) fn tee_hint(handle: &str) -> String {
         |name| name.to_string_lossy().into_owned(),
     );
     format!(
-        "[lean-ctx: full original at {location} — `cat` it or open it with a file-read tool \
+        "[lean-ctx: full original at {location} — open it with a file-read tool or `cat` it \
          to re-read it in full (no MCP), \
          or ctx_expand(id=\"{name}\", head=N|search=\"…\"|json_path=\"…\") for a slice]"
     )
