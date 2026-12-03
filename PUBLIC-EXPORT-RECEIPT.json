@@ -450,10 +450,10 @@
    "size": 38653
   },
   {
-   "blob": "e3406ad75159e037c877612ec6e28027bbac9562",
+   "blob": "a94bf6832332284ee35721f1797ba8209ac7d3bd",
    "mode": "100644",
    "path": "SBOM.cdx.json",
-   "sha256": "9bfffc811b5f12908537e16065d9e315a93f6f3e0d357ca98a4c2d6424b91f5d",
+   "sha256": "1d11f758c92a4918a2d216586c150fe1534df68e787c34e33dc9a24c861cae13",
    "size": 691652
   },
   {
@@ -464,10 +464,10 @@
    "size": 32430
   },
   {
-   "blob": "eb186093f8461aeebd46c2338b599eafdc5b23fa",
+   "blob": "55b11e27b47edabb5a8eba9f46a9af8fd52284c9",
    "mode": "100644",
    "path": "THIRD_PARTY_NOTICES",
-   "sha256": "8f1498a9fd7fe380550a578bb5876a183da84b3e2fdda6b8ca498c55d0ee000e",
+   "sha256": "687215188d916a2ecd21a9cb10ace9978e5c35f9fcb3854a9938163d014c91f2",
    "size": 333762
   },
   {
@@ -4153,18 +4153,18 @@
    "size": 193663
   },
   {
-   "blob": "87d56c0ff428c9c65ebc9072f97aba64dfedc783",
+   "blob": "81124c870d655f591b2f34c5a44527ad8601d1e5",
    "mode": "100644",
    "path": "legal/third-party-assets.toml",
-   "sha256": "a0284d233be887fb94b1eaf6ac70c1c6ade1d85b65e57bae81aa6c66188ad9b0",
+   "sha256": "130dccfd52d5ec010de69d0c50921291b20ecbcb2c29b397ba84e7a71c040836",
    "size": 5871
   },
   {
-   "blob": "044563b166692731d05ed56785179962eb115b6c",
+   "blob": "9229cd012f169319b14d2133fad22e2b0ce66160",
    "mode": "100644",
    "path": "legal/third-party-notices-approval.toml",
-   "sha256": "f23f898a5259b2eefcd2e46f9956ee786c56d8d5fb133f194283a77dbb8a648b",
-   "size": 855
+   "sha256": "5f51f62dba53504e61fa7ab747d2a1d1b3c099bb8c94f9aade1878f4bdc9dd08",
+   "size": 934
   },
   {
    "blob": "64da25f6eb2438401d53e4f0b10c6fc8b8522145",
@@ -4944,10 +4944,10 @@
    "size": 5926
   },
   {
-   "blob": "7040f8fdce246c17042d1ce811e0db42da751fcf",
+   "blob": "86bcb085e431c60ea33c1d395979e95fbc01c544",
    "mode": "100644",
    "path": "rust/Cargo.lock",
-   "sha256": "78663a20bf7d19f8018f52be657f109a93457776452a256a982f0a2aa3c07672",
+   "sha256": "8061f505b08d53f9c475627edbaa73ecd7d88cf5b3b85716fef449edf6a6d22e",
    "size": 157202
   },
   {
@@ -39557,7 +39557,7 @@
  ],
  "manifest_sha256": "7a9468bf6e562fc9ef4f10f11401e97136b976ae63a19daf31b6e5d8f01c0d23",
  "schema": 1,
- "source_commit": "a3542a067006dfc0fff32468ef268316e9171a14",
+ "source_commit": "d889ffd53649e2872a3363a896e783d483bd008e",
  "tool_sha256": "86ea08dc440cce975409b9f805c74bf5beb402284f3200800381def3714c8f3c",
- "tree_sha256": "32abe5a2a5951057d1709b5137f04b68832ae9f90a6b12f58b258431a0715dfc"
+ "tree_sha256": "835fc6ba09ff32c6cc94ebc32aeed5c29142186d7ffca426ce9d3bc2bac31513"
 }
