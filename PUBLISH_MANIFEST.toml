@@ -221,6 +221,7 @@ new_paths = [
   "rust/crates/lean-ctx-engine-ext/src/core/repomap/ranking.rs",
   "rust/crates/lean-ctx-engine-ext/src/core/route_extractor.rs",
   "rust/crates/lean-ctx-engine-ext/src/core/rule_discovery.rs",
+  "rust/crates/lean-ctx-engine-ext/src/core/rule_discovery_claude.rs",
   "rust/crates/lean-ctx-engine-ext/src/core/sandbox.rs",
   "rust/crates/lean-ctx-engine-ext/src/core/sandbox_landlock.rs",
   "rust/crates/lean-ctx-engine-ext/src/core/sandbox_seatbelt.rs",

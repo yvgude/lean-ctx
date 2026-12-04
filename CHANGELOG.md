@@ -6,7 +6,11 @@ Current positioning: [LeanCTX Engine — Context Gateway for AI Systems](docs/PO
 
 ## [Unreleased]
 
-## [3.12.12] — 2026-12-03
+## [3.12.13] — 2026-12-04
+
+3.12.12 was tagged but never published: its aarch64-musl Linux build ran out
+of memory on the release runner. 3.12.13 ships the same changes plus the
+Claude Code fix below.
 
 ### Security
 
@@ -47,6 +51,15 @@ Current positioning: [LeanCTX Engine — Context Gateway for AI Systems](docs/PO
   order, and only give up when the queue stops moving for the whole wait. Many
   quick updates in a row on slow Windows disks no longer fail the last one
   with "lock still held".
+
+- **Claude Code in replace mode sees its per-folder instructions again.**
+  Claude Code loads some instructions only when it reads a file: the
+  `CLAUDE.md` and `CLAUDE.local.md` of a subfolder (a subfolder's `AGENTS.md`
+  in AGENTS.md projects) and `.claude/rules` files whose `paths:` match the
+  file. With the native Read denied, they never arrived. `ctx_read` now
+  delivers them once per session, including the YAML list and brace forms of
+  `paths:`. The root instructions Claude Code loads at launch are still not
+  repeated.
 
 ## [3.12.11] — 2026-12-02
 
