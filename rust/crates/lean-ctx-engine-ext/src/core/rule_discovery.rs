@@ -47,7 +47,7 @@ fn is_injected(key: &str) -> bool {
 /// capture, so the rule text in a reply has a lineage like the file that was
 /// read. `None`: withheld, unreadable, empty, or not inside the project.
 fn admitted_rule(project_root: &str, source: &str) -> Option<String> {
-    let path = Path::new(project_root).join(source);
+    let path = rule_path(project_root, source);
     let mut remaining = crate::core::limits::max_read_bytes();
     crate::core::rooted_read::read_file_for_tool_rooted_admitted(
         path.to_str()?,
@@ -58,6 +58,17 @@ fn admitted_rule(project_root: &str, source: &str) -> Option<String> {
     .ok()
     .filter(|read| read.complete && !read.content.trim().is_empty())
     .map(|read| read.content)
+}
+
+/// The file a rule `source` names. Claude labels use `/` on every platform,
+/// and a verbatim Windows root (`\\?\`) does not treat `/` as a separator,
+/// so the label is joined one component at a time.
+fn rule_path(project_root: &str, source: &str) -> std::path::PathBuf {
+    source
+        .split('/')
+        .fold(Path::new(project_root).to_path_buf(), |path, part| {
+            path.join(part)
+        })
 }
 
 /// Reset injection tracking (for tests).
@@ -80,11 +91,21 @@ const MAX_RULES_SUFFIX_TOKENS: usize = 800;
 /// apply or when the client natively handles rule injection.
 pub fn rules_suffix_for_read(file_path: &str, project_root: &str, client_id: &str) -> String {
     let cfg = crate::core::config::Config::load();
-    if cfg.declines_rule_steering() || client_natively_injects_rules(client_id) {
+    if cfg.declines_rule_steering() {
         return String::new();
     }
 
-    let rules = discover_rules(file_path, project_root, client_id);
+    // Claude Code loads the root instructions at launch but nested CLAUDE.md
+    // files and path-scoped `.claude/rules` only when its native Read touches
+    // a file. In replace mode that Read never runs, so lean-ctx delivers
+    // exactly the lazily loaded part.
+    let rules = if is_claude_client(client_id) {
+        claude_scoped::discover(file_path, project_root)
+    } else if client_natively_injects_rules(client_id) {
+        return String::new();
+    } else {
+        discover_rules(file_path, project_root, client_id)
+    };
     if rules.is_empty() {
         return String::new();
     }
@@ -114,7 +135,7 @@ pub fn rules_suffix_for_read(file_path: &str, project_root: &str, client_id: &st
         let pointer = format!(
             "[From: {}]\n[Rule body omitted; authoritative source: {}]",
             rule.source,
-            Path::new(project_root).join(&rule.source).display()
+            rule_path(project_root, &rule.source).display()
         );
         let admitted_part = [body, pointer].into_iter().find_map(|part| {
             let tokens = crate::core::tokens::count_tokens(&part);
@@ -155,9 +176,16 @@ pub fn rules_suffix_for_read(file_path: &str, project_root: &str, client_id: &st
 /// start; Cursor loads .cursor/rules/ + AGENTS.md via workspace rules. Both
 /// have the rules in their system prompt already — re-injecting them via
 /// ctx_read wastes tokens and can trigger turn-budget truncation.
+///
+/// Claude clients are routed to [`claude_scoped`] before this check: only
+/// their launch-time rules are native, the lazily loaded ones are not.
 fn client_natively_injects_rules(client_id: &str) -> bool {
     let lower = client_id.to_lowercase();
     lower.contains("claude") || lower.contains("cursor")
+}
+
+fn is_claude_client(client_id: &str) -> bool {
+    client_id.to_lowercase().contains("claude")
 }
 
 // ── Discovery ───────────────────────────────────────────────────────────────
@@ -317,38 +345,84 @@ fn is_always_apply(content: &str) -> bool {
 }
 
 /// Extract glob patterns from rule file frontmatter.
-/// Supports both Cursor `.mdc` format (`globs: pattern`) and Claude Code
-/// `.claude/rules/*.md` format (`path: pattern`).
+/// Supports Cursor `.mdc` (`globs: pattern`), the older Claude Code form
+/// (`path: pattern`) and the current Claude Code `paths` field, as a scalar,
+/// a comma-separated string, a flow list or a YAML block list.
 fn extract_globs(content: &str) -> Option<Vec<String>> {
-    if !content.starts_with("---") {
-        return None;
-    }
-    let end = content[3..].find("---")?;
-    let frontmatter = &content[3..3 + end];
+    let patterns = frontmatter_patterns(content, &["globs", "path", "paths"]);
+    (!patterns.is_empty()).then_some(patterns)
+}
 
+/// The frontmatter between the leading `---` and the next `---` line.
+fn frontmatter(content: &str) -> Option<&str> {
+    let rest = content.strip_prefix("---")?;
+    let end = rest.find("\n---")?;
+    Some(&rest[..end])
+}
+
+/// Patterns under any of `keys` in the frontmatter, in file order.
+pub(super) fn frontmatter_patterns(content: &str, keys: &[&str]) -> Vec<String> {
+    let Some(frontmatter) = frontmatter(content) else {
+        return Vec::new();
+    };
     let mut patterns = Vec::new();
-    for line in frontmatter.lines() {
+    let mut lines = frontmatter.lines().peekable();
+    while let Some(line) = lines.next() {
         let trimmed = line.trim();
-        if let Some(rest) = trimmed
-            .strip_prefix("globs:")
-            .or_else(|| trimmed.strip_prefix("path:"))
-        {
-            let pattern = rest.trim().trim_matches('"').trim_matches('\'');
-            if !pattern.is_empty() {
-                for p in pattern.split(',') {
-                    let p = p.trim();
-                    if !p.is_empty() {
-                        patterns.push(p.to_string());
-                    }
+        let Some(rest) = keys.iter().find_map(|key| {
+            trimmed
+                .strip_prefix(key)
+                .and_then(|rest| rest.strip_prefix(':'))
+        }) else {
+            continue;
+        };
+        let rest = rest.trim();
+        if rest.is_empty() {
+            // Block list: following `- item` lines (blank lines allowed).
+            while let Some(next) = lines.peek() {
+                let item = next.trim();
+                if item.is_empty() {
+                    lines.next();
+                    continue;
                 }
+                let Some(value) = item.strip_prefix('-') else {
+                    break;
+                };
+                push_patterns(value, &mut patterns);
+                lines.next();
             }
+        } else if let Some(flow) = rest.strip_prefix('[').and_then(|r| r.strip_suffix(']')) {
+            push_patterns(flow, &mut patterns);
+        } else {
+            push_patterns(rest, &mut patterns);
         }
     }
+    patterns
+}
 
-    if patterns.is_empty() {
-        None
-    } else {
-        Some(patterns)
+/// Splits a comma-separated value at commas outside `{...}` brace groups,
+/// so `src/*.{ts,tsx}` stays one pattern, and unquotes each part.
+fn push_patterns(value: &str, patterns: &mut Vec<String>) {
+    let mut depth = 0usize;
+    let mut start = 0;
+    let mut parts = Vec::new();
+    for (index, ch) in value.char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                parts.push(&value[start..index]);
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&value[start..]);
+    for part in parts {
+        let part = part.trim().trim_matches('"').trim_matches('\'').trim();
+        if !part.is_empty() {
+            patterns.push(part.to_string());
+        }
     }
 }
 
@@ -396,6 +470,9 @@ fn glob_matches(pattern: &str, path: &str) -> bool {
 
     path.contains(pattern.trim_matches('*'))
 }
+
+#[path = "rule_discovery_claude.rs"]
+mod claude_scoped;
 
 fn blake3_short(content: &str) -> String {
     let hash = blake3::hash(content.as_bytes());
@@ -665,6 +742,239 @@ mod tests {
         );
     }
 
+    /// A project tree for the Claude tests; returns the canonical root.
+    fn claude_project(files: &[(&str, &str)]) -> (tempfile::TempDir, String) {
+        let directory = tempfile::tempdir().expect("project");
+        let root = directory.path().canonicalize().expect("canonical root");
+        for (name, content) in files {
+            let path = root.join(name);
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("dirs");
+            std::fs::write(path, content).expect("file");
+        }
+        let root = root.to_str().expect("utf-8 root").to_owned();
+        (directory, root)
+    }
+
+    fn claude_read(root: &str, file: &str) -> String {
+        rules_suffix_for_read(&format!("{root}/{file}"), root, "claude-code")
+    }
+
+    /// Claude Code loads a subdirectory's CLAUDE.md only when its native Read
+    /// touches a file there. In replace mode lean-ctx delivers it, once, and
+    /// never the root CLAUDE.md Claude Code already loaded at launch.
+    #[test]
+    fn claude_gets_the_nested_claude_md_once_and_never_the_root_one() {
+        let _data = isolated(INJECTING);
+        let _community = crate::core::policy::runtime::TestPolicyOverride::set(None);
+        let _injection = crate::test_env::EnvVarGuard::set("LEAN_CTX_RULES_INJECTION", "shared");
+        let (_directory, root) = claude_project(&[
+            ("CLAUDE.md", "Root launch rule.\n"),
+            ("AGENTS.md", "Root agents rule.\n"),
+            ("src/CLAUDE.md", "Nested source rule.\n"),
+            ("src/CLAUDE.local.md", "Nested local note.\n"),
+            ("src/main.rs", "fn main() {}\n"),
+            ("docs/guide.md", "# Guide\n"),
+        ]);
+
+        reset_injection_cache();
+        let first = claude_read(&root, "src/main.rs");
+        assert!(
+            first.contains("[From: src/CLAUDE.md]\nNested source rule."),
+            "{first:?}"
+        );
+        assert!(first.contains("[From: src/CLAUDE.local.md]"), "{first:?}");
+        assert!(
+            first.find("src/CLAUDE.md]").unwrap() < first.find("src/CLAUDE.local.md]").unwrap(),
+            "CLAUDE.local.md comes last per directory: {first:?}"
+        );
+        for launch_time in [
+            "Root launch rule.",
+            "Root agents rule.",
+            "[From: CLAUDE.md]",
+        ] {
+            assert!(!first.contains(launch_time), "{launch_time}: {first:?}");
+        }
+        assert!(
+            claude_read(&root, "src/main.rs").is_empty(),
+            "injected once"
+        );
+        assert!(
+            claude_read(&root, "docs/guide.md").is_empty(),
+            "other subtree"
+        );
+    }
+
+    /// `.claude/rules` with `paths:` load when a matching file is read: the
+    /// YAML list, the scalar and the comma-separated forms, brace expansion,
+    /// and nothing for unscoped root rules or non-matching files.
+    #[test]
+    fn claude_gets_path_scoped_rules_in_every_paths_form() {
+        let _data = isolated(INJECTING);
+        let _community = crate::core::policy::runtime::TestPolicyOverride::set(None);
+        let _injection = crate::test_env::EnvVarGuard::set("LEAN_CTX_RULES_INJECTION", "shared");
+        let (_directory, root) = claude_project(&[
+            (
+                ".claude/rules/api.md",
+                "---\npaths:\n  - \"src/api/**/*.{ts,tsx}\"\n  - 'lib/**/*.ts'\n---\nList rule.\n",
+            ),
+            (
+                ".claude/rules/scalar.md",
+                "---\npaths: \"*.tsx\"\n---\nScalar rule.\n",
+            ),
+            (
+                ".claude/rules/nested/flow.md",
+                "---\npaths: [\"src/api/*.ts\", \"tests/**\"]\n---\nFlow rule.\n",
+            ),
+            (
+                ".claude/rules/other.md",
+                "---\npaths:\n  - \"docs/**\"\n---\nDocs rule.\n",
+            ),
+            (".claude/rules/always.md", "Unscoped launch rule.\n"),
+            ("src/api/deep/view.tsx", "export {}\n"),
+            ("src/api/handler.ts", "export {}\n"),
+            ("src/main.py", "pass\n"),
+        ]);
+
+        reset_injection_cache();
+        let tsx = claude_read(&root, "src/api/deep/view.tsx");
+        assert!(tsx.contains("List rule."), "{tsx:?}");
+        assert!(tsx.contains("Scalar rule."), "{tsx:?}");
+        for absent in ["Flow rule.", "Docs rule.", "Unscoped launch rule."] {
+            assert!(!tsx.contains(absent), "{absent}: {tsx:?}");
+        }
+
+        let ts = claude_read(&root, "src/api/handler.ts");
+        assert!(
+            ts.contains("[From: .claude/rules/nested/flow.md]"),
+            "{ts:?}"
+        );
+        assert!(!ts.contains("List rule."), "already injected: {ts:?}");
+
+        assert!(claude_read(&root, "src/main.py").is_empty());
+    }
+
+    /// The suffix is a function of the files (#498): same project, same
+    /// bytes, rule files in path order.
+    #[test]
+    fn claude_rules_suffix_is_deterministic() {
+        let _data = isolated(INJECTING);
+        let _community = crate::core::policy::runtime::TestPolicyOverride::set(None);
+        let _injection = crate::test_env::EnvVarGuard::set("LEAN_CTX_RULES_INJECTION", "shared");
+        let mut files: Vec<(String, String)> = (0..12)
+            .map(|i| {
+                (
+                    format!(".claude/rules/r{i:02}.md"),
+                    format!("---\npaths: \"**/*.rs\"\n---\nRule {i}.\n"),
+                )
+            })
+            .collect();
+        files.push(("crates/a/CLAUDE.md".into(), "Crate rule.\n".into()));
+        files.push(("crates/a/src/lib.rs".into(), "\n".into()));
+        let files: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(a, b)| (a.as_str(), b.as_str()))
+            .collect();
+        let (_directory, root) = claude_project(&files);
+
+        reset_injection_cache();
+        let first = claude_read(&root, "crates/a/src/lib.rs");
+        reset_injection_cache();
+        claude_scoped::reset_cache();
+        let second = claude_read(&root, "crates/a/src/lib.rs");
+        assert!(!first.is_empty());
+        assert_eq!(first, second);
+        let positions: Vec<usize> = (0..12)
+            .filter_map(|i| first.find(&format!("Rule {i}.")))
+            .collect();
+        assert!(positions.windows(2).all(|w| w[0] < w[1]), "{first:?}");
+        assert!(
+            first.find("Rule 11.") < first.find("Crate rule."),
+            "root rules first: {first:?}"
+        );
+        assert!(
+            suffix_tokens(&first) <= MAX_RULES_SUFFIX_TOKENS,
+            "{first:?}"
+        );
+    }
+
+    /// With no CLAUDE.md at the root, Claude Code reads AGENTS.md and loads a
+    /// subdirectory's AGENTS.md lazily; nested `.claude/rules` are lazy too.
+    #[test]
+    fn claude_in_agents_md_mode_gets_the_nested_agents_md_and_nested_rules() {
+        let _data = isolated(INJECTING);
+        let _community = crate::core::policy::runtime::TestPolicyOverride::set(None);
+        let _injection = crate::test_env::EnvVarGuard::set("LEAN_CTX_RULES_INJECTION", "shared");
+        let (_directory, root) = claude_project(&[
+            ("AGENTS.md", "Root agents rule.\n"),
+            ("pkg/AGENTS.md", "Package agents rule.\n"),
+            ("pkg/.claude/rules/style.md", "Package style rule.\n"),
+            (
+                "pkg/.claude/rules/go.md",
+                "---\npaths: \"*.go\"\n---\nGo rule.\n",
+            ),
+            ("pkg/main.rs", "fn main() {}\n"),
+        ]);
+
+        reset_injection_cache();
+        let suffix = claude_read(&root, "pkg/main.rs");
+        assert!(suffix.contains("Package agents rule."), "{suffix:?}");
+        assert!(suffix.contains("Package style rule."), "{suffix:?}");
+        assert!(!suffix.contains("Root agents rule."), "{suffix:?}");
+        assert!(!suffix.contains("Go rule."), "{suffix:?}");
+    }
+
+    /// Files under `<root>/.claude` are the root's own configuration: reading
+    /// one must not re-inject the launch-time `.claude/CLAUDE.md` (or
+    /// `.claude/AGENTS.md`), while root path-scoped rules still apply.
+    #[test]
+    fn claude_reading_inside_dot_claude_does_not_reinject_launch_files() {
+        let _data = isolated(INJECTING);
+        let _community = crate::core::policy::runtime::TestPolicyOverride::set(None);
+        let _injection = crate::test_env::EnvVarGuard::set("LEAN_CTX_RULES_INJECTION", "shared");
+        let (_directory, root) = claude_project(&[
+            (".claude/CLAUDE.md", "Root launch rule.\n"),
+            (".claude/AGENTS.md", "Root agents rule.\n"),
+            (".claude/settings.json", "{}\n"),
+            (".claude/agents/reviewer.md", "Reviewer.\n"),
+            (
+                ".claude/rules/json.md",
+                "---\npaths: \"*.json\"\n---\nJson rule.\n",
+            ),
+        ]);
+
+        reset_injection_cache();
+        let settings = claude_read(&root, ".claude/settings.json");
+        assert!(!settings.contains("Root launch rule."), "{settings:?}");
+        assert!(!settings.contains("Root agents rule."), "{settings:?}");
+        assert!(settings.contains("Json rule."), "{settings:?}");
+        assert!(claude_read(&root, ".claude/agents/reviewer.md").is_empty());
+        assert!(claude_read(&root, ".claude/rules/json.md").is_empty());
+    }
+
+    #[test]
+    fn frontmatter_patterns_read_every_paths_form() {
+        let list = "---\npaths:\n  - \"src/**/*.{ts,tsx}\"\n\n  - lib/*.ts\nother: x\n---\n";
+        assert_eq!(
+            frontmatter_patterns(list, &["paths"]),
+            vec!["src/**/*.{ts,tsx}", "lib/*.ts"]
+        );
+        let scalar = "---\npaths: \"src/*.{ts,tsx}, docs/**\"\n---\n";
+        assert_eq!(
+            frontmatter_patterns(scalar, &["paths"]),
+            vec!["src/*.{ts,tsx}", "docs/**"]
+        );
+        let flow = "---\npaths: ['a/*.rs', \"b/**\"]\n---\n";
+        assert_eq!(
+            frontmatter_patterns(flow, &["paths"]),
+            vec!["a/*.rs", "b/**"]
+        );
+        assert!(frontmatter_patterns("---\npathsx: a\n---\n", &["paths"]).is_empty());
+        assert_eq!(
+            extract_globs("---\npaths:\n  - \"*.rs\"\n---\n"),
+            Some(vec!["*.rs".to_string()])
+        );
+    }
+
     #[test]
     fn glob_matches_extension() {
         assert!(glob_matches("*.rs", "src/main.rs"));
@@ -707,6 +1017,8 @@ mod tests {
 
     #[test]
     fn format_suffix_empty_when_no_rules() {
+        // The dedup set is process-wide: serialize with the other rule tests.
+        let _lock = crate::core::data_dir::test_env_lock();
         reset_injection_cache();
         let suffix = rules_suffix_for_read("/nonexistent/file.rs", "/nonexistent", "cursor");
         assert!(suffix.is_empty(), "{suffix:?}");
@@ -714,6 +1026,8 @@ mod tests {
 
     #[test]
     fn dedup_prevents_reinjection() {
+        // The dedup set is process-wide: serialize with the other rule tests.
+        let _lock = crate::core::data_dir::test_env_lock();
         reset_injection_cache();
         let key = "test:abc12345";
         assert!(!already_injected(key));
@@ -780,6 +1094,8 @@ mod tests {
 
     #[test]
     fn rules_suffix_completes_within_budget() {
+        // The dedup set is process-wide: serialize with the other rule tests.
+        let _lock = crate::core::data_dir::test_env_lock();
         reset_injection_cache();
         let start = std::time::Instant::now();
         for _ in 0..100 {
@@ -796,6 +1112,8 @@ mod tests {
 
     #[test]
     fn real_project_overhead_acceptable() {
+        // The dedup set is process-wide: serialize with the other rule tests.
+        let _lock = crate::core::data_dir::test_env_lock();
         reset_injection_cache();
         let manifest = env!("CARGO_MANIFEST_DIR");
         // The repository root: this crate sits at rust/crates/lean-ctx-engine-ext.

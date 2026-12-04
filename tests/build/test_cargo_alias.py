@@ -14,10 +14,12 @@ class CargoAliasTests(unittest.TestCase):
     def test_crate_config_carries_only_the_fast_alias(self):
         config = tomllib.loads(CRATE_CONFIG.read_text(encoding="utf-8"))
         # No [build] section: a job budget here would override every
-        # developer's own Cargo settings. The one target section links the
-        # MSVC runtime statically (#2178).
+        # developer's own Cargo settings. One target section links the
+        # MSVC runtime statically (#2178); the Unix runner starts every test
+        # and `cargo run` binary under umask 077, and does nothing else.
         self.assertEqual(set(config), {"alias", "target"})
-        self.assertEqual(set(config["target"]), {"x86_64-pc-windows-msvc"})
+        self.assertEqual(set(config["target"]), {"x86_64-pc-windows-msvc", "cfg(unix)"})
+        self.assertEqual(config["target"]["cfg(unix)"], {"runner": ["sh", "-c", 'umask 077 && exec "$0" "$@"']})
         self.assertIn("--profile dev-fast", config["alias"]["fast"])
         root_config = ROOT / ".cargo/config.toml"
         if root_config.is_file():  # private line only; never exported

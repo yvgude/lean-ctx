@@ -261,11 +261,32 @@ lint:
     # (`new_paths`); blocking, Python only, under a second. The full export
     # audit stays in v4-provenance (main, schedules).
     - python3 -I scripts/derivations.py write-publish-manifest --check
+    # Agent rules turned into checks (p5 !747; diff against
+    # $CI_MERGE_REQUEST_DIFF_BASE_SHA, a few seconds). Guarded until !747 lands.
+    - if test -f scripts/check-agent-rules.sh; then bash scripts/check-agent-rules.sh; fi
     # The delivery evidence pins the digests of release.yml and the other
     # publish sources; blocking, Python only, milliseconds. Run here too so
     # a workflow change refreshes the pin in its own MR, not first in the
     # post-merge v4-provenance or the tagged release run (3.12.8, !568).
     - python3 -I scripts/verify-delivery-evidence.py docs/contracts/delivery-evidence-v1.json --root .
+    # Third-party notices inputs, blocking. --check-inputs (Python only,
+    # milliseconds, no cargo metadata) re-hashes the pinned inputs of
+    # legal/third-party-assets.toml (Cargo.lock, SBOM, npm lock), the asset
+    # coverage and legal/third-party-notices-approval.toml: 3.12.13 cut a
+    # release with an invalid approval TOML, and p5 !745 changed the npm lock
+    # without re-pinning it; both passed the MR pipeline and failed later
+    # (exported-tree license gate, Weave land-time unittest). When an input of
+    # the notices changed, the full --check also runs: it needs the crate
+    # sources for `cargo metadata --offline`, so only then fetch them, into a
+    # CARGO_HOME inside the checkout that the next job's git clean removes.
+    - python3 -I scripts/generate-third-party-notices.py --root . --check-inputs
+    - |
+      notice_base="${CI_MERGE_REQUEST_DIFF_BASE_SHA:-$(git rev-parse HEAD^1)}"
+      if git diff --name-only "$notice_base" HEAD | grep -Eq '(^|/)Cargo\.(lock|toml)$|^packages/pi-lean-ctx/package-lock\.json$|^legal/|^SBOM\.cdx\.json$|^THIRD_PARTY_NOTICES$|^scripts/generate-third-party-notices\.py$|^rust/crates/vendor/|^packages/pi-lean-ctx/extensions/vendor/'; then
+        echo "lint: a third-party notices input changed; running the full generator check"
+        CARGO_HOME="$CI_PROJECT_DIR/rust/target/lint-cargo-home" cargo fetch --locked --manifest-path rust/Cargo.toml
+        CARGO_HOME="$CI_PROJECT_DIR/rust/target/lint-cargo-home" python3 -I scripts/generate-third-party-notices.py --root . --check
+      fi
     - |
       # public-api and change-class: informational, they never block (both
       # jobs are allow_failure on branches), so a failure here is a warning
@@ -1157,6 +1178,11 @@ v4-runtime:
           # scripts/preflight.sh. Its exit code is kept, not fatal here: the
           # rustdoc and generated-reference checks and the warm-farm publish
           # still run, and the last script step of the job fails on it.
+          # It caught p5 !737 (Windows-only dead code) in the first scheduled
+          # run after the land (pipeline 17395, 03.12. 12:12Z), but 3.12.12 had
+          # been cut at ~09:30Z: a release cut must wait for this check on its
+          # exact sha (scripts/ci/release_rehearsal.py
+          # --require-scheduled-pipeline, see release-rehearsal).
           ci_win_check=false
           case "$CI_PIPELINE_SOURCE:${CI_COMMIT_BRANCH:-}" in schedule:*|api:weave-bisect/*) ci_win_check=true;; esac
           if test "$ci_win_check" = true; then
@@ -1800,6 +1826,68 @@ v4-provenance:
     paths:
       - ip-provenance-gitlab-report.json
       - history-delta-gitlab-report.json
+
+# Release rehearsal (owner "optimiere alles", 04.12.): every gate a release
+# cut depends on, on main, every 6 hours, without publishing. 3.12.12 and
+# 3.12.13 each found a blocker only after the release branch was cut (a yanked
+# crate: GitHub cargo-deny; an invalid notices approval TOML: license policy
+# on the exported tree; npm advisories: Dependabot), and each cost a
+# re-export, a new notices approval and a full GitHub CI run.
+# scripts/ci/release_rehearsal.py holds the steps (export, projections and
+# staging verify, export-secret-gate, community source layout, license policy
+# on the export, the release-strict audit as information, derivations,
+# notices --check, cargo-deny, npm audit high+), so the release hub runs the
+# same script on the candidate commit before cutting, with
+# --require-scheduled-pipeline: the Windows -Dwarnings cross-check stays in
+# v4-runtime of this pipeline (no second compile here), and the cut waits for
+# it on the exact sha (p5 !737 was cut before its first scheduled run failed
+# on Windows dead code). Python plus `cargo fetch`, no compilation: light
+# runner, the crate cache of v4-provenance (pull only). By hand: play the
+# schedule, or run a main pipeline (web or API) with RELEASE_REHEARSAL=1.
+release-rehearsal:
+  extends: .flake-retry
+  stage: verify
+  image:
+    name: lean-ctx-ci-rust:9486500f0622
+    pull_policy: if-not-present
+  tags: [light]
+  timeout: 20 minutes
+  interruptible: false
+  rules:
+    - if: '($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $RELEASE_REHEARSAL == "1" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+      interruptible: false
+    - !reference [.schedule-only, rules]
+  needs: []
+  cache: !reference [v4-provenance, cache]
+  variables:
+    CARGO_HOME: "$CI_PROJECT_DIR/rust/target/ci-cargo-home"
+    # The official release binary, checksum-pinned, as GitHub's deny job.
+    DENY_VERSION: "0.19.6"
+    DENY_SHA256: 0021d321c781f0159a150ca308859ad93ccce64a887b22ad2e129f096a8a2c07
+  before_script:
+    - !reference [v4-provenance, before_script]
+    - |
+      archive="cargo-deny-${DENY_VERSION}-x86_64-unknown-linux-musl.tar.gz"
+      deny_dir="$(mktemp -d)"
+      curl --fail --silent --show-error --location --retry 3 -o "$deny_dir/$archive" \
+        "https://github.com/EmbarkStudios/cargo-deny/releases/download/${DENY_VERSION}/${archive}"
+      echo "${DENY_SHA256}  $deny_dir/$archive" | sha256sum --check --strict
+      tar -xzf "$deny_dir/$archive" -C "$deny_dir" --strip-components=1
+      install -D -m 0755 "$deny_dir/cargo-deny" "$CARGO_HOME/bin/cargo-deny"
+      rm -rf "$deny_dir"
+  script:
+    - test "$(git rev-parse --is-shallow-repository)" = "false"
+    - python3 -I scripts/ci/release_rehearsal.py --in-place --commit HEAD --work "$CI_PROJECT_DIR/release-rehearsal" --cargo-deny "$CARGO_HOME/bin/cargo-deny"
+  after_script:
+    - rm -rf /tmp/cargo-registry-src.*
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths:
+      - release-rehearsal/release-rehearsal.json
+      - release-rehearsal/logs/
+      - release-rehearsal/export-secret-gate.json
+      - release-rehearsal/ip-provenance-release-strict.json
 
 # Public-API snapshots (Integration Engine W1b-01): scripts/public-api-snapshot
 # writes one file per workspace crate for the diff base (the MR diff base, else

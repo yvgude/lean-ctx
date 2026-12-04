@@ -221,6 +221,7 @@ new_paths = [
   "rust/crates/lean-ctx-engine-ext/src/core/repomap/ranking.rs",
   "rust/crates/lean-ctx-engine-ext/src/core/route_extractor.rs",
   "rust/crates/lean-ctx-engine-ext/src/core/rule_discovery.rs",
+  "rust/crates/lean-ctx-engine-ext/src/core/rule_discovery_claude.rs",
   "rust/crates/lean-ctx-engine-ext/src/core/sandbox.rs",
   "rust/crates/lean-ctx-engine-ext/src/core/sandbox_landlock.rs",
   "rust/crates/lean-ctx-engine-ext/src/core/sandbox_seatbelt.rs",
@@ -681,8 +682,12 @@ new_paths = [
   "rust/src/shell/containment/starter.rs",
   "rust/src/shell/containment/tests.rs",
   "rust/src/shell/containment/wire.rs",
+  "scripts/check-agent-rules.sh",
+  "scripts/check-cfg-gated-helpers.py",
   "scripts/check-crate-version-bumps.py",
   "scripts/ci/postmerge_bisect.py",
+  "scripts/dev/cargo-test-expect.py",
+  "scripts/dev/push-merge-only.sh",
   "scripts/eccp-envelope",
   "scripts/agent_tools_compatibility.py",
   "scripts/check-capabilities.py",
@@ -700,6 +705,7 @@ new_paths = [
   "rust/crates/lean-ctx-shell-policy/tests/main.rs",
   "scripts/check-local-free.py",
   "scripts/homebrew-formula.py",
+  "scripts/tests/test_check_cfg_gated_helpers.py",
   "scripts/tests/test_check_crate_version_bumps.py",
   "scripts/tests/test_homebrew_formula.py",
   "scripts/tests/test_postmerge_bisect.py",
@@ -3457,6 +3463,11 @@ new_paths = [
   # Pi extension default prompt guidance toward ctx_* tools (activation plan #7; own work, Apache-2.0).
   "packages/pi-lean-ctx/extensions/guidance.ts",
   "packages/pi-lean-ctx/test/guidance.test.ts",
+  # Early aarch64-musl release-build probe and its drift check against
+  # release.yml (v3.12.12 OOM; own work, Apache-2.0).
+  ".github/workflows/release-probe.yml",
+  "scripts/check-release-probe-sync.py",
+  "scripts/tests/test_check_release_probe_sync.py",
 ]
 
 # Public paths the export no longer carries: each one is a feature sunset with
@@ -5802,6 +5813,9 @@ exclude = [
   "scripts/tests/test_mr_quick.py",
   "scripts/ci/warm_farm.py",
   "scripts/tests/test_warm_farm.py",
+  # The private mirror's release rehearsal (ci/gitlab-ci.yml release-rehearsal;
+  # the release hub runs it before cutting a release branch).
+  "scripts/ci/release_rehearsal.py",
   # The private mirror's test-level selection (ci/gitlab-ci.yml
   # test-coverage-map and mr-quick, P5_TEST_SELECT).
   "rust/.config/nextest-coverage.sh",
@@ -5831,6 +5845,9 @@ exclude = [
   # CHANGELOG.md in the private mirror before a release is exported.
   "scripts/changelog-fragments.py",
   "scripts/tests/test_changelog_fragments.py",
+  # The hub's scripted private -> GitHub release export (names private
+  # paths, remotes and the owner-gated push/tag commands).
+  "scripts/release/**",
   # Internal delivery skill for agents (group B of O2).
   "skills/leanctx-gateway-delivery/**",
   "scripts/v4-cutover.sh",
@@ -5855,7 +5872,7 @@ forbidden_prefixes = [
 # the canonical registry changes (scripts/check-capabilities.py checks the pin).
 [[generated]]
 path = "product/capabilities.toml"
-sha256 = "778fc26f6ee2dffc194cb8f87e8ad62c8979d11e13abebb27469dac0b5e84d4c"
+sha256 = "9d0c37034089f67cd2e2f02b37d44c966eff2c25ba5e1f7b03d3d62f0443d4aa"
 required = true
 
 # The public capability matrix: after the registry projection above,

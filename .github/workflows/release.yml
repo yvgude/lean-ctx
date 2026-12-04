@@ -355,6 +355,10 @@ jobs:
           - target: aarch64-unknown-linux-musl
             os: ubuntu-22.04-arm
             musl: true
+            # v3.12.12: three runs in a row lost this runner in the fat-LTO
+            # build (16 GB RAM); see the "Add swap" step.
+            cargo_jobs: 1
+            swap_gb: 16
             wheel_distribution: thinkery-leanctx-engine
             wheel_platform: musllinux_1_2_aarch64
 
@@ -432,6 +436,28 @@ jobs:
               output.writelines(f"{name}={value}\n" for name, value in zip(names, values))
           print("Production runtime channel configured from repository variables")
           PY
+
+      # The fat-LTO, codegen-units=1 release build of the engine peaks near
+      # the 16 GB of an ubuntu-22.04-arm runner. For v3.12.12 the
+      # aarch64-musl build lost its runner three times (a shutdown signal,
+      # exit 143, while compiling lean-ctx-server; then "lost communication
+      # ... starves it for CPU/Memory"), while v3.12.11 built in 16 min on the
+      # same config. Swap turns that peak into a slowdown instead of a killed
+      # runner (the same fix as ci.yml's test job), and `cargo_jobs: 1` keeps
+      # other crates from compiling beside the big ones. The release profile
+      # is unchanged, so the binary stays comparable.
+      - name: Add swap
+        if: runner.os == 'Linux' && matrix.swap_gb
+        shell: bash
+        run: |
+          sudo swapoff -a || true
+          sudo rm -f /mnt/swapfile
+          sudo fallocate -l "${{ matrix.swap_gb }}G" /mnt/swapfile
+          sudo chmod 600 /mnt/swapfile
+          sudo mkswap /mnt/swapfile >/dev/null
+          sudo swapon /mnt/swapfile
+          free -h
+          df -h / /mnt
 
       - name: Install musl tools
         if: matrix.musl == true && matrix.zig != true
@@ -552,6 +578,7 @@ jobs:
         shell: bash
         env:
           MACOSX_DEPLOYMENT_TARGET: ${{ matrix.macos_deployment_target }}
+          CARGO_BUILD_JOBS: ${{ matrix.cargo_jobs || env.CARGO_BUILD_JOBS }}
         run: |
           features="${{ matrix.cargo_features }}"
           feature_args=()

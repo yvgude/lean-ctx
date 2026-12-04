@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use std::sync::OnceLock;
+use std::sync::{Arc, PoisonError, RwLock};
 use tiktoken_rs::CoreBPE;
 
 // ── Tokenizer Families ─────────────────────────────────────
@@ -64,34 +64,80 @@ pub fn detect_tokenizer(client_name: &str) -> TokenizerFamily {
 
 // ── Tokenizer Instances ────────────────────────────────────
 
-static BPE_O200K: OnceLock<Option<CoreBPE>> = OnceLock::new();
-static BPE_CL100K: OnceLock<Option<CoreBPE>> = OnceLock::new();
-
-fn get_bpe_o200k() -> Option<&'static CoreBPE> {
-    BPE_O200K
-        .get_or_init(|| {
-            tiktoken_rs::o200k_base()
-                .inspect_err(|e| tracing::error!("failed to load o200k_base tokenizer: {e}"))
-                .ok()
-        })
-        .as_ref()
+/// One tokenizer, loaded on first use and dropped again by
+/// [`release_tokenizers`] (#2291). o200k_base alone holds ~49 MB of heap and
+/// cl100k_base ~12 MB; held in a `OnceLock` they stayed resident (and, once
+/// idle, in swap) for the whole life of every `lean-ctx mcp` process, even
+/// after the idle release had dropped everything else.
+enum BpeSlot {
+    Unloaded,
+    Loaded(Arc<CoreBPE>),
+    /// Loading failed once: keep the estimate instead of retrying per call.
+    Failed,
 }
 
-fn get_bpe_cl100k() -> Option<&'static CoreBPE> {
-    BPE_CL100K
-        .get_or_init(|| {
-            tiktoken_rs::cl100k_base()
-                .inspect_err(|e| tracing::error!("failed to load cl100k_base tokenizer: {e}"))
-                .ok()
-        })
-        .as_ref()
+static BPE_O200K: RwLock<BpeSlot> = RwLock::new(BpeSlot::Unloaded);
+static BPE_CL100K: RwLock<BpeSlot> = RwLock::new(BpeSlot::Unloaded);
+
+fn load_slot<E: std::fmt::Display>(
+    slot: &RwLock<BpeSlot>,
+    name: &str,
+    load: fn() -> Result<CoreBPE, E>,
+) -> Option<Arc<CoreBPE>> {
+    match &*slot.read().unwrap_or_else(PoisonError::into_inner) {
+        BpeSlot::Loaded(bpe) => return Some(Arc::clone(bpe)),
+        BpeSlot::Failed => return None,
+        BpeSlot::Unloaded => {}
+    }
+    let mut guard = slot.write().unwrap_or_else(PoisonError::into_inner);
+    // another thread may have loaded it between the two locks
+    match &*guard {
+        BpeSlot::Loaded(bpe) => return Some(Arc::clone(bpe)),
+        BpeSlot::Failed => return None,
+        BpeSlot::Unloaded => {}
+    }
+    match load() {
+        Ok(bpe) => {
+            let bpe = Arc::new(bpe);
+            *guard = BpeSlot::Loaded(Arc::clone(&bpe));
+            Some(bpe)
+        }
+        Err(e) => {
+            tracing::error!("failed to load {name} tokenizer: {e}");
+            *guard = BpeSlot::Failed;
+            None
+        }
+    }
 }
 
-fn bpe_for_family(family: TokenizerFamily) -> Option<&'static CoreBPE> {
+fn get_bpe_o200k() -> Option<Arc<CoreBPE>> {
+    load_slot(&BPE_O200K, "o200k_base", tiktoken_rs::o200k_base)
+}
+
+fn get_bpe_cl100k() -> Option<Arc<CoreBPE>> {
+    load_slot(&BPE_CL100K, "cl100k_base", tiktoken_rs::cl100k_base)
+}
+
+fn bpe_for_family(family: TokenizerFamily) -> Option<Arc<CoreBPE>> {
     match family {
         TokenizerFamily::O200kBase | TokenizerFamily::Gemini => get_bpe_o200k(),
         TokenizerFamily::Cl100k | TokenizerFamily::Llama => get_bpe_cl100k(),
     }
+}
+
+/// Drops the loaded tokenizers; the next count or encode loads them again
+/// (~0.1–0.3 s). Calls in flight keep their own handle until they finish.
+/// Returns how many tokenizers were dropped. For an idle process (#2291).
+pub fn release_tokenizers() -> usize {
+    let mut dropped = 0;
+    for slot in [&BPE_O200K, &BPE_CL100K] {
+        let mut guard = slot.write().unwrap_or_else(PoisonError::into_inner);
+        if matches!(*guard, BpeSlot::Loaded(_)) {
+            *guard = BpeSlot::Unloaded;
+            dropped += 1;
+        }
+    }
+    dropped
 }
 
 const CHARS_PER_TOKEN_ESTIMATE: f64 = 3.5;
@@ -406,6 +452,34 @@ mod tests {
         let cl100k = count_tokens_for(text, TokenizerFamily::Cl100k);
         assert!(o200k > 0);
         assert!(cl100k > 0);
+    }
+
+    #[test]
+    fn released_tokenizers_reload_with_the_same_counts() {
+        let _lock = token_test_lock();
+        reset_cache();
+        let text = "fn main() { println!(\"hello\"); }";
+        let before = encode_tokens_for(text, TokenizerFamily::O200kBase);
+        let before_cl = encode_tokens_for(text, TokenizerFamily::Cl100k);
+        assert!(!before.is_empty());
+
+        let held = bpe_for_family(TokenizerFamily::O200kBase).unwrap();
+        // only this test releases; other tests may reload in parallel, so
+        // only the first count is exact
+        assert_eq!(
+            release_tokenizers(),
+            2,
+            "both loaded tokenizers are dropped"
+        );
+        // a handle taken before the release stays usable
+        assert_eq!(held.encode_with_special_tokens(text), before);
+
+        assert_eq!(encode_tokens_for(text, TokenizerFamily::O200kBase), before);
+        assert_eq!(encode_tokens_for(text, TokenizerFamily::Cl100k), before_cl);
+        assert!(!Arc::ptr_eq(
+            &held,
+            &bpe_for_family(TokenizerFamily::O200kBase).unwrap()
+        ));
     }
 
     #[test]

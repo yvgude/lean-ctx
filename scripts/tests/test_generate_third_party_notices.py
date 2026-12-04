@@ -371,5 +371,108 @@ class GeneratorUnitTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
 
 
+class ApprovalRecordTests(unittest.TestCase):
+    APPROVED = b"# LeanCTX third-party notices\nStatus: GENERATED AND APPROVED\nbody\n"
+    PENDING = b"# LeanCTX third-party notices\nStatus: GENERATED - PENDING APPROVAL\nbody\n"
+
+    def _record(self, digest: str, **overrides: str) -> str:
+        fields = {
+            "schema": GEN.APPROVAL_SCHEMA,
+            "approved_content_sha256": digest,
+            "approving_owner": "Owner",
+            "approval_evidence": "Owner approval of the generated notices",
+            "approved_at": "2026-12-04",
+        }
+        fields.update(overrides)
+        return "".join(f'{key} = "{value}"\n' for key, value in fields.items() if value is not None)
+
+    def _inputs_fixture(self, root: Path) -> None:
+        manifest = _fixture(root)
+        old_lock, old_sbom = _sha(root / "rust/Cargo.lock"), _sha(root / "SBOM.cdx.json")
+        lock = _write(root, "rust/Cargo.lock", 'version = 3\n[[package]]\nname = "fixture"\nversion = "1.0.0"\n')
+        sbom_path = root / "SBOM.cdx.json"
+        sbom_path.write_text(sbom_path.read_text().replace(old_lock, _sha(lock)))
+        text = manifest.read_text().replace(old_lock, _sha(lock)).replace(old_sbom, _sha(sbom_path))
+        manifest.write_text(text)
+        (root / "rust/crates/vendor").mkdir(parents=True)
+        (root / "packages/pi-lean-ctx/extensions/vendor").mkdir(parents=True)
+        _write(root, GEN.NOTICE_PATH, self.APPROVED)
+        _write(root, GEN.APPROVAL_PATH, self._record(hashlib.sha256(self.APPROVED).hexdigest()))
+
+    def test_live_tree_passes_the_cheap_inputs_check(self) -> None:
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), "--root", str(ROOT), "--check-inputs"],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_inputs_check_passes_a_consistent_fixture(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._inputs_fixture(root)
+            GEN._check_inputs(root)
+
+    def test_npm_lock_drift_fails_without_cargo_metadata(self) -> None:
+        # p5 !745: a package-lock.json change without re-pinning npm_lock_sha256
+        # passed the MR pipeline and failed only at land time.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._inputs_fixture(root)
+            lock = root / "packages/pi-lean-ctx/package-lock.json"
+            lock.write_bytes(lock.read_bytes() + b"\n")
+            with mock.patch.object(GEN.subprocess, "run", side_effect=AssertionError("no subprocess")):
+                with self.assertRaisesRegex(GEN.GenerationError, "npm_lock: digest drift"):
+                    GEN._check_inputs(root)
+
+    def test_malformed_toml_fails_the_cheap_lint_check(self) -> None:
+        # 3.12.13: an unescaped quote in approval_evidence produced invalid TOML.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._inputs_fixture(root)
+            record = self._record(hashlib.sha256(self.APPROVED).hexdigest())
+            _write(root, GEN.APPROVAL_PATH, record + 'approval_evidence_2 = "answer "Approve""\n')
+            result = subprocess.run(
+                [sys.executable, str(SCRIPT), "--root", str(root), "--check-inputs"],
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("invalid TOML", result.stderr)
+
+    def test_stale_digest_fails_only_for_the_approved_variant(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write(root, GEN.APPROVAL_PATH, self._record("0" * 64))
+            _write(root, GEN.NOTICE_PATH, self.APPROVED)
+            with self.assertRaisesRegex(GEN.GenerationError, "does not match"):
+                GEN._check_approval(root, self.APPROVED)
+            # A pending notice awaits a new approval; the old record stays valid.
+            GEN._check_approval(root, self.PENDING)
+
+    def test_record_needs_schema_one_approver_and_evidence(self) -> None:
+        digest = hashlib.sha256(self.APPROVED).hexdigest()
+        cases = {
+            "schema": self._record(digest, schema="other/v1"),
+            "approved_content_sha256": self._record("abc"),
+            "exactly one": self._record(digest, approving_counsel="Counsel"),
+            "approval_evidence": self._record(digest, approval_evidence=None),
+            "approved_at": self._record(digest, approved_at=" "),
+        }
+        for expected, record in cases.items():
+            with self.subTest(expected=expected), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                _write(root, GEN.APPROVAL_PATH, record)
+                with self.assertRaisesRegex(GEN.GenerationError, expected):
+                    GEN._check_approval(root, self.APPROVED)
+
+    def test_missing_record_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(GEN.GenerationError, "missing"):
+                GEN._check_approval(Path(tmp), self.PENDING)
+
+
 if __name__ == "__main__":
     unittest.main()

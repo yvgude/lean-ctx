@@ -96,6 +96,9 @@ scripts/test_v4_worktree_audit.py
 tests/delivery/test_v4_cutover.py
 ci/build_pro_linux_arm64.py
 
+# ── Private release automation (hub export to GitHub) ──
+scripts/release/
+
 # cloud_client/ is the Apache verification client, not an entitlement issuer.
 # product/capabilities.toml is its public registry source, also embedded in
 # rust/data/product-capabilities.toml. Both are public-trust-core-runtime in

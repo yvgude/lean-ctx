@@ -1,6 +1,6 @@
 {
   "name": "pi-lean-ctx",
-  "version": "3.12.12",
+  "version": "3.12.13",
   "description": "Pi Coding Agent integration for LeanCTX | OSS, the Context Gateway for AI Systems. Routes supported tools through context selection, controls, and a persistent MCP session.",
   "keywords": [
     "pi-package",
@@ -64,6 +64,9 @@
     "nanoid": "^3.3.18",
     "postcss": "^8.5.23",
     "protobufjs": "^7.6.5",
-    "zod": "^4.6.6"
+    "zod": "^4.6.6",
+    "cross-spawn": "^7.1.2",
+    "minimatch": "11.0.9",
+    "ws": "8.23.0"
   }
 }

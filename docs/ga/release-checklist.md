@@ -276,5 +276,15 @@ mismatch.
   re-run the failed jobs of the same workflow run. Bottles are reproducible, so
   a rerun replaces them on the draft with identical files; it never replaces
   assets of a published release. Do not publish the draft by hand.
+- A red release run or release PR: wait until the run has completed, then
+  re-run only its failed jobs (`gh run rerun <run-id> --failed`). If that
+  rerun hangs, dispatch a fresh run instead of re-running again. Start the
+  Cockpit release only after `release.yml` has created the draft release.
+- `Release probe (aarch64-musl)` (`release-probe.yml`) builds the
+  aarch64-unknown-linux-musl release target, exactly as `release.yml` does,
+  whenever the release workflow, Cargo manifests, lock file or toolchain
+  change on `main`, and on demand. That target ran out of memory three times
+  for v3.12.12. Do not tag while the probe is red for the release commit; run
+  it with `gh workflow run release-probe.yml` when in doubt.
 - For a post-publication integrity incident, use
   [RB-05](runbook-index.md#rb-05-release-integrity-verification-failed).

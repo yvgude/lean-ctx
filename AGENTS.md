@@ -182,8 +182,8 @@ Per-area commands and timings: `rust/CRATE_MAP.md` ("Edit loop by area").
 - Put new CLI, UI, setup and report code in `crates/lean-ctx`. It imports the
   engine as `lean_ctx::…`; engine items it needs must be `pub`. Engine test
   helpers use `#[cfg(any(test, feature = "test-support"))]`, enabled only as a
-  dev-dependency. New files need the SPDX header and a `PUBLISH_MANIFEST.toml`
-  `new_paths` entry.
+  dev-dependency. New files: `scripts/derivations.py write-publish-manifest`
+  writes the `new_paths` entry or names the missing SPDX header (lint: `--check`).
 - Tests: use cargo-nextest for the engine suite
   (`cargo nextest run -p lean-ctx-engine --lib --locked`, ~2.5 min instead of
   ~12 min with libtest) and filter by module while iterating
@@ -197,9 +197,7 @@ Published artifacts and release rehearsals keep the production `--release`
 profile. Do not use `cargo clean` in the normal edit/build loop. Use one shared
 target directory and the configured job budget across worktrees.
 
-Run direct Unix test commands in a subprocess with `umask 077` so temporary
-fixtures stay private; Make, preflight and CI configure this without changing
-the login shell's umask.
+Unix test binaries run under umask 077 (`rust/.cargo/config.toml` runner).
 
 Do not run `lean-ctx stop` before builds or tests. It unloads the user's global
 proxy and daemon even though Cargo writes only to the worktree's target directory.
@@ -321,11 +319,26 @@ GitHub remote must stay clean: only `main` + `cla-signatures` + max 1 active PR 
 - **Before push**: `git ls-remote --heads github | wc -l` — if >3, clean up first.
 - **No branches without PRs** on GitHub. Either open a PR or keep it local.
 
+## Rules that are checks
+
+Recurring corrections live in scripts, not prose. Use them instead of the raw command:
+
+- MR title on GitLab: `scripts/gl mr-title <iid> <title>` keeps the draft state
+  (an undrafted p5/p43 MR lands); `--undraft` only on an explicit go.
+  `scripts/gl api` refuses an undrafting title PUT.
+- Push: `scripts/dev/push-merge-only.sh` refuses force, amend and rebase of a
+  pushed branch (merge-only house rule).
+- Tests on the shared target: `scripts/dev/cargo-test-expect.py -- test …` fails
+  unless every test the diff adds ran and passed (another worktree's binary
+  otherwise gives a fake green).
+- `scripts/check-agent-rules.sh`: compression markers in added lines, and private
+  Rust helpers used only under a `cfg(unix|windows|target_*|test)` they lack
+  (Windows `-D dead-code`).
+
 ## Compression Safety
 
-lean-ctx shadow-mode compresses file reads. Edit tools (StrReplace, Write) can
-write compression omission markers back to disk as literal text. The pre-commit
-hook blocks such commits.
+Edit tools can write compressed reads back to disk as literal markers;
+`.githooks/pre-commit` and `scripts/check-agent-rules.sh` block them.
 
 **If a commit is blocked or a file looks corrupted:**
 ```bash
@@ -394,7 +407,7 @@ cargo clippy --tests -- -D warnings -A clippy::too_many_lines -A clippy::unwrap_
 cargo fmt --check
 ```
 
-Never judge a run by `| tail`: a single red test scrolls past unnoticed.
+Never judge a run by `| tail`; `scripts/dev/cargo-test-expect.py` judges by exit code.
 Before pushing, `PREFLIGHT_BASE=github/main bash scripts/preflight.sh` runs the
 change-aware fast gate (the pre-push hook runs it too).
 
