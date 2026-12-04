@@ -1,0 +1,223 @@
+# SPDX-License-Identifier: Apache-2.0
+name: Release probe (aarch64-musl)
+
+# An early warning for the one release target that runs out of memory: the
+# fat-LTO, codegen-units=1 release build of aarch64-unknown-linux-musl peaks
+# near the 16 GB of an ubuntu-22.04-arm runner. For v3.12.12 it lost its runner
+# three times (~55 min each, "lost communication") and held the tag until
+# release.yml gave the row `cargo_jobs: 1` and 16 GB of swap.
+#
+# This workflow builds ONLY that target, with the same runner, matrix row
+# (read from release.yml at run time), toolchain, swap, musl setup and `cargo build --release --locked` as
+# release.yml's build job, whenever something that changes the build's memory
+# profile lands on main — long before a tag. It uploads, caches and publishes
+# nothing (contents: read, no secrets).
+#
+# The duplicated steps cannot be shared with release.yml (its build job runs a
+# whole matrix behind the release gates; a reusable workflow would drag them
+# in). Instead the `sync` job reads the matrix row from release.yml and fails
+# when any mirrored step differs from release.yml's
+# (scripts/check-release-probe-sync.py; scripts/tests runs it in CI too).
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/release.yml
+      - .github/workflows/release-probe.yml
+      - scripts/check-release-probe-sync.py
+      - Cargo.lock
+      - Cargo.toml
+      - rust/Cargo.lock
+      - rust/**/Cargo.toml
+      - rust-toolchain*
+      - rust/rust-toolchain*
+      - .cargo/**
+      - rust/.cargo/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-probe-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_BUILD_JOBS: "3"
+
+jobs:
+  sync:
+    name: Probe matches release.yml
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.sync.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.11"
+      - name: Compare the probe with release.yml
+        id: sync
+        run: |
+          python -m pip install --quiet 'PyYAML==6.0.2'
+          python scripts/check-release-probe-sync.py --github-output "$GITHUB_OUTPUT"
+
+  probe:
+    name: Build ${{ matrix.target }} (release profile, not published)
+    needs: sync
+    runs-on: ${{ matrix.os }}
+    # v3.12.12 lost the runner after ~55 min; a healthy build takes ~16 min.
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      # The aarch64-musl row of release.yml's build matrix, read from
+      # release.yml itself by the sync job (never a copy).
+      matrix:
+        include: ${{ fromJSON(needs.sync.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
+        with:
+          targets: ${{ matrix.target }}
+
+      # Restores release.yml's dependency cache for this target; never saves
+      # (that stays release.yml's, so the probe cannot change the release).
+      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+        with:
+          workspaces: rust -> target
+          key: release-profile-${{ matrix.artifact || matrix.target }}
+          save-if: false
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.11"
+
+      - name: Configure optional production runtime channel
+        shell: bash
+        env:
+          LEANCTX_PRODUCTION_RUNTIME_CHANNEL_URL: ${{ vars.LEANCTX_PRODUCTION_RUNTIME_CHANNEL_URL }}
+          LEANCTX_PRODUCTION_RUNTIME_CHANNEL_SIGNATURE_URL: ${{ vars.LEANCTX_PRODUCTION_RUNTIME_CHANNEL_SIGNATURE_URL }}
+          LEANCTX_PRODUCTION_RUNTIME_CHANNEL_ROOT_KEY_HEX: ${{ vars.LEANCTX_PRODUCTION_RUNTIME_CHANNEL_ROOT_KEY_HEX }}
+          LEANCTX_PRODUCTION_COCKPIT_CHANNEL_URL: ${{ vars.LEANCTX_PRODUCTION_COCKPIT_CHANNEL_URL }}
+          LEANCTX_PRODUCTION_COCKPIT_CHANNEL_SIGNATURE_URL: ${{ vars.LEANCTX_PRODUCTION_COCKPIT_CHANNEL_SIGNATURE_URL }}
+        run: |
+          python - <<'PY'
+          import os, re
+          from urllib.parse import urlsplit
+          names = (
+              "LEANCTX_PRODUCTION_RUNTIME_CHANNEL_URL",
+              "LEANCTX_PRODUCTION_RUNTIME_CHANNEL_SIGNATURE_URL",
+              "LEANCTX_PRODUCTION_RUNTIME_CHANNEL_ROOT_KEY_HEX",
+          )
+          cockpit = (
+              "LEANCTX_PRODUCTION_COCKPIT_CHANNEL_URL",
+              "LEANCTX_PRODUCTION_COCKPIT_CHANNEL_SIGNATURE_URL",
+          )
+          values = [os.environ.get(name, "") for name in names]
+          cockpit_values = [os.environ.get(name, "") for name in cockpit]
+          if not any(values):
+              if any(cockpit_values):
+                  raise SystemExit("The production Cockpit channel requires the production runtime channel")
+              print("Community build: no production runtime channel configured")
+              raise SystemExit(0)
+          if not all(values):
+              raise SystemExit("Production runtime channel requires all three repository variables")
+          if any(cockpit_values) and not all(cockpit_values):
+              raise SystemExit("Production Cockpit channel requires both repository variables")
+          if all(cockpit_values):
+              names += cockpit
+              values += cockpit_values
+          for value in values[:2] + values[3:]:
+              if len(value) > 2048 or any(not 33 <= ord(c) < 127 or c in '@?#\\"' for c in value):
+                  raise SystemExit("Invalid production runtime channel URL")
+              url = urlsplit(value)
+              if url.scheme != "https" or not url.hostname:
+                  raise SystemExit("Production runtime channel requires HTTPS URLs")
+          if not re.fullmatch(r"[0-9a-f]{64}", values[2]):
+              raise SystemExit("Invalid production runtime channel public key")
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as output:
+              output.writelines(f"{name}={value}\n" for name, value in zip(names, values))
+          print("Production runtime channel configured from repository variables")
+          PY
+
+      - name: Add swap
+        if: runner.os == 'Linux' && matrix.swap_gb
+        shell: bash
+        run: |
+          sudo swapoff -a || true
+          sudo rm -f /mnt/swapfile
+          sudo fallocate -l "${{ matrix.swap_gb }}G" /mnt/swapfile
+          sudo chmod 600 /mnt/swapfile
+          sudo mkswap /mnt/swapfile >/dev/null
+          sudo swapon /mnt/swapfile
+          free -h
+          df -h / /mnt
+
+      - name: Install musl tools
+        if: matrix.musl == true && matrix.zig != true
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+          if [[ "${{ matrix.target }}" == aarch64-* ]]; then
+            test "$(uname -m)" = "aarch64"
+            command -v musl-gcc
+            echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=musl-gcc" >> "$GITHUB_ENV"
+            echo "CC_aarch64_unknown_linux_musl=musl-gcc" >> "$GITHUB_ENV"
+            echo "AR_aarch64_unknown_linux_musl=ar" >> "$GITHUB_ENV"
+            echo "RANLIB_aarch64_unknown_linux_musl=ranlib" >> "$GITHUB_ENV"
+            # GCC emits outline atomics (__aarch64_ldadd4_sync, from libgcc) by
+            # default; musl-gcc does not link them, so the vendored libdbus
+            # behind keyring failed to link (3.11.0 release run).
+            echo "CFLAGS_aarch64_unknown_linux_musl=-mno-outline-atomics" >> "$GITHUB_ENV"
+          fi
+
+      # Never runs here (Linux row); mirrored so the Build step's
+      # `steps.jemalloc` references resolve exactly as in release.yml.
+      - name: Build jemalloc (Windows GNU target)
+        if: matrix.jemalloc == true
+        id: jemalloc
+        uses: ./.github/actions/windows-jemalloc
+
+      - name: Build
+        working-directory: rust
+        shell: bash
+        env:
+          MACOSX_DEPLOYMENT_TARGET: ${{ matrix.macos_deployment_target }}
+          CARGO_BUILD_JOBS: ${{ matrix.cargo_jobs || env.CARGO_BUILD_JOBS }}
+        run: |
+          features="${{ matrix.cargo_features }}"
+          feature_args=()
+          if [[ -n "$features" ]]; then
+            feature_args+=(--features "$features")
+          fi
+          if [[ "${{ matrix.zig }}" == "true" ]]; then
+            cargo zigbuild --release --locked --target ${{ matrix.target }} "${feature_args[@]}"
+          elif [[ "${{ matrix.jemalloc }}" == "true" ]]; then
+            JEMALLOC_OVERRIDE="${{ steps.jemalloc.outputs.jemalloc-override }}" \
+              CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS="-L ${{ steps.jemalloc.outputs.dummy-dir }}" \
+              cargo build --release --locked --target ${{ matrix.target }} "${feature_args[@]}"
+          else
+            cargo build --release --locked --target ${{ matrix.target }} "${feature_args[@]}"
+          fi
+
+      - name: Binary size budget
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          python3 scripts/check-binary-budget.py "${{ matrix.artifact || matrix.target }}" \
+            "rust/target/${{ matrix.target }}/release/lean-ctx"
+
+      - name: Peak memory
+        if: always()
+        shell: bash
+        run: |
+          free -h
+          swapon --show || true

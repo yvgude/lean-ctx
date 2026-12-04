@@ -3463,6 +3463,11 @@ new_paths = [
   # Pi extension default prompt guidance toward ctx_* tools (activation plan #7; own work, Apache-2.0).
   "packages/pi-lean-ctx/extensions/guidance.ts",
   "packages/pi-lean-ctx/test/guidance.test.ts",
+  # Early aarch64-musl release-build probe and its drift check against
+  # release.yml (v3.12.12 OOM; own work, Apache-2.0).
+  ".github/workflows/release-probe.yml",
+  "scripts/check-release-probe-sync.py",
+  "scripts/tests/test_check_release_probe_sync.py",
 ]
 
 # Public paths the export no longer carries: each one is a feature sunset with
@@ -5840,6 +5845,9 @@ exclude = [
   # CHANGELOG.md in the private mirror before a release is exported.
   "scripts/changelog-fragments.py",
   "scripts/tests/test_changelog_fragments.py",
+  # The hub's scripted private -> GitHub release export (names private
+  # paths, remotes and the owner-gated push/tag commands).
+  "scripts/release/**",
   # Internal delivery skill for agents (group B of O2).
   "skills/leanctx-gateway-delivery/**",
   "scripts/v4-cutover.sh",

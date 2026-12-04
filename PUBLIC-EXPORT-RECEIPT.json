@@ -58,11 +58,11 @@
    "size": 12649
   },
   {
-   "blob": "61f422c9e8c530eed63cba2da4d8af9127b95fb2",
+   "blob": "0f3c4d2816e4145011a83b1b7846e82cea7ac9cf",
    "mode": "100644",
    "path": ".github-ignore",
-   "sha256": "0f10a2ff98a24cdff1817938de57d94755168c05461f994a930164597840fdbc",
-   "size": 4485
+   "sha256": "911f7ebfd96e0f8baa36c333927f249966eba72e14ec9494bb09c9c1b8bde3d3",
+   "size": 4569
   },
   {
    "blob": "fd5ce476571839b9dcd81987b80fe084ed023b05",
@@ -231,6 +231,13 @@
    "path": ".github/workflows/publish-clients.yml",
    "sha256": "87db44a9b893c65f3a9a142d0aab814cd4245c438d12f29c88602849192ac00a",
    "size": 3701
+  },
+  {
+   "blob": "7ac2f70ceeb0bc562822ef23cd29ac8b8d37bca8",
+   "mode": "100644",
+   "path": ".github/workflows/release-probe.yml",
+   "sha256": "239982240904e41ac6edddcbbce04ffc336c88631734635338adf6ff10aa77c1",
+   "size": 9534
   },
   {
    "blob": "914f58652bdf1501c1357bb5058b32b5f64d9a8e",
@@ -436,11 +443,11 @@
    "size": 525
   },
   {
-   "blob": "597270aa9b16072ffd1e916c549fa9a7bc5bb5cf",
+   "blob": "a3e0dd8ad1c6a61c4a215cda778729c88c2465ed",
    "mode": "100644",
    "path": "PUBLISH_MANIFEST.toml",
-   "sha256": "c26b7e1e02159e7453f6531ed55253eed8110ce3d2086107d225c018d14ce7ac",
-   "size": 363665
+   "sha256": "601397417de01557b2c2c347814c92556f72d00973cd7c17d151acd0c71326dd",
+   "size": 364078
   },
   {
    "blob": "58725d8dad38291c288002337bb31a63380568a7",
@@ -2704,11 +2711,11 @@
    "size": 11238
   },
   {
-   "blob": "5641599765f9fd4569abc7a67651c2d8eaa4d28a",
+   "blob": "15ffa21870cdae1293d8869d3a248d06e3a15b19",
    "mode": "100644",
    "path": "docs/ga/release-checklist.md",
-   "sha256": "7dc20f9040638bae5298256860ff7b2ccc59e29aa517ba4371e062d3aa536167",
-   "size": 10676
+   "sha256": "94bfba0155b8bd01a22a717279d8f299fcfe752f627d58f9c15ae1542ab9e630",
+   "size": 11404
   },
   {
    "blob": "88ad7f95c69bd1c3b3d7458c3df847e1e2f69e44",
@@ -37767,6 +37774,13 @@
    "size": 2646
   },
   {
+   "blob": "700787c4b864c2608ae72c1875550df5f8cf68d6",
+   "mode": "100755",
+   "path": "scripts/check-release-probe-sync.py",
+   "sha256": "104abb2b9a3d11f61a9b15ac9a300dce274de16c7f3d7f935908d42eeb0e8129",
+   "size": 6276
+  },
+  {
    "blob": "ef9976dcf667e437dad94633ff29b114c430a776",
    "mode": "100644",
    "path": "scripts/check-release-tag.py",
@@ -38397,6 +38411,13 @@
    "size": 2077
   },
   {
+   "blob": "b6016d59d4d1d3a525f98f9384a78527808879f2",
+   "mode": "100644",
+   "path": "scripts/tests/test_check_release_probe_sync.py",
+   "sha256": "3a4865151a67b36ea26457b3526786ce16b909cff71a301687d23cae09ee27a4",
+   "size": 4169
+  },
+  {
    "blob": "dc6182012ae1ce93b934799a1913a78c7492e0bb",
    "mode": "100644",
    "path": "scripts/tests/test_check_v3_fixture_migrations.py",
@@ -38873,11 +38894,11 @@
    "size": 778
   },
   {
-   "blob": "4094975896213c331ea0e1a855486790855704b0",
+   "blob": "5e6a5155cfe419283f447fa3bf1ebfdd9a6c64fa",
    "mode": "100644",
    "path": "tests/build/test_cargo_alias.py",
-   "sha256": "baf80c9c60a7a46d37e655357a0088a918955c02870cba7e2ca62909239bb43b",
-   "size": 2061
+   "sha256": "4271a90ecf9cf1cb2939762310c41f279f80c86b47dbc8bdbb4e5e491ac83881",
+   "size": 2290
   },
   {
    "blob": "87f5853a917001d2749b4c1e2cf7aa03280c336b",
@@ -39597,9 +39618,9 @@
    "sha256": "d8ece87e85f847ba6ef03ac36623f3fa5675f01c3cd01ee22a4c8362eec48dda"
   }
  ],
- "manifest_sha256": "c26b7e1e02159e7453f6531ed55253eed8110ce3d2086107d225c018d14ce7ac",
+ "manifest_sha256": "601397417de01557b2c2c347814c92556f72d00973cd7c17d151acd0c71326dd",
  "schema": 1,
- "source_commit": "f1fcabd07ceeb4a50057630da547f5addf445963",
+ "source_commit": "14bf60b1489b30d7613dcda44fd577c096115302",
  "tool_sha256": "86ea08dc440cce975409b9f805c74bf5beb402284f3200800381def3714c8f3c",
- "tree_sha256": "afbfdf88759b8100acd698420c81155698757b440bda8bf9f10f650c9da645b1"
+ "tree_sha256": "eed6d726d3796f7ad007272e0e7346edce5903db161e987667a7e704da793b09"
 }
