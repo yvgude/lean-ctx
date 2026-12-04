@@ -450,8 +450,8 @@ impl LeanCtxServer {
     }
 
     /// Release what an idle server holds without waiting for the next call:
-    /// the read cache (as `check_idle_expiry` would), the resident indexes and
-    /// the allocator's free pages. Everything reloads on demand. Restarts the
+    /// the read cache (as `check_idle_expiry` would), the resident indexes, the
+    /// tokenizers and the allocator's free pages. Everything reloads on demand. Restarts the
     /// TTL so the next call does not clear (and count) the cache a second time.
     pub async fn release_idle_memory(&self) {
         use lean_ctx::core::memory_guard;
@@ -465,6 +465,8 @@ impl LeanCtxServer {
             lean_ctx::core::eviction_orchestrator::on_memory_pressure(
                 memory_guard::PressureLevel::Hard,
             );
+            // ~60 MB of BPE tables, reloaded by the next call (#2291)
+            lean_ctx::core::tokens::release_tokenizers();
             memory_guard::jemalloc_purge();
             memory_guard::release_system_heap();
         })

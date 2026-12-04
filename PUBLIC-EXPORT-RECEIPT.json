@@ -7940,18 +7940,18 @@
    "size": 19479
   },
   {
-   "blob": "1e466dcde21cce91b7a16f5180e4c317160c07b9",
+   "blob": "9a748a92ec49efeccfa31d3e9a259a88f2730fb6",
    "mode": "100644",
    "path": "rust/crates/lean-ctx-engine-ext/src/core/rule_discovery.rs",
-   "sha256": "b8af22553a32400a75a0692857abef72ccf0b6a65326c48f3dfb832897a9755d",
-   "size": 44979
+   "sha256": "c5b2019c7dd3998d69ad6daa9a475656564ee1d934e2dea99b0cb744e437a5b9",
+   "size": 45386
   },
   {
-   "blob": "953cd98f38985673a8b0799a5dec6e7b04cd844a",
+   "blob": "3937c8d0b0b13e276fa595cb7a4d54f7c7104d5b",
    "mode": "100644",
    "path": "rust/crates/lean-ctx-engine-ext/src/core/rule_discovery_claude.rs",
-   "sha256": "3f4e8aee913fa1c3ab3577f41e43629cad6703b1cb79e460c3956b6f81918bb2",
-   "size": 8740
+   "sha256": "b9f41d80294c8cf55688526702301f5bd02979e6020af3d99539d8c87e7202e3",
+   "size": 9917
   },
   {
    "blob": "397672df5b8bcba1c2c90b59e86d8770c9b0b33b",
@@ -9753,11 +9753,11 @@
    "size": 17370
   },
   {
-   "blob": "82d64af3dc2fe91b9395194dc5f8b120dde69ce4",
+   "blob": "13f6b1585004cfa48133ba63e9dc49711f8d588f",
    "mode": "100644",
    "path": "rust/crates/lean-ctx-patterns/src/tokens.rs",
-   "sha256": "93e43c394d0927c66f41d8ab63aff73e7eb8ea4149348f0589342b293f1d707f",
-   "size": 16039
+   "sha256": "61f04fd085d54a0385d0b00cb94460b8b1e86aae8ed8c7bc33c6d1ebeafa7308",
+   "size": 18884
   },
   {
    "blob": "e990787a0ce94e1b18e3c69e17a256def0922ac7",
@@ -18720,11 +18720,11 @@
    "size": 8296
   },
   {
-   "blob": "c68cd1f873e675988d3bd3d8158f764b4ebd665d",
+   "blob": "afdb35d49b9d1d43cf830513c723bb2d408a303b",
    "mode": "100644",
    "path": "rust/crates/lean-ctx-server/src/tools/server_lifecycle.rs",
-   "sha256": "c811f79e9464bffa962fd60db64f73ab4d62d842116885a69911ebf1f693865d",
-   "size": 34947
+   "sha256": "4cdbe986b60f671217e45458006431348b294e34d9f6ad5002994d5c27522972",
+   "size": 35092
   },
   {
    "blob": "62f483131638bc2c741b7b7ca244afd8711c3832",
@@ -39620,7 +39620,7 @@
  ],
  "manifest_sha256": "601397417de01557b2c2c347814c92556f72d00973cd7c17d151acd0c71326dd",
  "schema": 1,
- "source_commit": "14bf60b1489b30d7613dcda44fd577c096115302",
+ "source_commit": "ef51fc0691738c5a2ebeb4a364e9aa547b276974",
  "tool_sha256": "86ea08dc440cce975409b9f805c74bf5beb402284f3200800381def3714c8f3c",
- "tree_sha256": "eed6d726d3796f7ad007272e0e7346edce5903db161e987667a7e704da793b09"
+ "tree_sha256": "d2b02cfa9d9112601e9ab67ddedcb80959de096cc6e75ab1ac36bfb6c2aa1983"
 }

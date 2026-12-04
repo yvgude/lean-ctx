@@ -18,6 +18,11 @@
 //! Directories named `.claude` (and anything inside one) are never nested
 //! instruction directories: `<root>/.claude/CLAUDE.md` is launch-time.
 //!
+//! Paths may use `/` on every platform. On Windows `canonicalize` returns
+//! verbatim (`\\?\`) paths, where `/` is not a separator, so both inputs are
+//! read with `/` as a separator and every join goes by component. `source`
+//! labels always use `/`, so they are the same on every platform.
+//!
 //! A symlinked rule file is followed like Claude Code follows it; what
 //! reaches the reply still goes through the admitted rooted reader, so a
 //! target outside the project contributes nothing.
@@ -61,13 +66,14 @@ pub(super) fn reset_cache() {
 
 /// The lazily loaded instructions that apply to `file_path`.
 pub(super) fn discover(file_path: &str, project_root: &str) -> Vec<DiscoveredRule> {
-    let root = Path::new(project_root);
-    let file = Path::new(file_path);
+    let root = native(project_root);
+    let file = native(file_path);
+    let (root, file) = (root.as_path(), file.as_path());
     let Ok(relative) = file.strip_prefix(root) else {
         return Vec::new();
     };
     // Files of agent worktrees follow their own worktree's instructions.
-    if relative.starts_with(".claude/worktrees") {
+    if relative.starts_with(Path::new(".claude").join("worktrees")) {
         return Vec::new();
     }
     let dir = file.parent().unwrap_or(root).to_path_buf();
@@ -98,6 +104,33 @@ pub(super) fn discover(file_path: &str, project_root: &str) -> Vec<DiscoveredRul
         })
         .map(|candidate| candidate.rule)
         .collect()
+}
+
+/// `path` with every `/` read as a separator. Windows accepts `/` in an
+/// ordinary path but not in a verbatim one, and `/` is never part of a
+/// Windows file name.
+fn native(path: &str) -> PathBuf {
+    if cfg!(windows) {
+        PathBuf::from(path.replace('/', "\\"))
+    } else {
+        PathBuf::from(path)
+    }
+}
+
+/// `directory` joined with the `/`-separated `relative`, one component at a time.
+fn join(directory: &Path, relative: &str) -> PathBuf {
+    relative
+        .split('/')
+        .fold(directory.to_path_buf(), |path, part| path.join(part))
+}
+
+/// The root-relative label of `path`, `/`-separated on every platform.
+fn label(relative: &Path) -> String {
+    relative
+        .components()
+        .map(|part| part.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 /// All candidates for files directly in `dir`, outer directories first.
@@ -132,7 +165,7 @@ fn collect(dir: &Path, root: &Path) -> Vec<Candidate> {
 /// Claude Code reads `AGENTS.md` only when no CLAUDE.md file exists at or
 /// above its working directory (`~/.claude/CLAUDE.md` does not count).
 fn project_uses_agents_md(root: &Path) -> bool {
-    !root.join(".claude/CLAUDE.md").is_file()
+    !join(root, ".claude/CLAUDE.md").is_file()
         && !root
             .ancestors()
             .any(|dir| dir.join("CLAUDE.md").is_file() || dir.join("CLAUDE.local.md").is_file())
@@ -147,7 +180,7 @@ fn collect_instruction_files(
     let claude_files = ["CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md"];
     let has_claude_file = claude_files
         .iter()
-        .any(|name| directory.join(name).is_file());
+        .any(|name| join(directory, name).is_file());
     let names: &[&str] = if has_claude_file {
         &claude_files
     } else if agents_mode {
@@ -156,7 +189,7 @@ fn collect_instruction_files(
         &[]
     };
     for name in names {
-        if let Some(rule) = read_rule(&directory.join(name), root) {
+        if let Some(rule) = read_rule(&join(directory, name), root) {
             candidates.push(Candidate {
                 rule,
                 scope: Scope::Subtree,
@@ -173,7 +206,7 @@ fn collect_rule_files(
     nested: bool,
     candidates: &mut Vec<Candidate>,
 ) {
-    let rules_dir = directory.join(".claude/rules");
+    let rules_dir = join(directory, ".claude/rules");
     if !rules_dir.is_dir() {
         return;
     }
@@ -227,7 +260,7 @@ fn read_rule(path: &Path, root: &Path) -> Option<DiscoveredRule> {
     if content.trim().is_empty() {
         return None;
     }
-    let source = path.strip_prefix(root).ok()?.display().to_string();
+    let source = label(path.strip_prefix(root).ok()?);
     Some(DiscoveredRule { source, content })
 }
 

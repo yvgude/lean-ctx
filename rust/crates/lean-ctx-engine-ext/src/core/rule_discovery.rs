@@ -47,7 +47,7 @@ fn is_injected(key: &str) -> bool {
 /// capture, so the rule text in a reply has a lineage like the file that was
 /// read. `None`: withheld, unreadable, empty, or not inside the project.
 fn admitted_rule(project_root: &str, source: &str) -> Option<String> {
-    let path = Path::new(project_root).join(source);
+    let path = rule_path(project_root, source);
     let mut remaining = crate::core::limits::max_read_bytes();
     crate::core::rooted_read::read_file_for_tool_rooted_admitted(
         path.to_str()?,
@@ -58,6 +58,17 @@ fn admitted_rule(project_root: &str, source: &str) -> Option<String> {
     .ok()
     .filter(|read| read.complete && !read.content.trim().is_empty())
     .map(|read| read.content)
+}
+
+/// The file a rule `source` names. Claude labels use `/` on every platform,
+/// and a verbatim Windows root (`\\?\`) does not treat `/` as a separator,
+/// so the label is joined one component at a time.
+fn rule_path(project_root: &str, source: &str) -> std::path::PathBuf {
+    source
+        .split('/')
+        .fold(Path::new(project_root).to_path_buf(), |path, part| {
+            path.join(part)
+        })
 }
 
 /// Reset injection tracking (for tests).
@@ -124,7 +135,7 @@ pub fn rules_suffix_for_read(file_path: &str, project_root: &str, client_id: &st
         let pointer = format!(
             "[From: {}]\n[Rule body omitted; authoritative source: {}]",
             rule.source,
-            Path::new(project_root).join(&rule.source).display()
+            rule_path(project_root, &rule.source).display()
         );
         let admitted_part = [body, pointer].into_iter().find_map(|part| {
             let tokens = crate::core::tokens::count_tokens(&part);
