@@ -123,6 +123,59 @@ fn show_requests_blob(command: &str) -> bool {
     })
 }
 
+/// The command explicitly asks git to list the changed files (#2298).
+///
+/// `--stat`, `--numstat`, `--name-only`, `--name-status` and `--dirstat` are
+/// the narrowing the caller chose, like `sed -n` in #1084: the per-commit file
+/// lists are the answer and must survive compression. `--shortstat` prints no
+/// file list and keeps its summary treatment.
+fn requests_file_lists(command: &str) -> bool {
+    command.split_whitespace().any(|arg| {
+        let arg = arg.trim_matches(['\'', '"']);
+        matches!(
+            arg,
+            "--stat" | "--numstat" | "--name-only" | "--name-status"
+        ) || arg.starts_with("--stat=")
+            || arg.starts_with("--dirstat")
+    })
+}
+
+/// The command explicitly asks for patch text (`-p`, `-u`, `--patch`).
+fn requests_patch(command: &str) -> bool {
+    command.split_whitespace().any(|arg| {
+        let arg = arg.trim_matches(['\'', '"']);
+        matches!(
+            arg,
+            "-p" | "-u" | "--patch" | "--patch-with-stat" | "--patch-with-raw"
+        )
+    })
+}
+
+/// A line of the header git prints between `commit <hash>` and the message:
+/// `medium`/`full`/`fuller` (`Author:`, `AuthorDate:`, `Commit:`, …) and
+/// `raw` (`tree`, `parent`, `author`, …). Headers are never indented, except
+/// continuation lines of a raw `gpgsig`/`mergetag` block (one space).
+fn is_commit_header_line(line: &str) -> bool {
+    const HEADERS: [&str; 14] = [
+        "Author:",
+        "AuthorDate:",
+        "Commit:",
+        "CommitDate:",
+        "Date:",
+        "Merge:",
+        "Reflog:",
+        "tree ",
+        "parent ",
+        "author ",
+        "committer ",
+        "encoding ",
+        "gpgsig ",
+        "mergetag ",
+    ];
+    HEADERS.iter().any(|h| line.starts_with(h))
+        || (line.starts_with(' ') && !line.starts_with("    ") && !line.trim().is_empty())
+}
+
 pub fn compress(command: &str, output: &str) -> Option<String> {
     let sub = extract_git_subcommand(command)?;
     match sub {
@@ -140,7 +193,9 @@ pub fn compress(command: &str, output: &str) -> Option<String> {
         "merge" => Some(commit::compress_merge(output)),
         "stash" => {
             if command.contains("stash show") || command.contains("show stash") {
-                return Some(commit::compress_show(output));
+                // `git stash show` prints `--stat` unless asked for a patch.
+                let keep_files = requests_file_lists(command) || !requests_patch(command);
+                return Some(commit::compress_show(output, keep_files));
             }
             Some(commit::compress_stash(output))
         }
@@ -155,7 +210,7 @@ pub fn compress(command: &str, output: &str) -> Option<String> {
         "blame" => Some(commit::compress_blame(output)),
         "cherry-pick" => Some(commit::compress_cherry_pick(output)),
         "show" if show_requests_blob(command) => Some(output.to_string()),
-        "show" => Some(commit::compress_show(output)),
+        "show" => Some(commit::compress_show(output, requests_file_lists(command))),
         "rebase" => Some(commit::compress_rebase(output)),
         "submodule" => Some(commit::compress_submodule(output)),
         "worktree" => Some(commit::compress_worktree(output)),
@@ -428,10 +483,198 @@ mod tests {
         }
         let result = compress("git log --stat", &output).unwrap();
         assert!(
-            result.len() < output.len() / 2,
-            "stat output should be compressed ({} vs {})",
+            result.len() < output.len(),
+            "headers should still be dropped ({} vs {})",
             result.len(),
             output.len()
+        );
+        assert!(!result.contains("Author:"), "{result}");
+        for i in 0..5 {
+            assert!(
+                result.contains(&format!(" src/file{i}.rs | 10 ++++------")),
+                "--stat asked for the file lines (#2298): {result}"
+            );
+        }
+    }
+
+    /// Output of the #2298 repro: 6 commits, 8 files each, newest first.
+    fn issue_2298_log(kind: &str) -> String {
+        use std::fmt::Write;
+        let mut out = String::new();
+        for i in (1..=6).rev() {
+            let _ = write!(
+                out,
+                "commit {i}{i}{i}{i}{i}{i}{i}aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n\
+                 Author: t <t@example.com>\n\
+                 Date:   Fri Dec 4 19:30:5{i} 2026 +0700\n\n    feat: change module {i}\n\n"
+            );
+            for f in ["a", "b", "c", "d", "e", "f", "g", "h"] {
+                let path = format!("src/m{i}/{f}.txt");
+                let n = i * 7;
+                let _ = match kind {
+                    "name-only" => writeln!(out, "{path}"),
+                    "name-status" => writeln!(out, "A\t{path}"),
+                    "numstat" => writeln!(out, "{n}\t0\t{path}"),
+                    _ => writeln!(out, " {path} | {n} {}", "+".repeat(n)),
+                };
+            }
+            if kind == "stat" {
+                let _ = writeln!(out, " 8 files changed, {} insertions(+)", i * 56);
+            }
+            if i > 1 {
+                out.push('\n');
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn git_log_name_only_keeps_every_file() {
+        let output = issue_2298_log("name-only");
+        let result = compress("git log --name-only -6", &output).unwrap();
+        for i in 1..=6 {
+            assert!(
+                result.contains(&format!("{i}{i}{i}{i}{i}{i}{i} feat: change module {i}")),
+                "{result}"
+            );
+            for f in ["a", "b", "c", "d", "e", "f", "g", "h"] {
+                assert!(
+                    result.lines().any(|l| l == format!("src/m{i}/{f}.txt")),
+                    "missing src/m{i}/{f}.txt: {result}"
+                );
+            }
+        }
+        assert!(
+            !result.contains("Author:") && !result.contains("Date:"),
+            "{result}"
+        );
+        assert!(result.len() < output.len(), "{result}");
+    }
+
+    #[test]
+    fn git_log_stat_keeps_every_stat_line() {
+        let output = issue_2298_log("stat");
+        let result = compress("git log --stat", &output).unwrap();
+        for i in 1..=6 {
+            assert!(result.contains(&format!("feat: change module {i}")));
+            for f in ["a", "h"] {
+                let n = i * 7;
+                let row = format!(" src/m{i}/{f}.txt | {n} {}", "+".repeat(n));
+                assert!(result.lines().any(|l| l == row), "missing {row}: {result}");
+            }
+            let summary = format!(" 8 files changed, {} insertions(+)", i * 56);
+            assert!(result.lines().any(|l| l == summary), "{result}");
+        }
+        assert!(result.contains("[6 commits, +1176/-0 total]"), "{result}");
+    }
+
+    #[test]
+    fn git_log_name_status_and_numstat_keep_every_file() {
+        let output = issue_2298_log("name-status");
+        let result = compress("git log --name-status", &output).unwrap();
+        assert_eq!(
+            result.lines().filter(|l| l.starts_with("A\tsrc/m")).count(),
+            48,
+            "{result}"
+        );
+
+        let output = issue_2298_log("numstat");
+        let result = compress("git log --numstat", &output).unwrap();
+        assert_eq!(
+            result.lines().filter(|l| l.contains("\t0\tsrc/m")).count(),
+            48,
+            "{result}"
+        );
+    }
+
+    #[test]
+    fn git_log_oneline_name_only_is_not_capped_as_commits() {
+        let mut output = String::new();
+        for i in 0..30 {
+            output.push_str(&format!("abc{i:04} change {i}\n"));
+            for f in 0..8 {
+                output.push_str(&format!("src/m{i}/{f}.txt\n"));
+            }
+        }
+        let result = compress("git log --oneline --name-only", &output).unwrap();
+        assert_eq!(result, output.trim_end());
+    }
+
+    const SHOW_STAT_FULLER: &str = "commit 6666666aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+Author:     t <t@example.com>
+AuthorDate: Fri Dec 4 19:30:53 2026 +0700
+Commit:     t <t@example.com>
+CommitDate: Fri Dec 4 19:30:53 2026 +0700
+
+    feat: change module 6
+
+    Longer body text that explains the change.
+
+ src/m6/a.txt | 42 ++++++++++++++++++++++++++++++++++++++++++
+ src/m6/b.txt | 42 ++++++++++++++++++++++++++++++++++++++++++
+ src/m6/c.txt | 42 ++++++++++++++++++++++++++++++++++++++++++
+ src/m6/d.txt | 42 ++++++++++++++++++++++++++++++++++++++++++
+ src/m6/e.txt | 42 ++++++++++++++++++++++++++++++++++++++++++
+ src/m6/f.txt | 42 ++++++++++++++++++++++++++++++++++++++++++
+ src/m6/g.txt | 42 ++++++++++++++++++++++++++++++++++++++++++
+ src/m6/h.txt | 42 ++++++++++++++++++++++++++++++++++++++++++
+ 8 files changed, 336 insertions(+)
+";
+
+    #[test]
+    fn git_show_stat_fuller_keeps_subject_and_files() {
+        let result = compress("git show --stat --format=fuller HEAD", SHOW_STAT_FULLER).unwrap();
+        assert!(
+            result.starts_with("6666666 feat: change module 6\n"),
+            "{result}"
+        );
+        assert!(!result.contains("AuthorDate") && !result.contains("CommitDate"));
+        assert!(!result.contains("Longer body text"), "{result}");
+        for f in ["a", "b", "c", "d", "e", "f", "g", "h"] {
+            let row = format!(" src/m6/{f}.txt | 42 {}", "+".repeat(42));
+            assert!(result.lines().any(|l| l == row), "missing {row}: {result}");
+        }
+        assert!(
+            result.contains(" 8 files changed, 336 insertions(+)"),
+            "{result}"
+        );
+    }
+
+    #[test]
+    fn git_show_fuller_without_stat_reports_real_subject() {
+        let result = compress("git show --format=fuller HEAD", SHOW_STAT_FULLER).unwrap();
+        assert_eq!(result, "6666666 feat: change module 6 [8 files, +336/-0]");
+
+        let raw = "commit 6666666aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\ntree 1234\nparent 5555\nauthor t <t@example.com> 1 +0700\ncommitter t <t@example.com> 1 +0700\n\n    feat: raw subject\n";
+        let result = compress("git show --format=raw HEAD", raw).unwrap();
+        assert_eq!(result, "6666666 feat: raw subject");
+    }
+
+    #[test]
+    fn git_log_fuller_reports_real_subject() {
+        let output =
+            SHOW_STAT_FULLER.replace("    Longer body text that explains the change.\n\n", "");
+        let result = compress("git log --format=fuller -1", &output).unwrap();
+        assert!(
+            result.starts_with("6666666 feat: change module 6"),
+            "{result}"
+        );
+        assert!(
+            !result.contains(" src/m6/a.txt"),
+            "no file list asked: {result}"
+        );
+    }
+
+    #[test]
+    fn git_show_plain_compression_unchanged() {
+        let output = "commit abcdef0123456789\nAuthor: U <u@e.com>\nDate:   Mon\n\n    fix: thing\n\n src/a.rs | 2 +-\n 1 file changed, 1 insertion(+), 1 deletion(-)\n";
+        assert_eq!(
+            compress("git show HEAD", output).unwrap(),
+            "abcdef0 fix: thing [1 files, +1/-1]"
+        );
+        assert_eq!(
+            compress("git log", output).unwrap(),
+            "abcdef0 fix: thing\n[1 commits, +1/-1 total]"
         );
     }
 

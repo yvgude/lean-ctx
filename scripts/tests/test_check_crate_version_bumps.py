@@ -172,7 +172,40 @@ class CrateVersionBumpGuardTest(unittest.TestCase):
         self.assertIn("v1.0.0", tags, "the base tag was fetched")
         self.assertNotIn("v0.9.0", tags, "no other tag was fetched")
         result = self.run_guard("--fetch-base", "origin", "--base", "v1.0.0")
-        self.assertEqual(result.returncode, 2, "--fetch-base needs --tag")
+        self.assertEqual(result.returncode, 2, "--fetch-base needs --tag or --candidate")
+
+    def test_candidate_takes_its_tag_from_the_head_engine_version(self) -> None:
+        # Unreleased head (1.0.1, no tag yet): compared against v1.0.0.
+        self.write("rust/crates/leaf/src/lib.rs", "pub fn changed() {}\n")
+        self.write_manifests("1.0.1", "0.1.0")
+        self.commit("leaf changes, engine bumped")
+        result = self.run_guard("--candidate")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("leaf 0.1.0: 1 packaged file(s) changed since v1.0.0", result.stderr)
+        # Released head (tag v1.0.1 exists): later changes count against v1.0.1.
+        self.write_manifests("1.0.1", "0.1.1")
+        self.commit("bump leaf")
+        self.git("tag", "v1.0.1")
+        self.write("rust/crates/leaf/src/lib.rs", "pub fn again() {}\n")
+        self.commit("leaf changes after the release")
+        result = self.run_guard("--candidate")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("leaf 0.1.1: 1 packaged file(s) changed since v1.0.1", result.stderr)
+        result = self.run_guard("--candidate", "--head", "v1.0.1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("since v1.0.1", result.stdout)
+
+    def test_candidate_fetch_base_lists_the_remote_tags(self) -> None:
+        self.write_manifests("1.0.1", "0.1.0")
+        self.commit("bump engine")
+        remote = Path(self.tmp.name + "-remote.git")
+        subprocess.run(["git", "clone", "-q", "--bare", str(self.root), str(remote)], env=self.env, check=True)
+        self.addCleanup(shutil.rmtree, remote, True)
+        self.git("tag", "-d", "v1.0.0")
+        self.git("remote", "add", "origin", str(remote))
+        result = self.run_guard("--candidate", "--fetch-base", "origin")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("since v1.0.0", result.stdout)
 
     def test_fails_closed_without_a_previous_tag_or_on_a_bad_ref(self) -> None:
         result = self.run_guard("--tag", "v0.9.0")

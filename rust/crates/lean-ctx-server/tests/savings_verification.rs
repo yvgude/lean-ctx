@@ -41,10 +41,15 @@ fn verify_git_log_stat_savings() {
     let output = generate_git_log_stat(20);
     let (orig, comp, pct) = measure_compression("git log --stat", &output);
     eprintln!("[git log --stat, 20 commits] {orig} → {comp} tokens ({pct:.1}% saved)");
+    // `--stat` asked for the file lists (#2298): only headers and bodies go.
     assert!(
-        pct > 50.0,
-        "git log --stat should save >50% tokens, got {pct:.1}%"
+        pct > 30.0,
+        "git log --stat should save >30% tokens, got {pct:.1}%"
     );
+    let compressed = git::compress("git log --stat", &output).unwrap();
+    for row in output.lines().filter(|l| l.contains(" | ")) {
+        assert!(compressed.contains(row), "lost stat row {row:?}");
+    }
 }
 
 #[test]
@@ -333,10 +338,24 @@ fn e2e_real_git_log_stat_compression() {
     eprintln!("\n=== Compressed output (first 500 chars) ===");
     eprintln!("{}", compressed.chars().take(500).collect::<String>());
 
+    // `--stat` asks for the file lists, so they are kept (#2298): the saving
+    // depends on how many files the last 20 commits touched (a public export
+    // commit touches thousands), so assert content instead of a percentage.
     assert!(
-        pct > 60.0,
-        "real git log --stat should save >60%, got {pct:.1}%"
+        compressed_tokens <= original,
+        "compression must never grow git log --stat output"
     );
+    let compressed_lines: std::collections::HashSet<&str> = compressed.lines().collect();
+    for line in raw.lines() {
+        if line.starts_with("Author:") || line.starts_with("Date:") {
+            assert!(
+                !compressed_lines.contains(line),
+                "commit header kept: {line}"
+            );
+        } else if line.starts_with(' ') && !line.starts_with("    ") && line.contains(" | ") {
+            assert!(compressed_lines.contains(line), "stat line dropped: {line}");
+        }
+    }
 }
 
 fn generate_git_log_patch(n: usize) -> String {

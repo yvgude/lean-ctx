@@ -31,6 +31,29 @@ fn wrapper_for(target: &RulesTarget) -> Wrapper {
     }
 }
 
+/// Rules targets whose host gets lean-ctx tool hooks: the agents
+/// `has_tool_hooks` in lean-ctx-hooks lists that have a rules target here
+/// (Claude Code, CodeBuddy and Codex carry their guidance elsewhere).
+pub(super) const TARGETS_WITH_TOOL_HOOKS: &[&str] = &[
+    "Gemini CLI",
+    "VS Code",
+    "Copilot CLI",
+    "Cursor",
+    "Windsurf",
+    "Cline",
+    "AWS Kiro",
+    "Qoder",
+];
+
+/// Whether `target`'s block may use the shadow profile, which tells the agent
+/// that native read/search/shell calls auto-route to `ctx_*`. A host without
+/// lean-ctx hooks (OpenCode, Zed, Continue, …) routes nothing, so it gets the
+/// explicit tool mapping instead — the same gate the MCP instructions apply
+/// since #987 (#2296).
+pub(super) fn shadow_for_target(cfg: &Config, target_name: &str) -> bool {
+    cfg.shadow_mode && TARGETS_WITH_TOOL_HOOKS.contains(&target_name)
+}
+
 /// The marked block lean-ctx writes for `target`. Setup, sync and drift
 /// detection all use this one function, so `rules diff` never reports a
 /// block that `rules sync` considers current.
@@ -39,7 +62,7 @@ pub(super) fn fresh_block(cfg: &Config, target: &RulesTarget) -> String {
     super::content::with_host_tool_names(
         target.name,
         crate::core::rules_canonical::render(
-            cfg.shadow_mode,
+            shadow_for_target(cfg, target.name),
             wrapper_for(target),
             CompressionLevel::effective(cfg),
             &profile,

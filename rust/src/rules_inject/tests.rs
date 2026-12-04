@@ -1221,3 +1221,64 @@ fn dedicated_session_hook_is_the_single_rules_channel() {
         "hook carries the rules → anchor:\n{with}"
     );
 }
+
+// ── Shadow claim gated on hooks (#2296) ──────────────────────
+
+fn shadow_cfg(shadow: bool) -> crate::core::config::Config {
+    crate::core::config::Config {
+        shadow_mode: shadow,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn shadow_profile_only_for_targets_with_hooks() {
+    let on = shadow_cfg(true);
+    assert!(!write::shadow_for_target(&on, "OpenCode"));
+    assert!(!write::shadow_for_target(&on, "Zed"));
+    for hooked in ["Cursor", "Windsurf", "Gemini CLI", "VS Code", "Copilot CLI"] {
+        assert!(write::shadow_for_target(&on, hooked), "{hooked}");
+    }
+    let off = shadow_cfg(false);
+    assert!(!write::shadow_for_target(&off, "Cursor"));
+    assert!(!write::shadow_for_target(&off, "OpenCode"));
+}
+
+#[test]
+fn every_hooked_target_name_is_a_real_rules_target() {
+    let home = std::path::Path::new("/tmp/lc-hooked-targets-probe");
+    let names: Vec<&str> = build_rules_targets(home, crate::core::config::RulesInjection::Shared)
+        .iter()
+        .map(|t| t.name)
+        .collect();
+    for hooked in write::TARGETS_WITH_TOOL_HOOKS {
+        assert!(names.contains(hooked), "{hooked} is not a rules target");
+    }
+}
+
+#[test]
+fn opencode_block_uses_the_tool_mapping_even_in_shadow_mode() {
+    let cfg = shadow_cfg(true);
+    let opencode = RulesTarget {
+        name: "OpenCode",
+        path: PathBuf::from("/tmp/lc-2296/AGENTS.md"),
+        format: RulesFormat::SharedMarkdown,
+    };
+    let block = write::fresh_block(&cfg, &opencode);
+    assert!(
+        !block.contains("auto-route"),
+        "OpenCode has no hooks; nothing auto-routes: {block}"
+    );
+    assert!(block.contains("lean-ctx routing"), "{block}");
+    assert!(block.contains("ctx_read"), "{block}");
+
+    let windsurf = RulesTarget {
+        name: "Windsurf",
+        path: PathBuf::from("/tmp/lc-2296/lean-ctx.md"),
+        format: RulesFormat::DedicatedMarkdown,
+    };
+    assert!(
+        write::fresh_block(&cfg, &windsurf).contains("auto-route"),
+        "hooked hosts keep the shadow block"
+    );
+}
