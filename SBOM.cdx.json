@@ -26,7 +26,7 @@
       "version": "0.2.1"
     },
     {
-      "bom-ref": "path+file://./rust/crates/lean-ctx-compress#0.1.0",
+      "bom-ref": "path+file://./rust/crates/lean-ctx-compress#0.1.1",
       "description": "Deterministic text compressors (Markdown, JSON, CSV/TSV, YAML, HTML) for LeanCTX | OSS.",
       "externalReferences": [
         {
@@ -44,10 +44,10 @@
         }
       ],
       "name": "lean-ctx-compress",
-      "purl": "pkg:cargo/lean-ctx-compress@0.1.0?download_url=file://crates/lean-ctx-compress",
+      "purl": "pkg:cargo/lean-ctx-compress@0.1.1?download_url=file://crates/lean-ctx-compress",
       "scope": "required",
       "type": "library",
-      "version": "0.1.0"
+      "version": "0.1.1"
     },
     {
       "bom-ref": "path+file://./rust/crates/lean-ctx-doc#0.2.2",
@@ -114,7 +114,7 @@
       "version": "10.0.0"
     },
     {
-      "bom-ref": "path+file://./rust/crates/lean-ctx-patterns#0.1.0",
+      "bom-ref": "path+file://./rust/crates/lean-ctx-patterns#0.1.1",
       "description": "Deterministic shell-output compression patterns and token counting for LeanCTX | OSS.",
       "externalReferences": [
         {
@@ -132,10 +132,10 @@
         }
       ],
       "name": "lean-ctx-patterns",
-      "purl": "pkg:cargo/lean-ctx-patterns@0.1.0?download_url=file://crates/lean-ctx-patterns",
+      "purl": "pkg:cargo/lean-ctx-patterns@0.1.1?download_url=file://crates/lean-ctx-patterns",
       "scope": "required",
       "type": "library",
-      "version": "0.1.0"
+      "version": "0.1.1"
     },
     {
       "bom-ref": "path+file://./rust/crates/lean-ctx-protocol#0.10.1",
@@ -158,7 +158,7 @@
       "version": "0.10.1"
     },
     {
-      "bom-ref": "path+file://./rust/crates/lean-ctx-syntax#0.1.1",
+      "bom-ref": "path+file://./rust/crates/lean-ctx-syntax#0.1.2",
       "description": "Tree-sitter based code structure for LeanCTX | OSS: signatures, deep AST queries, import resolution and the post-edit syntax gate.",
       "externalReferences": [
         {
@@ -176,10 +176,10 @@
         }
       ],
       "name": "lean-ctx-syntax",
-      "purl": "pkg:cargo/lean-ctx-syntax@0.1.1?download_url=file://crates/lean-ctx-syntax",
+      "purl": "pkg:cargo/lean-ctx-syntax@0.1.2?download_url=file://crates/lean-ctx-syntax",
       "scope": "required",
       "type": "library",
-      "version": "0.1.1"
+      "version": "0.1.2"
     },
     {
       "bom-ref": "path+file://./rust/crates/lean-ctx-time#0.1.0",
@@ -16974,13 +16974,13 @@
         "registry+https://github.com/rust-lang/crates.io-index#ignore@0.4.30",
         "registry+https://github.com/rust-lang/crates.io-index#keyring@3.6.3",
         "path+file://./rust/crates/lean-ctx-activity#0.2.1",
-        "path+file://./rust/crates/lean-ctx-compress#0.1.0",
+        "path+file://./rust/crates/lean-ctx-compress#0.1.1",
         "path+file://./rust/crates/lean-ctx-doc#0.2.2",
         "path+file://./rust/crates/lean-ctx-fs#0.2.2",
         "path+file://./rust/crates/lean-ctx-ocla#10.0.0",
-        "path+file://./rust/crates/lean-ctx-patterns#0.1.0",
+        "path+file://./rust/crates/lean-ctx-patterns#0.1.1",
         "path+file://./rust/crates/lean-ctx-protocol#0.10.1",
-        "path+file://./rust/crates/lean-ctx-syntax#0.1.1",
+        "path+file://./rust/crates/lean-ctx-syntax#0.1.2",
         "path+file://./rust/crates/lean-ctx-time#0.1.0",
         "path+file://./rust/crates/lean-ctx-workgraph#0.6.0",
         "path+file://./rust/crates/leanctx-native-storage#0.1.1",
@@ -17052,13 +17052,13 @@
     },
     {
       "dependsOn": [
-        "path+file://./rust/crates/lean-ctx-patterns#0.1.0",
+        "path+file://./rust/crates/lean-ctx-patterns#0.1.1",
         "registry+https://github.com/rust-lang/crates.io-index#regex@1.13.1",
         "registry+https://github.com/rust-lang/crates.io-index#serde_json@1.0.151",
         "registry+https://github.com/rust-lang/crates.io-index#similar@3.1.2",
         "registry+https://github.com/rust-lang/crates.io-index#yaml_serde@0.10.4"
       ],
-      "ref": "path+file://./rust/crates/lean-ctx-compress#0.1.0"
+      "ref": "path+file://./rust/crates/lean-ctx-compress#0.1.1"
     },
     {
       "dependsOn": [
@@ -17108,7 +17108,7 @@
         "registry+https://github.com/rust-lang/crates.io-index#tiktoken-rs@0.12.0",
         "registry+https://github.com/rust-lang/crates.io-index#tracing@0.1.44"
       ],
-      "ref": "path+file://./rust/crates/lean-ctx-patterns#0.1.0"
+      "ref": "path+file://./rust/crates/lean-ctx-patterns#0.1.1"
     },
     {
       "dependsOn": [
@@ -17152,7 +17152,7 @@
         "registry+https://github.com/rust-lang/crates.io-index#tree-sitter-typescript@0.23.2",
         "registry+https://github.com/rust-lang/crates.io-index#tree-sitter-zig@1.1.2"
       ],
-      "ref": "path+file://./rust/crates/lean-ctx-syntax#0.1.1"
+      "ref": "path+file://./rust/crates/lean-ctx-syntax#0.1.2"
     },
     {
       "dependsOn": [
@@ -20983,7 +20983,7 @@
       },
       {
         "name": "leanctx:cargo-lock-sha256",
-        "value": "201bc56d8900fb719400b3b53de4b98cee7c17f31473ab79d53ca2804396b70d"
+        "value": "447ab48b76a86af7d483cc1800013f6be22d1691ae391715e92f5d2e73192c23"
       }
     ],
     "tools": [

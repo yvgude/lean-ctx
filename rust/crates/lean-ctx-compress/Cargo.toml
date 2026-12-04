@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 [package]
 name = "lean-ctx-compress"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 license = "Apache-2.0"
 description = "Deterministic text compressors (Markdown, JSON, CSV/TSV, YAML, HTML) for LeanCTX | OSS."
@@ -13,7 +13,7 @@ categories = ["text-processing", "development-tools"]
 publish = true
 
 [dependencies]
-lean-ctx-patterns = { path = "../lean-ctx-patterns", version = "0.1.0" }
+lean-ctx-patterns = { path = "../lean-ctx-patterns", version = "0.1.1" }
 regex = "1.12"
 serde_json = { version = "1.0", features = ["float_roundtrip", "raw_value"] }
 similar = "3.1"
