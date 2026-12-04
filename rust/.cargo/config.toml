@@ -9,3 +9,10 @@ fast = "build --locked --profile dev-fast --config build.incremental=true --timi
 # replaces these flags, so release builds must not set it for this target.
 [target.x86_64-pc-windows-msvc]
 rustflags = ["-C", "target-feature=+crt-static"]
+
+# Every `cargo test`, `cargo nextest run` and `cargo run` on Unix starts the binary
+# under umask 077, so temporary fixtures are private even when the calling shell
+# has a group- or world-readable umask (Make, preflight and CI set it too; this
+# covers a direct cargo call). The runner is the shell itself: no script path.
+[target.'cfg(unix)']
+runner = ["sh", "-c", "umask 077 && exec \"$0\" \"$@\""]

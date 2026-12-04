@@ -9,7 +9,13 @@
 #   gl comment 290 "Done"         # add note to issue #290
 #   gl create "Title" "Desc" "label1,label2"  # create issue
 #   gl epics                      # list open epics (label type::epic)
+#   gl mr-title 812 "New title"   # retitle an MR, keeping its draft state
 #   gl api <endpoint>             # raw API call (project-scoped)
+#
+# Draft safety: on p5 and p43 an undrafted MR lands by itself, and a PUT of a
+# title without the "Draft:" prefix undrafts it. `mr-title` keeps the draft
+# state unless --undraft is given; `api` refuses such a PUT (GL_ALLOW_UNDRAFT=1
+# overrides). GL_PROJECT_ID picks another project (default 5).
 
 set -euo pipefail
 
@@ -18,11 +24,29 @@ set -euo pipefail
 # public GitHub mirror. If GITLAB_TOKEN is unset, glab uses its keyring.
 export GITLAB_HOST="${GITLAB_HOST:-gitlab.pounce.ch}"
 
-PROJECT_ID=5
+PROJECT_ID="${GL_PROJECT_ID:-5}"
 BASE="projects/${PROJECT_ID}"
 
 cmd="${1:-help}"
 shift || true
+
+# GitLab treats these title prefixes as draft markers (case-insensitive).
+DRAFT_PREFIX_RE='^[[:space:]]*(\[[Dd][Rr][Aa][Ff][Tt]\]|\([Dd][Rr][Aa][Ff][Tt]\)|[Dd][Rr][Aa][Ff][Tt]:|[Dd][Rr][Aa][Ff][Tt][[:space:]]+-)'
+
+has_draft_prefix() { [[ "$1" =~ $DRAFT_PREFIX_RE ]]; }
+
+strip_draft_prefix() {
+  local title="$1"
+  while has_draft_prefix "$title"; do
+    title="${title#"${BASH_REMATCH[0]}"}"
+    title="${title#"${title%%[![:space:]]*}"}"
+  done
+  printf '%s' "$title"
+}
+
+mr_draft_state() {
+  glab api "${BASE}/merge_requests/$1" | python3 -c 'import json,sys; print(str(json.load(sys.stdin).get("draft", False)).lower())'
+}
 
 case "$cmd" in
   issues|list)
@@ -90,8 +114,56 @@ for i in json.loads(sys.stdin.read()):
 "
     ;;
 
+  mr-title)
+    usage="Usage: gl mr-title <iid> <title> [--undraft|--draft]"
+    iid="${1:?$usage}"
+    title="${2:?$usage}"
+    mode="${3:-keep}"
+    case "$mode" in keep|--undraft|--draft) ;; *) echo "$usage" >&2; exit 2 ;; esac
+    current=$(mr_draft_state "$iid")
+    bare=$(strip_draft_prefix "$title")
+    if [[ "$mode" == keep && "$current" == false ]] && has_draft_prefix "$title"; then
+      echo "gl: !${iid} is not a draft; pass --draft to make it one" >&2
+      exit 2
+    fi
+    want="$current"
+    [[ "$mode" == --undraft ]] && want=false
+    [[ "$mode" == --draft ]] && want=true
+    new_title="$bare"
+    [[ "$want" == true ]] && new_title="Draft: ${bare}"
+    glab api --method PUT "${BASE}/merge_requests/${iid}" -f "title=${new_title}" >/dev/null
+    after=$(mr_draft_state "$iid")
+    if [[ "$after" != "$want" ]]; then
+      echo "gl: !${iid} draft=${after} after the update, expected ${want}" >&2
+      exit 1
+    fi
+    echo "!${iid}: ${new_title} (draft=${after})"
+    ;;
+
   api)
-    glab api "${BASE}/${1}" "${@:2}"
+    endpoint="${1:?Usage: gl api <path> [args...]}"
+    method=GET
+    prev=""
+    for arg in "${@:2}"; do
+      case "$prev" in -X|--method) method="$arg" ;; esac
+      case "$arg" in --method=*) method="${arg#--method=}" ;; esac
+      prev="$arg"
+    done
+    method=$(printf '%s' "$method" | tr '[:lower:]' '[:upper:]')
+    if [[ "$method" == PUT && "$endpoint" =~ ^merge_requests/[0-9]+/?$ \
+          && "${GL_ALLOW_UNDRAFT:-0}" != 1 ]]; then
+      for arg in "${@:2}"; do
+        arg="${arg#--raw-field=}"
+        arg="${arg#--field=}"
+        if [[ "$arg" == title=* ]] && ! has_draft_prefix "${arg#title=}"; then
+          echo "gl: a PUT of a title without \"Draft:\" undrafts the MR, and on p5/p43 an" >&2
+          echo "    undrafted MR lands. Use: gl mr-title <iid> <title> [--undraft]" >&2
+          echo "    (GL_ALLOW_UNDRAFT=1 skips this guard)" >&2
+          exit 2
+        fi
+      done
+    fi
+    glab api "${BASE}/${endpoint}" "${@:2}"
     ;;
 
   help|--help|-h)
@@ -105,7 +177,10 @@ for i in json.loads(sys.stdin.read()):
     echo "  comment <iid> <body>     Add a note"
     echo "  create <title> [desc] [labels]  Create issue"
     echo "  epics                    List open epics"
-    echo "  api <path> [args...]     Raw project-scoped API call"
+    echo "  mr-title <iid> <title> [--undraft|--draft]"
+    echo "                           Retitle an MR; keeps its draft state by default"
+    echo "  api <path> [args...]     Raw project-scoped API call (refuses an undrafting"
+    echo "                           title PUT; GL_ALLOW_UNDRAFT=1 overrides)"
     ;;
 
   *)

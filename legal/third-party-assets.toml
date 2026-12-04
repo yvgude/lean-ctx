@@ -8,7 +8,7 @@ cargo_lock_sha256 = "201bc56d8900fb719400b3b53de4b98cee7c17f31473ab79d53ca280439
 sbom = "SBOM.cdx.json"
 sbom_sha256 = "47af3d39292f011721a640b36d7905a900139e7609a8369fd894aead21bb7ea5"
 npm_lock = "packages/pi-lean-ctx/package-lock.json"
-npm_lock_sha256 = "4c933c99bb95064b2b593176b90959aeba9433d759d09142e47e846b684db26b"
+npm_lock_sha256 = "d872c8d19843c8b46f2e017643789b1ede5abcc694e0eff4b207fd8c93a4ed99"
 
 [license_texts]
 mit = """

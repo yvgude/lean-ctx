@@ -19,6 +19,7 @@ Claude Code fix below.
   `python3 -c` that leaves no file to audit. A Security Center plan that turns
   it on now asks for confirmation, like `shell_allow_writes`, and the setting
   is shown with the other shell protections.
+- The Pi integration's development dependencies now resolve `cross-spawn` 7.1.2 (Windows command and argument injection, GHSA-w3gc-668g-rf8f, GHSA-ghv9-86vm-4v8m, GHSA-m6qr-m48x-3xhh), `minimatch` 11.0.9 (quadratic pattern compile time, GHSA-cf2h-pxjq-68xw) and `ws` 8.23.0 (memory exhaustion through automatic pong replies, GHSA-37g9-w4hg-h9qr) through npm overrides; `npm audit` reports no vulnerabilities. The published `pi-lean-ctx` package ships none of them; `@earendil-works/pi-coding-agent` stays at 1.5.0.
 
 ### Changed
 

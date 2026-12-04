@@ -1486,7 +1486,7 @@ class PipelineExpansionTests(unittest.TestCase):
         self.assertEqual(sched["v4-runtime-2"], (main_lane, "v4-rust-2-main", ["pull", "pull"]))
         unsplit = self.summary(self.run_pipeline("schedule", "main", extra={"V4_NEXTEST_SPLIT": "0"}))
         self.assertEqual(unsplit, {k: v for k, v in sched.items() if k != "v4-runtime-2"})
-        self.assertEqual(sorted(sched), sorted(["change-class", "public-api", "rust-fmt", "v4-provenance", "v4-runtime", "v4-runtime-2"]
+        self.assertEqual(sorted(sched), sorted(["change-class", "public-api", "release-rehearsal", "rust-fmt", "v4-provenance", "v4-runtime", "v4-runtime-2"]
                                                + (["ip-boundary-skill-installed", "scope-register"] if self.private else [])))
         # Fast MR mode (default on, owner 20.11.2026): every main push runs the
         # scheduled pipeline's full suite and gates, plus main-smoke.
