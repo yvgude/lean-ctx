@@ -1,5 +1,5 @@
 schema = "leanctx.third-party-notices-approval/v1"
-approved_content_sha256 = "4c70196a94db9acbe6982a65e79804396253bce502588e5ec231a474535ee492"
+approved_content_sha256 = "a65512155e242a24dae24eb1fdc046c5419c66b37a278ccd526739cabebc2726"
 approving_owner = "Yves Gugger"
-approval_evidence = "Copyright owner approval of the generated THIRD_PARTY_NOTICES (GENERATED AND APPROVED variant of scripts/generate-third-party-notices.py) for release 3.12.13 after main (cross-spawn 7.1.2, minimatch 11.0.9 and ws 8.23.0 npm overrides) was merged into the release branch; third-party inventory and licenses unchanged, only the npm package-lock.json, asset manifest and content digest lines changed. Approved variant file sha256 4c70196a94db9acbe6982a65e79804396253bce502588e5ec231a474535ee492. Owner approval in the release session on 2026-12-04 (answer \"Approve\")."
+approval_evidence = "Copyright owner approval of the generated THIRD_PARTY_NOTICES (GENERATED AND APPROVED variant of scripts/generate-third-party-notices.py) for release 3.12.13 after the lean-ctx-patterns 0.1.1, lean-ctx-compress 0.1.1 and lean-ctx-syntax 0.1.2 bumps (Cargo.lock, SBOM and asset-manifest digests only; third-party inventory unchanged), given in the Claude Code session on 2026-12-04."
 approved_at = "2026-12-04"

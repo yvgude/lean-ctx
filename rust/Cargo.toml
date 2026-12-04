@@ -158,10 +158,10 @@ wasm = ["dep:wasmi"]
 lean-ctx-ocla = { path = "crates/lean-ctx-ocla", version = "10.0.0" }
 lean-ctx-protocol = { path = "crates/lean-ctx-protocol", version = "0.10.1" }
 lean-ctx-workgraph = { path = "crates/lean-ctx-workgraph", version = "0.6.0" }
-lean-ctx-patterns = { path = "crates/lean-ctx-patterns", version = "0.1.0" }
-lean-ctx-compress = { path = "crates/lean-ctx-compress", version = "0.1.0" }
+lean-ctx-patterns = { path = "crates/lean-ctx-patterns", version = "0.1.1" }
+lean-ctx-compress = { path = "crates/lean-ctx-compress", version = "0.1.1" }
 lean-ctx-fs = { path = "crates/lean-ctx-fs", version = "0.2.2" }
-lean-ctx-syntax = { path = "crates/lean-ctx-syntax", version = "0.1.1" }
+lean-ctx-syntax = { path = "crates/lean-ctx-syntax", version = "0.1.2" }
 lean-ctx-doc = { path = "crates/lean-ctx-doc", version = "0.2.2" }
 lean-ctx-activity = { path = "crates/lean-ctx-activity", version = "0.2.0" }
 rmcp = { version = "3", features = [

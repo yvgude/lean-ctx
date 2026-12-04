@@ -2327,7 +2327,7 @@ dependencies = [
 
 [[package]]
 name = "lean-ctx-compress"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "lean-ctx-patterns",
  "regex",
@@ -2562,7 +2562,7 @@ dependencies = [
 
 [[package]]
 name = "lean-ctx-patterns"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "blake3",
  "moka",
@@ -2696,7 +2696,7 @@ dependencies = [
 
 [[package]]
 name = "lean-ctx-syntax"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "lean-ctx-patterns",
  "regex",

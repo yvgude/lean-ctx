@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 [package]
 name = "lean-ctx-syntax"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 license = "Apache-2.0"
 description = "Tree-sitter based code structure for LeanCTX | OSS: signatures, deep AST queries, import resolution and the post-edit syntax gate."
@@ -89,7 +89,7 @@ tree-sitter-powershell = { version = "0.26", optional = true }
 
 [dev-dependencies]
 # Token counting for the TDD legend budget test.
-lean-ctx-patterns = { path = "../lean-ctx-patterns", version = "0.1.0" }
+lean-ctx-patterns = { path = "../lean-ctx-patterns", version = "0.1.1" }
 
 # Same lint policy as the engine crate the code came from.
 [lints.rust]
