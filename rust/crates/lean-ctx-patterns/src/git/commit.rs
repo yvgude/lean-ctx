@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::{
-    clone_objects_re, commit_hash_re, compact_lines, extract_change_stats, is_diff_or_stat_line,
-    stash_re,
+    clone_objects_re, commit_hash_re, compact_lines, extract_change_stats, is_commit_header_line,
+    is_diff_or_stat_line, stash_re,
 };
 
 pub(super) fn compress_add(output: &str) -> String {
@@ -432,32 +432,69 @@ pub(super) fn compress_cherry_pick(output: &str) -> String {
     compact_lines(trimmed, 3)
 }
 
-pub(super) fn compress_show(output: &str) -> String {
+/// `keep_files`: the command asked for `--stat`/`--name-only`/… (#2298), so
+/// every file line survives; only the header and the commit body are dropped.
+pub(super) fn compress_show(output: &str, keep_files: bool) -> String {
     let lines: Vec<&str> = output.lines().collect();
     if lines.is_empty() {
         return String::new();
     }
 
+    let has_diff = lines.iter().any(|l| l.trim().starts_with("diff --git"));
+    if keep_files && !has_diff {
+        if lines.iter().any(|l| l.starts_with("commit ")) {
+            // Same shape as `git log --stat`: works for one or many commits.
+            return super::log::compress_log_summary(&lines, usize::MAX, true);
+        }
+        // `git stash show` (no commit header): the file list is the output.
+        return lines
+            .iter()
+            .filter(|l| !l.trim().is_empty())
+            .copied()
+            .collect::<Vec<_>>()
+            .join("\n");
+    }
+
     let mut hash = String::new();
     let mut message = String::new();
+    let mut file_lines: Vec<&str> = Vec::new();
     let mut diff_start: Option<usize> = None;
+    let mut in_header = false;
 
     for (i, line) in lines.iter().enumerate() {
         let trimmed = line.trim();
         if trimmed.starts_with("commit ") && hash.is_empty() {
             hash = trimmed[7..14.min(trimmed.len())].to_string();
-        } else if trimmed.starts_with("diff --git") && diff_start.is_none() {
+            in_header = true;
+            continue;
+        }
+        if trimmed.starts_with("diff --git") && diff_start.is_none() {
             diff_start = Some(i);
-        } else if !trimmed.is_empty()
-            && !trimmed.starts_with("Author:")
-            && !trimmed.starts_with("Date:")
-            && !trimmed.starts_with("Merge:")
-            && !is_diff_or_stat_line(trimmed)
-            && message.is_empty()
-            && !hash.is_empty()
-            && diff_start.is_none()
-        {
+            continue;
+        }
+        if hash.is_empty() || diff_start.is_some() {
+            continue;
+        }
+        if in_header {
+            // Skip `Author:`/`AuthorDate:`/`Commit:`/… so `--format=fuller`
+            // and `raw` report the real subject (#2298).
+            if trimmed.is_empty() {
+                in_header = false;
+                continue;
+            }
+            if is_commit_header_line(line) {
+                continue;
+            }
+            in_header = false;
+        }
+        if trimmed.is_empty() {
+            continue;
+        }
+        if message.is_empty() && !is_diff_or_stat_line(trimmed) {
             message = trimmed.to_string();
+        } else if keep_files && !line.starts_with("    ") {
+            // `--stat -p`: the stat block printed before the patch.
+            file_lines.push(line);
         }
     }
 
@@ -466,6 +503,10 @@ pub(super) fn compress_show(output: &str) -> String {
     }
 
     let mut result = format!("{hash} {message}");
+    for line in file_lines {
+        result.push('\n');
+        result.push_str(line);
+    }
 
     if let Some(start) = diff_start {
         let diff_portion: String = lines[start..].join("\n");

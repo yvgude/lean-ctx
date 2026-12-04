@@ -15,6 +15,10 @@ gate:
 The base is the highest `v*` release tag below `--tag` (or `--base REF`). The
 comparison is a tree diff between base and `--head`, so a tag that lives on a
 release branch works as a base for main as well.
+
+`--candidate` derives the tag from the head itself (v + the engine version in
+`<workspace>/Cargo.toml`), for a release rehearsal before anything is tagged.
+When that tag already exists the head is past it, so it becomes the base.
 """
 
 from __future__ import annotations
@@ -83,6 +87,14 @@ def remote_tags(root: Path, remote: str) -> list[str]:
 def fetch_tag(root: Path, remote: str, name: str) -> None:
     # A tree diff needs only the tag's tip, not its history.
     git(root, "fetch", "--depth=1", "--no-tags", "--quiet", remote, f"+refs/tags/{name}:refs/tags/{name}")
+
+
+def candidate_base(root: Path, workspace: Path, head: str, names: list[str]) -> str:
+    """The base for the release `head` would become: its own tag when that
+    already exists (the head is past it), else the highest tag below it."""
+    manifest = (workspace / "Cargo.toml").relative_to(root).as_posix()
+    tag = "v" + manifest_version(git(root, "show", f"{head}:{manifest}"), f"{head}:{manifest}")
+    return tag if tag in names else previous_tag(root, tag, names)
 
 
 def previous_tag(root: Path, tag: str, names: list[str] | None = None) -> str:
@@ -270,10 +282,15 @@ def main(argv: list[str] | None = None) -> int:
     target = parser.add_mutually_exclusive_group(required=True)
     target.add_argument("--tag", help="release tag being cut, e.g. v3.12.9")
     target.add_argument("--base", help="compare against this ref instead of the previous tag")
+    target.add_argument(
+        "--candidate",
+        action="store_true",
+        help="derive the tag from the head's engine version (release rehearsal)",
+    )
     parser.add_argument(
         "--fetch-base",
         metavar="REMOTE",
-        help="with --tag: list the remote's v* tags and fetch only the chosen base tag",
+        help="with --tag or --candidate: list the remote's v* tags and fetch only the chosen base tag",
     )
     parser.add_argument("--head", default="HEAD")
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
@@ -282,10 +299,15 @@ def main(argv: list[str] | None = None) -> int:
     root = args.root.resolve()
     workspace = (args.workspace or root / "rust").resolve()
     try:
-        if args.fetch_base and not args.tag:
-            raise GuardError("--fetch-base needs --tag")
+        if args.fetch_base and args.base:
+            raise GuardError("--fetch-base needs --tag or --candidate")
         if args.base:
             base = args.base
+        elif args.candidate:
+            names = remote_tags(root, args.fetch_base) if args.fetch_base else git(root, "tag", "--list", "v*").split()
+            base = candidate_base(root, workspace, args.head, names)
+            if args.fetch_base:
+                fetch_tag(root, args.fetch_base, base)
         elif args.fetch_base:
             base = previous_tag(root, args.tag, remote_tags(root, args.fetch_base))
             fetch_tag(root, args.fetch_base, base)

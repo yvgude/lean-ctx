@@ -31,7 +31,7 @@ pub(crate) fn install_opencode_hook_with_mode(mode: HookMode) {
         let _ = std::fs::create_dir_all(parent);
     }
 
-    let desired = serde_json::json!({
+    let mut desired = serde_json::json!({
         "type": "local",
         "command": [&binary],
         "enabled": true,
@@ -80,6 +80,15 @@ pub(crate) fn install_opencode_hook_with_mode(mode: HookMode) {
         remove_shadow_permissions_inplace(obj)
     };
 
+    // #2295: OpenCode 2.x hides MCP tools behind Code Mode unless the server
+    // entry says `codemode: false`. Probed only when the entry is touched;
+    // OpenCode 1.x rejects the key, so an unknown version gets none.
+    let code_mode_key =
+        mcp_needed && lean_ctx::core::opencode_config::code_mode_key_supported(&home);
+    if code_mode_key {
+        lean_ctx::core::opencode_config::disable_code_mode(&mut desired);
+    }
+
     // 2. Register MCP server (if needed and not already present)
     let mcp_written = if mcp_needed && !has_lean_ctx {
         if !file_existed {
@@ -99,8 +108,12 @@ pub(crate) fn install_opencode_hook_with_mode(mode: HookMode) {
         false
     };
 
+    // 2b. An entry an older lean-ctx wrote gets `codemode: false` on re-init;
+    // a `codemode` value already there (the user's choice) is kept.
+    let code_mode_added = code_mode_key && !mcp_written && turn_off_code_mode_inplace(obj);
+
     // 3. Single write if anything changed
-    if perm_changed || mcp_written {
+    if perm_changed || mcp_written || code_mode_added {
         if file_existed {
             let backup = config_path.with_extension("json.bak");
             let _ = std::fs::copy(&config_path, &backup);
@@ -119,6 +132,11 @@ pub(crate) fn install_opencode_hook_with_mode(mode: HookMode) {
                 }
                 if mcp_written {
                     eprintln!("  \x1b[32m✓\x1b[0m OpenCode MCP configured at {display_path}");
+                }
+                if code_mode_added {
+                    eprintln!(
+                        "  \x1b[32m✓\x1b[0m OpenCode Code Mode turned off for lean-ctx at {display_path}"
+                    );
                 }
             }
         }
@@ -149,6 +167,15 @@ pub(crate) fn install_opencode_hook_with_mode(mode: HookMode) {
     } else {
         unregister_opencode_instructions(&home);
     }
+}
+
+/// Add `codemode: false` to an existing lean-ctx entry under `mcp` (#2295).
+/// Returns whether the entry changed; a missing entry or an existing
+/// `codemode` value leaves the document as it is.
+fn turn_off_code_mode_inplace(obj: &mut serde_json::Map<String, serde_json::Value>) -> bool {
+    obj.get_mut("mcp")
+        .and_then(|mcp| mcp.get_mut("lean-ctx"))
+        .is_some_and(lean_ctx::core::opencode_config::disable_code_mode)
 }
 
 fn opencode_config_path(home: &std::path::Path) -> std::path::PathBuf {
@@ -389,6 +416,49 @@ fn remove_shadow_permissions(config_path: &std::path::Path, display_path: &str) 
                 "  \x1b[32m✓\x1b[0m Shadow mode: native tool permissions restored at {display_path}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod code_mode_tests {
+    use super::*;
+
+    #[test]
+    fn older_entry_gets_code_mode_off() {
+        let mut json = serde_json::json!({
+            "mcp": {
+                "lean-ctx": {"type": "local", "command": ["/bin/lean-ctx"], "enabled": true},
+                "other": {"type": "local", "command": ["other"]}
+            }
+        });
+        let obj = json.as_object_mut().unwrap();
+        assert!(turn_off_code_mode_inplace(obj));
+        assert_eq!(
+            json["mcp"]["lean-ctx"]["codemode"],
+            serde_json::json!(false)
+        );
+        assert!(
+            json["mcp"]["other"].get("codemode").is_none(),
+            "foreign servers stay untouched"
+        );
+        assert!(!turn_off_code_mode_inplace(json.as_object_mut().unwrap()));
+    }
+
+    #[test]
+    fn users_code_mode_value_is_kept() {
+        let mut json = serde_json::json!({
+            "mcp": {"lean-ctx": {"type": "local", "codemode": true}}
+        });
+        assert!(!turn_off_code_mode_inplace(json.as_object_mut().unwrap()));
+        assert_eq!(json["mcp"]["lean-ctx"]["codemode"], serde_json::json!(true));
+    }
+
+    #[test]
+    fn no_entry_means_no_change() {
+        let mut json = serde_json::json!({"mcp": {"other": {"type": "local"}}});
+        assert!(!turn_off_code_mode_inplace(json.as_object_mut().unwrap()));
+        let mut empty = serde_json::json!({});
+        assert!(!turn_off_code_mode_inplace(empty.as_object_mut().unwrap()));
     }
 }
 

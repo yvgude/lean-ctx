@@ -71,6 +71,80 @@ pub fn resolve(home: &Path) -> Resolved {
     resolve_in_dir(&config_dir(home))
 }
 
+/// OpenCode 2.x per-server MCP key: "Expose this server's tools through Code
+/// Mode. Defaults to true." Under Code Mode the model sees only part of a
+/// server's tools, as functions inside `execute`, so `ctx_read` and
+/// `ctx_search` drop out of view (#2295). lean-ctx sets it to `false`.
+///
+/// OpenCode 1.x validates MCP entries strictly: with this key the whole config
+/// is rejected ("Configuration is invalid … Invalid input mcp.lean-ctx",
+/// observed with 1.2.15). The key is therefore added only when the installed
+/// OpenCode is known to be 2.x or newer; see [`code_mode_key_supported`].
+pub const CODE_MODE_KEY: &str = "codemode";
+
+/// First OpenCode major release that knows [`CODE_MODE_KEY`].
+const CODE_MODE_MIN_MAJOR: u64 = 2;
+
+/// How long `opencode --version` may take before the version counts as unknown.
+const VERSION_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Major version from `opencode --version` output such as `2.2.1` or `v1.2.15`.
+pub fn major_version(output: &str) -> Option<u64> {
+    output.split_whitespace().find_map(|word| {
+        let word = word.strip_prefix('v').unwrap_or(word);
+        let (major, _) = word.split_once('.')?;
+        major.parse().ok()
+    })
+}
+
+/// Whether an OpenCode with this `--version` output accepts [`CODE_MODE_KEY`].
+/// An unknown version does not: a key OpenCode 1.x rejects breaks the whole
+/// config, while a missing one only leaves Code Mode on.
+pub fn code_mode_key_supported_by(version_output: Option<&str>) -> bool {
+    version_output
+        .and_then(major_version)
+        .is_some_and(|major| major >= CODE_MODE_MIN_MAJOR)
+}
+
+/// `opencode --version` of the installed OpenCode: the one on `PATH`, else the
+/// official installer's `~/.opencode/bin/opencode`. Probed once per process.
+fn installed_version(home: &Path) -> Option<String> {
+    static VERSION: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    VERSION
+        .get_or_init(|| {
+            let installer_bin = home.join(".opencode").join("bin").join("opencode");
+            [PathBuf::from("opencode"), installer_bin]
+                .into_iter()
+                .find_map(|bin| {
+                    let mut cmd = std::process::Command::new(bin);
+                    cmd.arg("--version");
+                    let out = crate::ipc::process::run_with_timeout(cmd, VERSION_PROBE_TIMEOUT)?;
+                    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                    (out.status.success() && major_version(&text).is_some()).then_some(text)
+                })
+        })
+        .clone()
+}
+
+/// Whether the installed OpenCode accepts [`CODE_MODE_KEY`] (2.x or newer).
+pub fn code_mode_key_supported(home: &Path) -> bool {
+    code_mode_key_supported_by(installed_version(home).as_deref())
+}
+
+/// Put `codemode: false` on a lean-ctx MCP server entry that has no
+/// `codemode` value yet. A value the user set is kept. Returns whether the
+/// entry changed.
+pub fn disable_code_mode(entry: &mut serde_json::Value) -> bool {
+    let Some(obj) = entry.as_object_mut() else {
+        return false;
+    };
+    if obj.contains_key(CODE_MODE_KEY) {
+        return false;
+    }
+    obj.insert(CODE_MODE_KEY.to_string(), serde_json::Value::Bool(false));
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -128,6 +202,31 @@ mod tests {
         let home = Path::new("/tmp/leanctx-home-probe");
         assert_eq!(config_dir(home), home.join(".config/opencode"));
         assert!(config_dir(home).starts_with(home));
+    }
+
+    #[test]
+    fn code_mode_key_only_for_opencode_2_and_newer() {
+        assert!(!code_mode_key_supported_by(Some("1.2.15")));
+        assert!(!code_mode_key_supported_by(Some("v1.14.0")));
+        assert!(code_mode_key_supported_by(Some("2.2.1")));
+        assert!(code_mode_key_supported_by(Some("opencode v3.0.0")));
+        assert!(
+            !code_mode_key_supported_by(None),
+            "unknown version must not get a key OpenCode 1.x rejects"
+        );
+        assert!(!code_mode_key_supported_by(Some("garbage")));
+    }
+
+    #[test]
+    fn disable_code_mode_adds_false_but_keeps_a_user_value() {
+        let mut entry = serde_json::json!({"type": "local", "command": ["lean-ctx"]});
+        assert!(disable_code_mode(&mut entry));
+        assert_eq!(entry[CODE_MODE_KEY], serde_json::json!(false));
+        assert!(!disable_code_mode(&mut entry), "idempotent");
+
+        let mut user = serde_json::json!({"type": "local", "codemode": true});
+        assert!(!disable_code_mode(&mut user));
+        assert_eq!(user[CODE_MODE_KEY], serde_json::json!(true));
     }
 
     #[test]

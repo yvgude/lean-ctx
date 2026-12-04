@@ -370,7 +370,7 @@ fn bench_git_all_commands() {
     let scenarios = vec![
         ("git log -p -10", generate_git_log_patch(10), 70.0),
         ("git log -p -50", generate_git_log_patch(50), 80.0),
-        ("git log --stat -20", generate_git_log_stat(20), 50.0),
+        ("git log --stat -20", generate_git_log_stat(20), 30.0), // keeps file lists (#2298)
         ("git log -30", generate_git_log_standard(30), 60.0),
         ("git status", generate_git_status(), 30.0),
         ("git diff", generate_git_diff(15), 5.0),

@@ -3,6 +3,12 @@
 use crate::ansi::strip_ansi;
 
 pub fn compress(output: &str) -> Option<String> {
+    // node:test first: its `ℹ tests N` / `# tests N` summary is the most
+    // specific signal, and its test titles may contain words other parsers
+    // key on ("passing", "pytest", "running ").
+    if let Some(r) = try_node_test(output) {
+        return Some(r);
+    }
     if let Some(r) = try_cargo_test(output) {
         return Some(r);
     }
@@ -413,47 +419,67 @@ fn try_rspec(output: &str) -> Option<String> {
     None
 }
 
-fn try_mocha(output: &str) -> Option<String> {
-    let has_passing = output.contains(" passing");
-    let has_failing = output.contains(" failing");
-    if !has_passing && !has_failing {
+/// Parses mocha's own summary counter line: `  3 passing (50ms)` or
+/// `  1 failing`. Returns `None` for anything else, so test titles or other
+/// runners' text containing the words are never read as a mocha summary.
+fn mocha_counter(line: &str, keyword: &str) -> Option<(u32, Option<String>)> {
+    let trimmed = line.trim();
+    let (count, rest) = trimmed.split_once(' ')?;
+    if count.is_empty() || !count.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
+    let n = count.parse::<u32>().ok()?;
+    let rest = rest.strip_prefix(keyword)?.trim();
+    if rest.is_empty() {
+        return Some((n, None));
+    }
+    let inner = rest.strip_prefix('(')?.strip_suffix(')')?;
+    let valid_duration = !inner.is_empty()
+        && inner.starts_with(|c: char| c.is_ascii_digit())
+        && inner.chars().all(|c| c.is_ascii_alphanumeric() || c == '.');
+    valid_duration.then(|| (n, Some(inner.to_string())))
+}
 
-    let mut passing = 0u32;
-    let mut failing = 0u32;
+fn try_mocha(output: &str) -> Option<String> {
+    let mut passing: Option<u32> = None;
+    let mut failing: Option<u32> = None;
     let mut duration = String::new();
     let mut failures = Vec::new();
     let mut in_failure = false;
 
     for line in output.lines() {
-        let trimmed = line.trim();
-        if trimmed.contains(" passing") {
-            let before_passing = trimmed.split(" passing").next().unwrap_or("");
-            if let Ok(n) = before_passing.trim().parse::<u32>() {
-                passing = n;
+        let plain = strip_ansi(line);
+        let trimmed = plain.trim();
+        if let Some((n, d)) = mocha_counter(trimmed, "passing") {
+            passing = Some(n);
+            if let Some(d) = d {
+                duration = d;
             }
-            if let Some(start) = trimmed.rfind('(')
-                && let Some(end) = trimmed.rfind(')')
-                && start < end
-            {
-                duration = trimmed[start + 1..end].to_string();
-            }
+            continue;
         }
-        if trimmed.contains(" failing") {
-            let before_failing = trimmed.split(" failing").next().unwrap_or("");
-            if let Ok(n) = before_failing.trim().parse::<u32>() {
-                failing = n;
-                in_failure = true;
-            }
+        if let Some((n, None)) = mocha_counter(trimmed, "failing") {
+            failing = Some(n);
+            in_failure = true;
+            continue;
         }
         if in_failure
             && trimmed.starts_with(|c: char| c.is_ascii_digit())
-            && trimmed.contains(')')
-            && let Some((_, desc)) = trimmed.split_once(')')
+            && let Some((num, desc)) = trimmed.split_once(')')
+            && num.bytes().all(|b| b.is_ascii_digit())
         {
             failures.push(desc.trim().to_string());
         }
+    }
+
+    // Fail closed: without mocha's real summary line, leave the output to
+    // generic handling instead of reporting a bogus "0 passed".
+    if passing.is_none() && failing.is_none() {
+        return None;
+    }
+    let passing = passing.unwrap_or(0);
+    let failing = failing.unwrap_or(0);
+    if failing > 0 && failures.is_empty() {
+        return None;
     }
 
     let mut result = format!("mocha: {passing} passed");
@@ -468,6 +494,157 @@ fn try_mocha(output: &str) -> Option<String> {
         result.push_str(&format!("\n  FAIL: {f}"));
     }
 
+    Some(result)
+}
+
+#[derive(Default)]
+struct NodeTestCounts {
+    tests: Option<u32>,
+    suites: Option<u32>,
+    pass: Option<u32>,
+    fail: Option<u32>,
+    cancelled: Option<u32>,
+    skipped: Option<u32>,
+    todo: Option<u32>,
+    duration_ms: Option<String>,
+}
+
+impl NodeTestCounts {
+    /// Records one summary line body (`tests 40`, `duration_ms 52.1`).
+    fn record(&mut self, body: &str) {
+        let Some((key, value)) = body.trim().split_once(' ') else {
+            return;
+        };
+        let value = value.trim();
+        if key == "duration_ms" {
+            if !value.is_empty() && value.chars().all(|c| c.is_ascii_digit() || c == '.') {
+                self.duration_ms = Some(value.to_string());
+            }
+            return;
+        }
+        let Ok(n) = value.parse::<u32>() else {
+            return;
+        };
+        let slot = match key {
+            "tests" => &mut self.tests,
+            "suites" => &mut self.suites,
+            "pass" => &mut self.pass,
+            "fail" => &mut self.fail,
+            "cancelled" => &mut self.cancelled,
+            "skipped" => &mut self.skipped,
+            "todo" => &mut self.todo,
+            _ => return,
+        };
+        *slot = Some(n);
+    }
+}
+
+fn indent_of(line: &str) -> usize {
+    line.len() - line.trim_start().len()
+}
+
+/// node's built-in test runner (`node --test`), spec reporter (`ℹ tests N`)
+/// or TAP reporter (`# tests N`). Failed or cancelled runs keep the full
+/// failure details; without them the parser fails closed.
+fn try_node_test(output: &str) -> Option<String> {
+    if !output.contains("tests ") || !output.contains("pass ") {
+        return None;
+    }
+
+    let lines: Vec<String> = output.lines().map(strip_ansi).collect();
+    let mut spec = NodeTestCounts::default();
+    let mut tap = NodeTestCounts::default();
+    let mut failing_block_start: Option<usize> = None;
+
+    for (i, line) in lines.iter().enumerate() {
+        let trimmed = line.trim();
+        if let Some(body) = trimmed.strip_prefix('ℹ') {
+            spec.record(body);
+        } else if let Some(body) = trimmed.strip_prefix("# ") {
+            tap.record(body);
+        } else if trimmed == "✖ failing tests:" {
+            failing_block_start = Some(i);
+        }
+    }
+
+    let is_complete =
+        |c: &NodeTestCounts| c.tests.is_some() && c.pass.is_some() && c.fail.is_some();
+    let (label, counts) = if is_complete(&spec) {
+        ("node:test", spec)
+    } else if is_complete(&tap) {
+        ("node:test (tap)", tap)
+    } else {
+        return None;
+    };
+
+    let tests = counts.tests.unwrap_or(0);
+    let pass = counts.pass.unwrap_or(0);
+    let fail = counts.fail.unwrap_or(0);
+    let cancelled = counts.cancelled.unwrap_or(0);
+
+    let mut result = format!("{label}: {pass} passed");
+    if fail > 0 {
+        result.push_str(&format!(", {fail} failed"));
+    }
+    if cancelled > 0 {
+        result.push_str(&format!(", {cancelled} cancelled"));
+    }
+    if let Some(n) = counts.skipped.filter(|n| *n > 0) {
+        result.push_str(&format!(", {n} skipped"));
+    }
+    if let Some(n) = counts.todo.filter(|n| *n > 0) {
+        result.push_str(&format!(", {n} todo"));
+    }
+    result.push_str(&format!(" ({tests} tests"));
+    if let Some(n) = counts.suites.filter(|n| *n > 0) {
+        result.push_str(&format!(", {n} suites"));
+    }
+    result.push(')');
+    if let Some(d) = &counts.duration_ms {
+        result.push_str(&format!(" [{d}ms]"));
+    }
+
+    if fail == 0 && cancelled == 0 {
+        return Some(result);
+    }
+
+    // Never hide failures: keep the details verbatim or do not summarize.
+    let mut details: Vec<&str> = Vec::new();
+    if label == "node:test" {
+        let start = failing_block_start?;
+        details.extend(lines[start..].iter().map(String::as_str));
+        while details.last().is_some_and(|l| l.trim().is_empty()) {
+            details.pop();
+        }
+    } else {
+        let mut i = 0;
+        while i < lines.len() {
+            let line = &lines[i];
+            if line.trim_start().starts_with("not ok ") {
+                let indent = indent_of(line);
+                details.push(line);
+                i += 1;
+                while i < lines.len()
+                    && (lines[i].trim().is_empty() || indent_of(&lines[i]) > indent)
+                    && !lines[i].trim_start().starts_with("not ok ")
+                {
+                    if !lines[i].trim().is_empty() {
+                        details.push(&lines[i]);
+                    }
+                    i += 1;
+                }
+                continue;
+            }
+            i += 1;
+        }
+    }
+    if details.is_empty() {
+        return None;
+    }
+    for d in details {
+        result.push('\n');
+        result.push_str(d);
+    }
     Some(result)
 }
 
@@ -491,6 +668,122 @@ mod mocha_tests {
         assert!(result.contains("2 passed"));
         assert!(result.contains("1 failed"));
         assert!(result.contains("FAIL:"));
+    }
+}
+
+#[cfg(test)]
+mod node_test_tests {
+    use super::*;
+
+    /// Spec reporter output of the #2294 reproduction: 40 cases, case 7 fails.
+    fn issue_2294_failing_output() -> String {
+        let mut out = String::from("\n> demo@1.0.0 test\n> node --test\n\n");
+        for i in 1..=40 {
+            if i == 7 {
+                out.push_str("✖ case 7 returns the expected value (0.912ms)\n");
+                out.push_str(
+                    "  AssertionError [ERR_ASSERTION]: The expression evaluated to a falsy value:\n\n    assert.ok(i !== 7)\n\n      at TestContext.<anonymous> (/work/demo/a.test.js:3:83)\n      at Test.runInAsyncScope (node:async_hooks:214:14)\n      at Test.run (node:internal/test_runner/test:1047:25) {\n    generatedMessage: true,\n    code: 'ERR_ASSERTION',\n    actual: false,\n    expected: true,\n    operator: '=='\n  }\n\n",
+                );
+            } else {
+                out.push_str(&format!(
+                    "✔ case {i} returns the expected value (0.1{i}ms)\n"
+                ));
+            }
+        }
+        out.push_str(
+            "ℹ tests 40\nℹ suites 0\nℹ pass 39\nℹ fail 1\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 61.204\n\n",
+        );
+        out.push_str(
+            "✖ failing tests:\n\ntest at a.test.js:3:44\n✖ case 7 returns the expected value (0.912ms)\n  AssertionError [ERR_ASSERTION]: The expression evaluated to a falsy value:\n\n    assert.ok(i !== 7)\n\n      at TestContext.<anonymous> (/work/demo/a.test.js:3:83)\n  {\n    generatedMessage: true,\n    code: 'ERR_ASSERTION',\n    actual: false,\n    expected: true,\n    operator: '=='\n  }\n",
+        );
+        out
+    }
+
+    #[test]
+    fn node_test_issue_2294_failure_kept() {
+        let output = issue_2294_failing_output();
+        assert!(
+            try_mocha(&output).is_none(),
+            "node:test must not be claimed as mocha"
+        );
+        let result = compress(&output).expect("node:test summary");
+        assert!(
+            result.starts_with("node:test: 39 passed, 1 failed (40 tests) [61.204ms]"),
+            "{result}"
+        );
+        assert!(result.contains("✖ failing tests:"), "{result}");
+        assert!(
+            result.contains("✖ case 7 returns the expected value"),
+            "{result}"
+        );
+        assert!(result.contains("assert.ok(i !== 7)"), "{result}");
+        assert!(result.contains("operator: '=='"), "{result}");
+        assert!(!result.contains("mocha"), "{result}");
+        assert!(result.len() < output.len());
+    }
+
+    #[test]
+    fn node_test_title_with_passing_word_not_mocha() {
+        let output = "✔ shows 3 passing checks (0.2ms)\n✔ reports failing tests clearly (0.1ms)\nℹ tests 2\nℹ suites 0\nℹ pass 2\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 40.5\n";
+        assert!(try_mocha(output).is_none());
+        let result = compress(output).expect("node:test summary");
+        assert_eq!(result, "node:test: 2 passed (2 tests) [40.5ms]");
+    }
+
+    #[test]
+    fn node_test_passing_run_summarized() {
+        let mut output = String::new();
+        output.push_str("▶ math\n");
+        for i in 1..=12 {
+            output.push_str(&format!("  ✔ adds case {i} (0.0{i}ms)\n"));
+        }
+        output.push_str("✔ math (2.1ms)\n﹣ later feature (0.05ms) # SKIP\n");
+        output.push_str("ℹ tests 13\nℹ suites 1\nℹ pass 12\nℹ fail 0\nℹ cancelled 0\nℹ skipped 1\nℹ todo 0\nℹ duration_ms 75.3\n");
+        let result = compress(&output).expect("node:test summary");
+        assert_eq!(
+            result,
+            "node:test: 12 passed, 1 skipped (13 tests, 1 suites) [75.3ms]"
+        );
+    }
+
+    #[test]
+    fn node_test_failure_without_details_fails_closed() {
+        // `tail` cut before the failing-tests block: do not summarize.
+        let output = "ℹ tests 3\nℹ suites 0\nℹ pass 2\nℹ fail 1\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 9.1\n";
+        assert!(try_node_test(output).is_none());
+        assert!(compress(output).is_none());
+    }
+
+    #[test]
+    fn node_test_tap_reporter_keeps_not_ok() {
+        let output = "TAP version 13\n# Subtest: adds\nok 1 - adds\n  ---\n  duration_ms: 0.4\n  ...\n# Subtest: subtracts\nnot ok 2 - subtracts\n  ---\n  duration_ms: 0.7\n  location: '/work/demo/a.test.js:5:1'\n  failureType: 'testCodeFailure'\n  error: 'Expected values to be strictly equal:\\n\\n1 !== 2\\n'\n  code: 'ERR_ASSERTION'\n  ...\n1..2\n# tests 2\n# suites 0\n# pass 1\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 50.2\n";
+        let result = compress(output).expect("tap summary");
+        assert!(
+            result.starts_with("node:test (tap): 1 passed, 1 failed (2 tests) [50.2ms]"),
+            "{result}"
+        );
+        assert!(result.contains("not ok 2 - subtracts"), "{result}");
+        assert!(result.contains("1 !== 2"), "{result}");
+        assert!(!result.contains("ok 1 - adds"), "{result}");
+    }
+
+    #[test]
+    fn real_mocha_output_still_parsed() {
+        let output = "\n  Array\n    #indexOf()\n      ✔ should return -1 when the value is not present\n      1) should return the index when present\n\n\n  1 passing (9ms)\n  1 failing\n\n  1) Array\n       #indexOf()\n         should return the index when present:\n\n      AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:\n\n-1 !== 0\n\n      at Context.<anonymous> (test/array.spec.js:9:14)\n";
+        assert!(try_node_test(output).is_none());
+        let result = compress(output).expect("mocha summary");
+        assert!(
+            result.starts_with("mocha: 1 passed, 1 failed (9ms)"),
+            "{result}"
+        );
+        assert!(result.contains("FAIL: Array"), "{result}");
+    }
+
+    #[test]
+    fn passing_word_in_prose_not_mocha() {
+        let output = "all checks passing now\nnothing failing here\n";
+        assert!(try_mocha(output).is_none());
+        assert!(compress(output).is_none());
     }
 }
 

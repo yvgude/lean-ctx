@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use super::{numstat_row_re, shortstat_line_re};
+use super::{is_commit_header_line, numstat_row_re, requests_file_lists, shortstat_line_re};
 
 pub(super) fn compress_log(command: &str, output: &str) -> String {
     let lines: Vec<&str> = output.lines().collect();
@@ -19,7 +19,20 @@ pub(super) fn compress_log(command: &str, output: &str) -> String {
 
     let max_entries: usize = if user_limited { usize::MAX } else { 100 };
 
+    // `--stat`/`--name-only`/… asked for the changed files: keep every file
+    // line (#2298). Output carrying real patch text keeps its diff treatment.
+    let keep_files =
+        requests_file_lists(command) && !lines.iter().any(|l| l.starts_with("diff --git"));
+
     let is_oneline = !lines[0].starts_with("commit ");
+    if is_oneline && keep_files {
+        // `--oneline --stat` and custom `--format`s: no body to drop, and the
+        // commit cap below would count file lines as commits.
+        return lines.join("\n");
+    }
+    if keep_files {
+        return compress_log_summary(&lines, max_entries, true);
+    }
     if is_oneline {
         if lines.len() <= max_entries {
             return lines.join("\n");
@@ -42,7 +55,7 @@ pub(super) fn compress_log(command: &str, output: &str) -> String {
         return compress_log_with_patches(&commits, commit_count, max_entries);
     }
 
-    compress_log_summary(&lines, max_entries)
+    compress_log_summary(&lines, max_entries, false)
 }
 
 struct CommitBlock {
@@ -218,7 +231,11 @@ fn compress_log_with_patches(
     result.join("\n")
 }
 
-fn compress_log_summary(lines: &[&str], max_entries: usize) -> String {
+/// One `<hash> <subject>` line per commit plus change totals. With
+/// `keep_files`, every line after the subject that is not commit body (git
+/// indents the body by four spaces) is kept verbatim under its commit: the
+/// `--stat`, `--numstat`, `--name-only` and `--name-status` file lists.
+pub(super) fn compress_log_summary(lines: &[&str], max_entries: usize, keep_files: bool) -> String {
     // Totals come only from sources git itself makes unambiguous (#1893):
     // its `--stat`/`--shortstat` summary lines, `--numstat` rows, or `+`/`-`
     // lines inside real `@@` hunks. Commit bodies are indented by four spaces
@@ -229,6 +246,7 @@ fn compress_log_summary(lines: &[&str], max_entries: usize) -> String {
 
     let mut entries = Vec::new();
     let mut in_hunk = false;
+    let mut in_header = false;
     let mut got_message = false;
 
     for line in lines {
@@ -236,6 +254,7 @@ fn compress_log_summary(lines: &[&str], max_entries: usize) -> String {
             let hash = &line[7..14.min(line.len())];
             entries.push(hash.to_string());
             in_hunk = false;
+            in_header = true;
             got_message = false;
             continue;
         }
@@ -262,30 +281,49 @@ fn compress_log_summary(lines: &[&str], max_entries: usize) -> String {
             }
             in_hunk = false;
         }
+        let trimmed = line.trim();
+        if in_header {
+            // `Author:`/`AuthorDate:`/`Commit:`/… (medium, full, fuller) and
+            // `tree`/`parent`/`author` (raw) are not the subject (#2298).
+            if trimmed.is_empty() {
+                in_header = false;
+                continue;
+            }
+            if is_commit_header_line(line) {
+                continue;
+            }
+            in_header = false;
+        }
+        let mut is_stat_row = false;
         if let Some(caps) = shortstat_line_re().captures(line) {
             shortstat.seen = true;
             shortstat.additions += capture_u32(&caps, 1);
             shortstat.deletions += capture_u32(&caps, 2);
-            continue;
-        }
-        if let Some(caps) = numstat_row_re().captures(line) {
+            is_stat_row = true;
+        } else if let Some(caps) = numstat_row_re().captures(line) {
             numstat.seen = true;
             numstat.additions += capture_u32(&caps, 1);
             numstat.deletions += capture_u32(&caps, 2);
+            is_stat_row = true;
+        }
+        if is_stat_row && !keep_files {
             continue;
         }
-        let trimmed = line.trim();
-        let is_header = ["Author:", "Date:", "Merge:"]
-            .iter()
-            .any(|h| trimmed.starts_with(h));
         // The subject is the first body line after the header block. git
         // indents it by four spaces, but re-emitted logs may not — don't
         // require the indent, or the subject silently disappears.
-        if !got_message && !is_header && !trimmed.is_empty() {
+        if !got_message && !is_stat_row && !trimmed.is_empty() {
             if let Some(last) = entries.last_mut() {
                 *last = format!("{last} {trimmed}");
             }
             got_message = true;
+            continue;
+        }
+        if keep_files && !trimmed.is_empty() && !line.starts_with("    ") {
+            if let Some(last) = entries.last_mut() {
+                last.push('\n');
+                last.push_str(line);
+            }
         }
     }
 
@@ -293,15 +331,18 @@ fn compress_log_summary(lines: &[&str], max_entries: usize) -> String {
         return lines.join("\n");
     }
 
+    // A blank line between commits keeps `--name-only` paths apart from the
+    // next commit's `<hash> <subject>` line.
+    let separator = if keep_files { "\n\n" } else { "\n" };
     let mut result = if entries.len() > max_entries {
         let shown = &entries[..max_entries];
         format!(
             "{}\n... ({} more commits, use git log --max-count=N to see all)",
-            shown.join("\n"),
+            shown.join(separator),
             entries.len() - max_entries
         )
     } else {
-        entries.join("\n")
+        entries.join(separator)
     };
 
     let totals = [shortstat, numstat, hunks].into_iter().find(|t| t.seen);

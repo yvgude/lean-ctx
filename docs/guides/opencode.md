@@ -13,10 +13,10 @@ Complete guide to setting up and optimally using lean-ctx with OpenCode (open-so
 
 | Property | Value |
 | Integration mode | **Hybrid** (MCP reads + shell hooks) |
-| Config file | `opencode.json` (project) or `~/.config/opencode/config.json` (global) |
+| Config file | `opencode.json` (project) or `~/.config/opencode/opencode.json` or `opencode.jsonc` (global) |
 | Rules file | `~/.config/opencode/AGENTS.md` (shared, appended) |
 | Setup command | `lean-ctx init --agent opencode` |
-| Tool interception | Opt-in via `shadow_mode` (default **off**) — see [Tool Interception](#tool-interception-shadow_mode) |
+| Tool interception | None by default; native tools are set to `ask` only with `hook_mode = "replace"` — see [Tool Interception](#tool-interception-shadow_mode-and-replace-mode) |
 
 ## Quick Setup
 
@@ -43,7 +43,8 @@ lean-ctx configures OpenCode's MCP settings with the OpenCode-specific format:
     "lean-ctx": {
       "type": "local",
       "command": ["lean-ctx"],
-      "enabled": true
+      "enabled": true,
+      "codemode": false
     }
   }
 }
@@ -56,49 +57,61 @@ lean-ctx configures OpenCode's MCP settings with the OpenCode-specific format:
 > - Uses `"environment"` instead of `"env"`
 > - Has an `"enabled": true` field
 > - Includes `"$schema"` for config validation
+> - Has `"codemode": false` on OpenCode 2.x (see below)
 
 If the config file already exists, lean-ctx merges the `lean-ctx` entry into the existing `mcp` object.
 
+#### Code Mode (OpenCode 2.x)
+
+OpenCode 2.x exposes MCP tools through Code Mode by default: the model sees
+only part of a server's tools, as functions inside the `execute` tool, and
+`ctx_read`, `ctx_search` and `ctx_patch` can be left out of that list. lean-ctx
+therefore writes `"codemode": false` into its entry, so the `ctx_*` tools are
+listed as normal tools.
+
+- lean-ctx reads the installed version with `opencode --version` (the
+  `opencode` on `PATH`, else `~/.opencode/bin/opencode`) and writes the key
+  only for OpenCode 2.x or newer. OpenCode 1.x rejects the whole config when
+  an MCP entry has this key. If the version cannot be read, the key is not
+  written.
+- An entry written by an older lean-ctx gets the key the next time you run
+  `lean-ctx init --agent opencode` or `lean-ctx setup`.
+- A `codemode` value you set yourself is kept. Set `"codemode": true` to
+  keep the lean-ctx tools in Code Mode.
+
 ### Step 2: Rules (AGENTS.md)
 
-OpenCode uses `~/.config/opencode/AGENTS.md` for global agent instructions. lean-ctx **appends** its rules (shared format — your existing content is preserved):
+OpenCode uses `~/.config/opencode/AGENTS.md` for global agent instructions. lean-ctx **appends** its rules (shared format — your existing content is preserved). The block maps OpenCode's built-in tools to the `ctx_*` tools; abridged:
 
 ```markdown
 # Your existing OpenCode AGENTS.md content here
 
 ...
 
-# LeanCTX — Context Gateway for AI Systems
-
 <!-- lean-ctx-rules -->
+<!-- version: 13 -->
 
-## Mode Selection
+lean-ctx routing — the host's built-in tools map to:
+• Read/cat -> ctx_read(path, mode)
+• Grep -> ctx_search(pattern, path)
+• Shell/bash -> ctx_shell(command)
+• Glob/find -> ctx_glob(pattern)
+• ls/find -> ctx_tree(path, depth)
+This covers built-in file/search/shell tools only; other MCP servers keep their own jobs.
 
-- Editing the file? → `anchored` first (full text + anchors), then `diff` for re-reads
-- Context only? → `map` or `signatures`
-- Large file? → `aggressive` or `entropy`
-- Specific lines? → `lines:N-M`
-- Unsure? → `auto`
-
-Anti-pattern: NEVER use `full` for files you won't edit — use `map` or `signatures`.
-
-## File Editing
-
-Use native Edit/Write/StrReplace — unchanged. lean-ctx replaces READ only.
-If native Edit is unavailable, use the anchored editor: `ctx_read(mode="anchored")` →
-`ctx_patch` (reachable via `ctx_call` in the default profile).
-
-## Session Documentation
-
-After significant work: ctx_knowledge(action=remember, category=decision, content=...)
-When you see [CHECKPOINT] → call ctx_session(action=task, value=current status).
-
-Fallback only if a lean-ctx tool is unavailable: use native equivalents.
-
-<!-- /lean-ctx -->
+By task:
+• Unfamiliar code -> ctx_compose (search + read + symbols in one call)
+...
+<!-- /lean-ctx-rules -->
 ```
 
 The section between the markers is auto-managed. Your existing content above and below is preserved.
+
+OpenCode gets this tool mapping even though `shadow_mode` is on by default.
+The shorter shadow-mode block ("native read/search/shell calls auto-route to
+ctx_*") is written only for hosts whose lean-ctx hooks do that routing, and
+OpenCode has no such hooks. The lean-ctx MCP instructions follow the same rule,
+so both describe the same tools.
 
 ### Step 3: Shell Hook
 
@@ -108,53 +121,74 @@ OpenCode has shell access. lean-ctx installs compression hooks:
 lean-ctx init --global
 ```
 
-## Tool Interception (`shadow_mode`)
+## Tool Interception (`shadow_mode` and Replace mode)
 
-When `shadow_mode` is enabled, lean-ctx **denies** native tool access
-(`read`, `grep`, `glob`, `bash`) at the `opencode.json` permission level, so the
-agent must use the `ctx_*` equivalents via the MCP server. The MCP server is
-registered regardless of `shadow_mode` — both paths expose `ctx_*` tools; shadow
-mode just removes the native alternative.
+OpenCode has no lean-ctx hooks, so nothing intercepts or reroutes its native
+`read`, `grep`, `glob` and `bash` tools. The `ctx_*` tools come from the MCP
+server, which is registered in every mode; the rules block and the MCP
+instructions tell the agent to prefer them.
 
-| `shadow_mode` | Behaviour |
-| `false` (default) | `ctx_*` tools are available via MCP; native `read`/`grep`/`glob`/`bash` are untouched. |
-| `true` | Native `read`/`grep`/`glob`/`bash` are **denied** via `opencode.json` `permission` object. The agent **must** use `ctx_read`/`ctx_search`/`ctx_glob`/`ctx_shell`. |
+`shadow_mode` is on by default. For OpenCode it does not change
+`opencode.json`: it only allows an explicit Replace mode to restrict the native
+tools. Native tools are changed only with `hook_mode = "replace"`:
 
-### Enabling shadow mode
+| Setting | Behaviour |
+| --- | --- |
+| `hook_mode` `auto` (default), `hybrid` or `mcp` | `ctx_*` tools are available via MCP; native `read`/`grep`/`glob`/`bash` are untouched. |
+| `hook_mode = "replace"` (with `shadow_mode = true`, the default) | Native `read`/`grep`/`glob`/`bash` are set to **`ask`** in the `opencode.json` `permission` object. |
+| `shadow_mode = false` | Every agent is capped at Hybrid: native tools are never restricted, even with `hook_mode = "replace"`. |
+
+### What `ask` means in practice
+
+lean-ctx writes `ask`, not `deny`: OpenCode drops a denied tool from the
+request, and some providers (OpenCode Zen's free tier) reject a request whose
+tool list lacks `bash` or `read` (#1864).
+
+- **Interactive sessions:** every native `read`/`grep`/`glob`/`bash` call waits
+  for your approval, so the agent tends to use the `ctx_*` tools.
+- **Headless `opencode run --auto`:** `--auto` approves every permission that
+  is not explicitly denied, `ask` included. Native tools stay fully usable
+  there, and Replace mode changes nothing.
+
+lean-ctx has no option to write `deny` for OpenCode instead of `ask`.
+
+### Enabling Replace mode
 
 ```bash
-lean-ctx config set shadow_mode true
-lean-ctx init --agent opencode    # denies native tools, registers MCP
+lean-ctx config set hook_mode replace
+lean-ctx init --agent opencode    # sets native tools to ask, registers MCP
 ```
 
-This adds `"read": "deny"`, `"grep": "deny"`, `"glob": "deny"`, `"bash": "deny"`
-to the `"permission"` object in `~/.config/opencode/opencode.json`.
+This adds `"read": "ask"`, `"grep": "ask"`, `"glob": "ask"`, `"bash": "ask"`
+to the `"permission"` object in `~/.config/opencode/opencode.json` (or
+`opencode.jsonc`, if that is the file you have). `lean-ctx harden --hard` also
+sets `hook_mode = "replace"`.
 
-### Disabling shadow mode (back to opt-in tools)
+### Back to the default
 
 ```bash
-lean-ctx config set shadow_mode false
-lean-ctx init --agent opencode    # removes native-tool denies, keeps MCP
+lean-ctx config set hook_mode auto
+lean-ctx init --agent opencode    # removes the ask entries, keeps MCP
 ```
 
-Only `"deny"` entries set by lean-ctx are removed — your user-set permission
-values (e.g. `"edit": "allow"`) are preserved.
+Only the `ask` entries lean-ctx set on these four tools (and `deny` entries
+written by releases before #1864) are removed — your other permission values
+(e.g. `"edit": "allow"`, `"bash": {"rm *": "ask"}`) are preserved. The MCP
+server also removes them when it starts and Replace mode is no longer chosen,
+so an update through a package manager does not leave them behind.
 
-### Rules injected in both modes
+### Rules injected in every mode
 
-Unlike the previous plugin-based design (which skipped rules to avoid token
-waste), the current design **always** injects the "prefer `ctx_*`" rules block.
-In shadow mode the agent has no native alternative, so the rules are even more
-important.
+lean-ctx always injects the rules block with the tool mapping (see
+[Step 2](#step-2-rules-agentsmd)). In Replace mode the native tools need
+approval, so the rules are even more important.
 
-### Known limitation
+### Permission inheritance
 
-`shadow_mode` and `permission_inheritance` are mutually exclusive. When shadow
-mode is active, permission inheritance is automatically disabled because both
-features write to and read from the same `opencode.json` `permission` object —
-enabling both would create a deadlock where native tools are denied (shadow mode)
-and `ctx_*` tools are also denied (permission inheritance mirroring the deny
-rules back).
+With `shadow_mode` on, permission inheritance skips the top-level
+`read`/`grep`/`glob`/`bash` entries lean-ctx wrote, so the `ctx_*` tools are not
+blocked by lean-ctx's own `ask` entries. Your own rules, such as
+`"bash": {"rm *": "ask"}`, are still applied to the matching `ctx_*` calls.
 
 ## Multi-Model Workflow
 
@@ -243,11 +277,15 @@ Each project can have its own `opencode.json` with lean-ctx MCP config:
     "lean-ctx": {
       "type": "local",
       "command": ["lean-ctx"],
-      "enabled": true
+      "enabled": true,
+      "codemode": false
     }
   }
 }
 ```
+
+Leave out `"codemode": false` on OpenCode 1.x, which rejects the key
+(see [Code Mode](#code-mode-opencode-2x)).
 
 ### Project-Level .lean-ctx.toml
 
@@ -310,10 +348,11 @@ establish invoice savings or answer quality.
 
 ```bash
 # Check config file
-cat ~/.config/opencode/config.json | python3 -m json.tool
+cat ~/.config/opencode/opencode.json | python3 -m json.tool
 
 # Verify lean-ctx entry format
 # Must have: "type": "local", "command": ["lean-ctx"], "enabled": true
+# On OpenCode 2.x also: "codemode": false
 
 # Test MCP server
 echo '{"jsonrpc":"2.0","method":"initialize","params":{"capabilities":{}},"id":1}' | lean-ctx mcp
@@ -343,6 +382,21 @@ OpenCode requires `"enabled": true` in the MCP config. If tools aren't available
 # Re-run setup to ensure correct format
 lean-ctx init --agent opencode
 ```
+
+### `ctx_read` / `ctx_search` missing on OpenCode 2.x
+
+If the system prompt lists lean-ctx under "Code Mode tools" (for example
+`lean-ctx (11 tools, 8 shown)`), the entry has no `"codemode": false`:
+
+```bash
+opencode --version                  # must print 2.x
+lean-ctx init --agent opencode      # adds "codemode": false
+```
+
+If `opencode` is not on `PATH` (and not at `~/.opencode/bin/opencode`),
+lean-ctx cannot read the version and leaves the key out; add
+`"codemode": false` to the `lean-ctx` entry yourself. Do not add it on
+OpenCode 1.x, which rejects the config.
 
 ### Shell hook not active
 

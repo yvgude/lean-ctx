@@ -1530,3 +1530,77 @@ fn codewhale_removal_visits_both_roots() {
         assert_eq!(json[root]["other"]["command"], "other-bin", "root {root}");
     }
 }
+
+fn opencode_entry(path: &std::path::Path) -> Value {
+    let json: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    json["mcp"]["lean-ctx"].clone()
+}
+
+#[test]
+fn opencode_fresh_entry_turns_code_mode_off_on_opencode_2() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("opencode.json");
+    let t = target("OpenCode", path.clone(), ConfigType::OpenCode);
+    let res =
+        write_opencode_config_with(&t, "/bin/lean-ctx", WriteOptions::default(), true).unwrap();
+    assert_eq!(res.action, WriteAction::Created);
+    assert_eq!(
+        opencode_entry(&path),
+        serde_json::json!({
+            "type": "local",
+            "command": ["/bin/lean-ctx"],
+            "enabled": true,
+            "codemode": false
+        })
+    );
+}
+
+#[test]
+fn opencode_entry_has_no_code_mode_key_for_opencode_1() {
+    // OpenCode 1.x rejects the whole config on an unknown `codemode` key.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("opencode.json");
+    let t = target("OpenCode", path.clone(), ConfigType::OpenCode);
+    write_opencode_config_with(&t, "/bin/lean-ctx", WriteOptions::default(), false).unwrap();
+    assert!(opencode_entry(&path).get("codemode").is_none());
+}
+
+#[test]
+fn opencode_update_adds_code_mode_off_to_an_older_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("opencode.json");
+    std::fs::write(
+        &path,
+        r#"{ "mcp": { "lean-ctx": { "type": "local", "command": ["/bin/lean-ctx"], "enabled": true } } }"#,
+    )
+    .unwrap();
+    let t = target("OpenCode", path.clone(), ConfigType::OpenCode);
+    let res =
+        write_opencode_config_with(&t, "/bin/lean-ctx", WriteOptions::default(), true).unwrap();
+    assert_eq!(res.action, WriteAction::Updated);
+    assert_eq!(opencode_entry(&path)["codemode"], serde_json::json!(false));
+
+    let again =
+        write_opencode_config_with(&t, "/bin/lean-ctx", WriteOptions::default(), true).unwrap();
+    assert_eq!(again.action, WriteAction::Already);
+}
+
+#[test]
+fn opencode_update_keeps_the_users_code_mode_value() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("opencode.json");
+    std::fs::write(
+        &path,
+        r#"{ "mcp": { "lean-ctx": { "type": "local", "command": ["/old/lean-ctx"], "enabled": true, "codemode": true } } }"#,
+    )
+    .unwrap();
+    let t = target("OpenCode", path.clone(), ConfigType::OpenCode);
+    // Also when the version is unknown: an existing value is never dropped.
+    for code_mode_key in [true, false] {
+        write_opencode_config_with(&t, "/bin/lean-ctx", WriteOptions::default(), code_mode_key)
+            .unwrap();
+        let entry = opencode_entry(&path);
+        assert_eq!(entry["codemode"], serde_json::json!(true));
+        assert_eq!(entry["command"], serde_json::json!(["/bin/lean-ctx"]));
+    }
+}
