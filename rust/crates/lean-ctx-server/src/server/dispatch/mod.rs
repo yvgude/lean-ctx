@@ -312,9 +312,17 @@ impl LeanCtxServer {
                 None if authority.is_active() => (String::new(), Vec::new()),
                 None => (project_root, extra_roots),
             };
+            // Under a Workspace the snapshot alone grants roots: no earlier
+            // root of the connection is carried into the call.
+            let prior_roots = if authority.is_active() {
+                Vec::new()
+            } else {
+                self.session.own_roots()
+            };
             let ctx = crate::server::tool_trait::ToolContext {
                 project_root,
                 extra_roots,
+                prior_roots,
                 minimal,
                 resolved_paths,
                 crp_mode,

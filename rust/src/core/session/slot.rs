@@ -75,6 +75,21 @@ impl SessionSlot {
             .cloned()
     }
 
+    /// The project roots this server worked in before switching away, in a
+    /// stable order. Their partitions hold what this connection stored there
+    /// (#2302).
+    pub fn own_roots(&self) -> Vec<String> {
+        let mut roots: Vec<String> = self
+            .own
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .keys()
+            .cloned()
+            .collect();
+        roots.sort();
+        roots
+    }
+
     /// The instance new requests bind to, ignoring any request binding.
     pub fn live(&self) -> SharedSession {
         Arc::clone(

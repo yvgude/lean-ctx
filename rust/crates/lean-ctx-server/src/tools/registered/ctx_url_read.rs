@@ -84,9 +84,195 @@ impl McpTool for CtxUrlReadTool {
         // Admission runs twice, on purpose: on the extracted source text
         // BEFORE any mode distils it (`read_url_admitted`), and on the text
         // that is finally delivered, footer included (`admitted`).
+        // An agent that retries a dead URL in a loop gets the answer without
+        // another fetch once the same URL failed `breaker::THRESHOLD` times.
+        if let Some(refusal) = breaker::open_for(&url, std::time::Instant::now()) {
+            return Err(ErrorData::invalid_params(
+                format!("ctx_url_read failed: {refusal}"),
+                None,
+            ));
+        }
         let result = tokio::task::block_in_place(|| read_noted(&opts));
+        match &result {
+            Ok(_) => breaker::record_success(&url),
+            Err(error) => breaker::record_failure(&url, error, std::time::Instant::now()),
+        }
 
         result.map_err(|e| ErrorData::invalid_params(format!("ctx_url_read failed: {e}"), None))
+    }
+}
+
+/// Per-process failure breaker for `ctx_url_read` (one stdio server serves
+/// one session). Ops saw one install send 3913 failing reads in a day: an
+/// agent retrying a URL that answered 404. After [`THRESHOLD`] fetch
+/// failures of the same URL within a window, the next calls in that window
+/// are answered without a network request.
+///
+/// A client error (4xx other than 408 and 429) is taken as permanent and
+/// holds for [`PERMANENT_WINDOW`]; a server error, 408, 429, a timeout or a
+/// connection failure may clear soon and holds only for
+/// [`TRANSIENT_WINDOW`]. Refusals that are not fetch failures (policy,
+/// admission, an address the fetcher will not visit) are not counted. The
+/// refusal text is a function of the URL's last error only (#498).
+///
+/// The window counts from the first failure, not the last: an agent that
+/// keeps retrying gets at most [`THRESHOLD`] real fetches per window, by
+/// design. In daemon or HTTP mode several sessions share the process, and
+/// with it the breaker; a URL that fails for one session is down for the
+/// others too, so that is wanted.
+mod breaker {
+    use std::collections::HashMap;
+    use std::sync::{LazyLock, Mutex, PoisonError};
+    use std::time::{Duration, Instant};
+
+    pub(super) const THRESHOLD: u32 = 3;
+    pub(super) const PERMANENT_WINDOW: Duration = Duration::from_mins(10);
+    pub(super) const TRANSIENT_WINDOW: Duration = Duration::from_secs(60);
+    /// URLs remembered at once; the oldest entry goes when full.
+    const CAPACITY: usize = 256;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(super) enum Failure {
+        Permanent,
+        Transient,
+    }
+
+    impl Failure {
+        fn window(self) -> Duration {
+            match self {
+                Self::Permanent => PERMANENT_WINDOW,
+                Self::Transient => TRANSIENT_WINDOW,
+            }
+        }
+    }
+
+    struct Entry {
+        failures: u32,
+        first: Instant,
+        last: Instant,
+        kind: Failure,
+        /// What the last failure was, without the URL: `HTTP 404`, `timeout`.
+        reason: String,
+    }
+
+    #[derive(Default)]
+    pub(super) struct Breaker {
+        entries: HashMap<String, Entry>,
+    }
+
+    static BREAKER: LazyLock<Mutex<Breaker>> = LazyLock::new(Mutex::default);
+
+    fn with<T>(f: impl FnOnce(&mut Breaker) -> T) -> T {
+        f(&mut BREAKER.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    pub(super) fn open_for(url: &str, now: Instant) -> Option<String> {
+        with(|b| b.open_for(url, now))
+    }
+
+    pub(super) fn record_failure(url: &str, error: &str, now: Instant) {
+        with(|b| b.record_failure(url, error, now));
+    }
+
+    pub(super) fn record_success(url: &str) {
+        with(|b| b.record_success(url));
+    }
+
+    /// A fetch failure and its reason, or `None` for an error that is not
+    /// one (policy, admission, unsupported content).
+    pub(super) fn classify(error: &str) -> Option<(Failure, String)> {
+        if let Some(rest) = error.strip_prefix("HTTP ") {
+            let code: u16 = rest.get(..3)?.parse().ok()?;
+            let kind = match code {
+                408 | 429 | 500..=599 => Failure::Transient,
+                400..=499 => Failure::Permanent,
+                _ => return None,
+            };
+            return Some((kind, format!("HTTP {code}")));
+        }
+        if let Some(rest) = error.strip_prefix("request failed: ") {
+            let lower = rest.to_ascii_lowercase();
+            let reason = if lower.contains("timed out") || lower.contains("timeout") {
+                "timeout"
+            } else {
+                "connection failed"
+            };
+            return Some((Failure::Transient, reason.to_owned()));
+        }
+        None
+    }
+
+    impl Breaker {
+        /// A fetch that worked: the URL starts over from no failures.
+        pub(super) fn record_success(&mut self, url: &str) {
+            self.entries.remove(url);
+        }
+
+        pub(super) fn open_for(&mut self, url: &str, now: Instant) -> Option<String> {
+            let entry = self.entries.get(url)?;
+            if now.duration_since(entry.first) > entry.kind.window() {
+                self.entries.remove(url);
+                return None;
+            }
+            if entry.failures < THRESHOLD {
+                return None;
+            }
+            Some(match entry.kind {
+                Failure::Permanent => format!(
+                    "this URL failed {THRESHOLD} times ({}); not fetched again. Do not retry it: \
+                     use another source.",
+                    entry.reason
+                ),
+                Failure::Transient => format!(
+                    "this URL failed {THRESHOLD} times ({}); not fetched again for now. Try \
+                     another source, or this URL again later.",
+                    entry.reason
+                ),
+            })
+        }
+
+        pub(super) fn record_failure(&mut self, url: &str, error: &str, now: Instant) {
+            let Some((kind, reason)) = classify(error) else {
+                return;
+            };
+            if let Some(entry) = self.entries.get_mut(url) {
+                if now.duration_since(entry.first) <= entry.kind.window() {
+                    entry.failures += 1;
+                    entry.last = now;
+                    // A permanent answer outranks a transient one.
+                    if kind == Failure::Permanent || entry.kind == Failure::Transient {
+                        entry.kind = kind;
+                        entry.reason = reason;
+                    }
+                    return;
+                }
+            }
+            if self.entries.len() >= CAPACITY && !self.entries.contains_key(url) {
+                let oldest = self
+                    .entries
+                    .iter()
+                    .min_by_key(|(_, e)| e.last)
+                    .map(|(k, _)| k.clone());
+                if let Some(oldest) = oldest {
+                    self.entries.remove(&oldest);
+                }
+            }
+            self.entries.insert(
+                url.to_owned(),
+                Entry {
+                    failures: 1,
+                    first: now,
+                    last: now,
+                    kind,
+                    reason,
+                },
+            );
+        }
+
+        #[cfg(test)]
+        pub(super) fn len(&self) -> usize {
+            self.entries.len()
+        }
     }
 }
 
@@ -167,6 +353,158 @@ fn admitted(read: web::ReadResult) -> Result<ToolOutput, String> {
         shell_outcome: None,
         content_blocks: None,
     })
+}
+
+#[cfg(test)]
+mod breaker_tests {
+    use super::breaker::{
+        Breaker, Failure, PERMANENT_WINDOW, THRESHOLD, TRANSIENT_WINDOW, classify,
+    };
+    use std::time::{Duration, Instant};
+
+    const URL: &str = "https://example.com/missing";
+    const NOT_FOUND: &str = "HTTP 404 from https://example.com/missing";
+
+    #[test]
+    fn classifies_fetch_failures_only() {
+        assert_eq!(
+            classify(NOT_FOUND),
+            Some((Failure::Permanent, "HTTP 404".into()))
+        );
+        assert_eq!(
+            classify("HTTP 410 from x"),
+            Some((Failure::Permanent, "HTTP 410".into()))
+        );
+        assert_eq!(
+            classify("HTTP 429 from x"),
+            Some((Failure::Transient, "HTTP 429".into()))
+        );
+        assert_eq!(
+            classify("HTTP 408 from x"),
+            Some((Failure::Transient, "HTTP 408".into()))
+        );
+        assert_eq!(
+            classify("HTTP 503 from x"),
+            Some((Failure::Transient, "HTTP 503".into()))
+        );
+        assert_eq!(
+            classify("request failed: io: timed out reading response"),
+            Some((Failure::Transient, "timeout".into()))
+        );
+        assert_eq!(
+            classify("request failed: dns failed"),
+            Some((Failure::Transient, "connection failed".into()))
+        );
+        assert_eq!(classify("withheld by project policy"), None);
+        assert_eq!(classify("unsupported content type image/png"), None);
+    }
+
+    #[test]
+    fn opens_after_the_threshold_with_a_deterministic_text() {
+        let mut breaker = Breaker::default();
+        let t0 = Instant::now();
+        for i in 0..THRESHOLD {
+            assert_eq!(breaker.open_for(URL, t0), None, "open before failure {i}");
+            breaker.record_failure(URL, NOT_FOUND, t0 + Duration::from_secs(u64::from(i)));
+        }
+        let first = breaker
+            .open_for(URL, t0 + Duration::from_secs(5))
+            .expect("open");
+        let later = breaker
+            .open_for(URL, t0 + Duration::from_secs(60))
+            .expect("open");
+        assert_eq!(first, later, "no counter or time in the text");
+        assert!(
+            first.contains("HTTP 404") && first.contains("Do not retry"),
+            "{first}"
+        );
+        assert!(
+            !first.contains("example.com"),
+            "the URL is the caller's, not repeated: {first}"
+        );
+        // Another URL is not affected.
+        assert_eq!(breaker.open_for("https://example.com/other", t0), None);
+    }
+
+    #[test]
+    fn a_permanent_failure_holds_longer_than_a_transient_one() {
+        let mut breaker = Breaker::default();
+        let t0 = Instant::now();
+        for _ in 0..THRESHOLD {
+            breaker.record_failure(URL, NOT_FOUND, t0);
+            breaker.record_failure("https://busy.example/", "HTTP 503 from x", t0);
+        }
+        let after_transient = t0 + TRANSIENT_WINDOW + Duration::from_secs(1);
+        assert_eq!(
+            breaker.open_for("https://busy.example/", after_transient),
+            None
+        );
+        assert!(breaker.open_for(URL, after_transient).is_some());
+        assert_eq!(
+            breaker.open_for(URL, t0 + PERMANENT_WINDOW + Duration::from_secs(1)),
+            None
+        );
+    }
+
+    #[test]
+    fn failures_outside_the_window_start_over_and_others_do_not_count() {
+        let mut breaker = Breaker::default();
+        let t0 = Instant::now();
+        breaker.record_failure(URL, "HTTP 500 from x", t0);
+        breaker.record_failure(URL, "HTTP 500 from x", t0);
+        let fresh = t0 + TRANSIENT_WINDOW + Duration::from_secs(1);
+        breaker.record_failure(URL, "HTTP 500 from x", fresh);
+        assert_eq!(
+            breaker.open_for(URL, fresh),
+            None,
+            "only one failure in the new window"
+        );
+        for _ in 0..10 {
+            breaker.record_failure("https://policy.example/", "withheld by project policy", t0);
+        }
+        assert_eq!(breaker.open_for("https://policy.example/", t0), None);
+    }
+
+    #[test]
+    fn a_success_clears_the_failures() {
+        let mut breaker = Breaker::default();
+        let t0 = Instant::now();
+        breaker.record_failure(URL, NOT_FOUND, t0);
+        breaker.record_failure(URL, NOT_FOUND, t0);
+        breaker.record_success(URL);
+        for i in 0..THRESHOLD {
+            assert_eq!(
+                breaker.open_for(URL, t0),
+                None,
+                "open after {i} new failures"
+            );
+            breaker.record_failure(URL, NOT_FOUND, t0);
+        }
+        assert!(
+            breaker.open_for(URL, t0).is_some(),
+            "{THRESHOLD} new failures open it"
+        );
+        breaker.record_success(URL);
+        assert_eq!(
+            breaker.open_for(URL, t0),
+            None,
+            "a success closes an open breaker"
+        );
+    }
+
+    #[test]
+    fn memory_stays_bounded() {
+        let mut breaker = Breaker::default();
+        let t0 = Instant::now();
+        for i in 0..1000u64 {
+            breaker.record_failure(
+                &format!("https://e.example/{i}"),
+                NOT_FOUND,
+                t0 + Duration::from_millis(i),
+            );
+        }
+        assert!(breaker.len() <= 256);
+    }
 }
 
 #[cfg(test)]

@@ -30,6 +30,75 @@ pub fn handle_outcome(args: &serde_json::Value) -> Result<String, String> {
     }
 }
 
+/// [`handle_outcome`] for a connection that worked in `prior_roots` before
+/// its current project (#2302). An archive without a source binding that one
+/// of those projects stored, and the current one did not, is resolved by a
+/// request for that project, under that project's policy; `list` names those
+/// archives too. Source-bound and recovery copies are never carried across:
+/// they resolve only for the project whose authority they hold.
+pub fn handle_outcome_in(
+    args: &serde_json::Value,
+    prior_roots: &[String],
+) -> Result<String, String> {
+    let action = args
+        .get("action")
+        .and_then(|v| v.as_str())
+        .unwrap_or("retrieve");
+    match action {
+        "list" => {
+            let mut out = handle_list(args);
+            let session_id = args.get("session_id").and_then(|v| v.as_str());
+            for root in prior_roots {
+                let entries: Vec<_> =
+                    lean_ctx::core::policy::runtime::in_project(root.clone(), || {
+                        archive::list_entries(session_id)
+                    })
+                    .into_iter()
+                    .filter(|e| archive::stored_for_root(&e.id, root))
+                    .collect();
+                if entries.is_empty() {
+                    continue;
+                }
+                out.push_str(&format!(
+                    "\n\n{} archive(s) from earlier root {root}:\n",
+                    entries.len()
+                ));
+                for e in &entries {
+                    out.push_str(&format!(
+                        "  {} | {} | {} | {} chars ({} tok) | {}\n",
+                        e.id,
+                        e.tool,
+                        e.command,
+                        e.size_chars,
+                        e.size_tokens,
+                        e.created_at.format("%H:%M:%S")
+                    ));
+                }
+            }
+            Ok(out)
+        }
+        "search_all" => Ok(handle_search_all(args)),
+        _ => {
+            let first = handle_retrieve(args);
+            if first.is_ok() {
+                return first;
+            }
+            let Some(id) = args.get("id").and_then(|v| v.as_str()) else {
+                return first;
+            };
+            match prior_roots
+                .iter()
+                .find(|root| archive::stored_for_root(id, root))
+            {
+                Some(root) => lean_ctx::core::policy::runtime::in_project(root.clone(), || {
+                    handle_retrieve(args)
+                }),
+                None => first,
+            }
+        }
+    }
+}
+
 fn normalized_handle_ref(id: &str) -> Option<&str> {
     let clean = id.strip_prefix('@').unwrap_or(id);
     if clean.len() < 2
@@ -158,6 +227,13 @@ fn handle_retrieve(args: &serde_json::Value) -> Result<String, String> {
     };
     let content = match resolved {
         Ok(content) => content,
+        Err(None) if archive::stored_for_other_project(&archive_id) => {
+            // It exists, for a project this request is not bound to: not
+            // expired (#2302).
+            return Err(format!(
+                "Archive '{archive_id}' belongs to another project than this session's current root; it was not deleted or expired. ctx_expand resolves it again after the session returns to the project that stored it (a tool call with a path there)."
+            ));
+        }
         Err(None | Some(archive::RecoveryRefusal::Missing)) => {
             return Err(format!(
                 "Archive '{archive_id}' not found or expired. Use ctx_expand(action=\"list\") to see available archives. Archives stored before 3.11.5 belong to no project; the owner can adopt them with `lean-ctx migrate legacy-context`."
@@ -655,6 +731,55 @@ mod tests {
                 assert!(absent.contains("not found"), "{absent}");
             },
         );
+    }
+
+    /// #2302: an archive id this connection was handed under project `a`
+    /// stays retrievable after the session switched to `b`, by a request for
+    /// `a`; `list` names it; a connection that never worked in `a` gets
+    /// "another project", not "expired", and no content.
+    #[test]
+    fn archives_survive_a_root_switch_in_the_same_connection() {
+        let _data = lean_ctx::core::data_dir::isolated_data_dir();
+        let _community = lean_ctx::core::policy::runtime::TestPolicyOverride::set(None);
+        let _archive = lean_ctx::test_env::VarGuard::set("LEAN_CTX_ARCHIVE", "1");
+        let parent = tempfile::tempdir().expect("parent");
+        let a = parent.path().join("a");
+        let b = parent.path().join("b");
+        std::fs::create_dir_all(&a).expect("a");
+        std::fs::create_dir_all(&b).expect("b");
+        let a = a.canonicalize().expect("canonical a");
+        let b = b.canonicalize().expect("canonical b");
+        let a_root = a.to_string_lossy().into_owned();
+        use lean_ctx::core::policy::runtime::in_project;
+
+        let id = in_project(a.clone(), || {
+            archive::store(
+                "ctx_shell",
+                "cat big.ts",
+                "line one garnet\nline two\n",
+                None,
+            )
+        })
+        .expect("stored under a");
+
+        in_project(b.clone(), || {
+            let prior = vec![a_root.clone()];
+            let expanded = handle_outcome_in(&json!({"id": id.as_str(), "head": 1}), &prior)
+                .expect("resolved by a request for a");
+            assert!(expanded.contains("line one garnet"), "{expanded}");
+            let listed =
+                handle_outcome_in(&json!({"action": "list"}), &prior).expect("list answers");
+            assert!(listed.contains(&id), "{listed}");
+            assert!(listed.contains("from earlier root"), "{listed}");
+
+            let refused = handle_outcome_in(&json!({"id": id.as_str()}), &[])
+                .expect_err("no earlier root: not served");
+            assert!(refused.contains("belongs to another project"), "{refused}");
+            assert!(!refused.contains("not found or expired"), "{refused}");
+            assert!(!refused.contains("garnet"), "{refused}");
+            let listed = handle_outcome_in(&json!({"action": "list"}), &[]).expect("list");
+            assert!(!listed.contains(&id), "{listed}");
+        });
     }
 
     #[test]

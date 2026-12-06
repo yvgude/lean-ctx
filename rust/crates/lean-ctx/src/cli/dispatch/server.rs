@@ -10,6 +10,11 @@ use lean_ctx_server::tools;
 pub(super) fn run_mcp_server() -> Result<()> {
     use rmcp::ServiceExt;
 
+    // First, before anything can write to stderr: a host that never drains
+    // its stderr pipe must not be able to block this server (#2300).
+    #[cfg(unix)]
+    super::stderr_pump::install();
+
     // Host-only startup configuration. The MCP stream cannot supply authority.
     let receipt_host = lean_ctx_server::server::native_receipts::load_configured_host_authority()
         .map_err(anyhow::Error::msg)?;

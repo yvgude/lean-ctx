@@ -171,8 +171,12 @@ class CrateVersionBumpGuardTest(unittest.TestCase):
         tags = subprocess.run(["git", "tag", "--list"], cwd=self.root, env=self.env, check=True, capture_output=True, text=True).stdout.split()
         self.assertIn("v1.0.0", tags, "the base tag was fetched")
         self.assertNotIn("v0.9.0", tags, "no other tag was fetched")
+        self.git("tag", "-d", "v1.0.0")
         result = self.run_guard("--fetch-base", "origin", "--base", "v1.0.0")
-        self.assertEqual(result.returncode, 2, "--fetch-base needs --tag or --candidate")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("since v1.0.0", result.stdout)
+        result = self.run_guard("--fetch-base", "origin", "--base", "HEAD~1")
+        self.assertEqual(result.returncode, 2, "--fetch-base with --base needs a release tag")
 
     def test_candidate_takes_its_tag_from_the_head_engine_version(self) -> None:
         # Unreleased head (1.0.1, no tag yet): compared against v1.0.0.

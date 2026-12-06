@@ -297,6 +297,28 @@ fn reading_and_tightening_stay_available() {
     }
 }
 
+/// #2305: `compress` and its `diff` preview only show; an agent shell runs
+/// them like the other views. As a view, not a read, its words stay literal.
+#[test]
+fn compress_previews_run_from_an_agent_shell() {
+    for cmd in [
+        "lean-ctx compress",
+        "lean-ctx compress --json --signatures",
+        "lean-ctx compress diff package.json",
+        "lean-ctx compress diff src/main.rs --json",
+        "lean-ctx compress diff - --shell 'git status'",
+        "cat out.txt | lean-ctx compress diff --shell \"cargo test\"",
+    ] {
+        assert!(check(cmd).is_ok(), "{cmd}: {:?}", check(cmd).err());
+    }
+    for cmd in [
+        "lean-ctx compress diff \"$f\"",
+        "lean-ctx compress $(echo diff)",
+    ] {
+        assert!(check(cmd).is_err(), "{cmd}");
+    }
+}
+
 fn reads_records(cmd: &str) -> Option<String> {
     let tokens: Vec<String> = cmd.split_whitespace().map(str::to_string).collect();
     reads_agent_records(

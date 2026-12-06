@@ -368,6 +368,11 @@ pub struct ToolContext {
     /// snapshotted from the session so sync handlers can honor them without an
     /// async lock. Empty = single-root jail behaviour (#403).
     pub extra_roots: Vec<String>,
+    /// Project roots this connection worked in before its current one
+    /// (`SessionSlot::own_roots`). What it stored there stays its own: an
+    /// archive id handed out before a root switch still resolves, by a
+    /// request for that root (#2302). Empty outside a server session.
+    pub prior_roots: Vec<String>,
     pub minimal: bool,
     /// Pre-resolved paths keyed by argument name (e.g. "path" -> "/abs/dir").
     pub resolved_paths: std::collections::HashMap<String, String>,
@@ -428,6 +433,7 @@ impl Default for ToolContext {
         Self {
             project_root: String::new(),
             extra_roots: Vec::new(),
+            prior_roots: Vec::new(),
             minimal: false,
             resolved_paths: std::collections::HashMap::new(),
             crp_mode: crate::tools::CrpMode::Off,

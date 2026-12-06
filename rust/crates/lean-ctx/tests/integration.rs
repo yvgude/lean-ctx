@@ -56,6 +56,8 @@ mod evidence_tamper_tests;
 mod host_receipt_cli;
 mod index_scoping_scenarios;
 mod issue_326_parallel_knowledge;
+#[cfg(unix)]
+mod mcp_stderr_never_read;
 mod oneshot_call_no_stub;
 mod oneshot_semantic_terminates;
 mod p17_relay_store;

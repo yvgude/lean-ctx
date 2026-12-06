@@ -132,6 +132,17 @@ fn has_caller_output_override() -> bool {
         .any(|k| std::env::var(k).is_ok_and(|v| !v.trim().is_empty()))
 }
 
+/// True for a mode whose output is the file's own text (`full`, a
+/// `lines:` range). The daemon serves a tool call as one MCP turn and cuts
+/// it at the turn budget, pointing at `ctx_expand`, which a terminal cannot
+/// call; the standalone path prints the text whole. What such a read prints
+/// must not depend on whether a daemon is up (#2303), so it is served
+/// standalone.
+#[cfg(unix)]
+fn prints_file_text(mode: &str) -> bool {
+    mode == "full" || mode.starts_with("lines:")
+}
+
 /// Appends the API symbol lines the same way the MCP renderer does
 /// (`ctx_read::render`): TDD notation plus its one-line legend under
 /// `CrpMode::Tdd`, compact notation otherwise (#1889). `legend_inline` puts the
@@ -248,10 +259,13 @@ pub(crate) fn observe_read<'a>(
     }
 
     // The shared daemon renders with *its* environment, so a caller-scoped
-    // output override (#1889) must be served by the standalone path.
+    // output override (#1889) must be served by the standalone path; so is a
+    // read of the file's own text, which the daemon's turn budget would cut
+    // (#2303).
     #[cfg(unix)]
     if !lean_ctx::core::pathutil::is_under_tcc_protected_dir(Path::new(&path))
         && !has_caller_output_override()
+        && !prints_file_text(&mode)
     {
         match lean_ctx::daemon_client::try_daemon_tool_call_blocking_observed(
             "ctx_read",

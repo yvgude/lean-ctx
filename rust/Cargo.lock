@@ -2175,7 +2175,7 @@ checksum = "bbd2bcb4c963f2ddae06a2efc7e9f3591312473c50c6685e1f298068316e66fe"
 
 [[package]]
 name = "lean-ctx"
-version = "3.12.13"
+version = "3.12.14"
 dependencies = [
  "anyhow",
  "axum",
@@ -2258,7 +2258,7 @@ dependencies = [
 
 [[package]]
 name = "lean-ctx-apps"
-version = "3.12.13"
+version = "3.12.14"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -2278,7 +2278,7 @@ dependencies = [
 
 [[package]]
 name = "lean-ctx-cloud"
-version = "3.12.13"
+version = "3.12.14"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -2361,7 +2361,7 @@ dependencies = [
 
 [[package]]
 name = "lean-ctx-engine"
-version = "3.12.13"
+version = "3.12.14"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2464,7 +2464,7 @@ dependencies = [
 
 [[package]]
 name = "lean-ctx-engine-ext"
-version = "3.12.13"
+version = "3.12.14"
 dependencies = [
  "anyhow",
  "blake3",
@@ -2525,7 +2525,7 @@ dependencies = [
 
 [[package]]
 name = "lean-ctx-hooks"
-version = "3.12.13"
+version = "3.12.14"
 dependencies = [
  "blake3",
  "dirs",
@@ -2590,7 +2590,7 @@ dependencies = [
 
 [[package]]
 name = "lean-ctx-proxy"
-version = "3.12.13"
+version = "3.12.14"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2631,7 +2631,7 @@ dependencies = [
 
 [[package]]
 name = "lean-ctx-server"
-version = "3.12.13"
+version = "3.12.14"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2681,7 +2681,7 @@ dependencies = [
 
 [[package]]
 name = "lean-ctx-shell-policy"
-version = "3.12.13"
+version = "3.12.14"
 dependencies = [
  "dirs",
  "lean-ctx-engine",

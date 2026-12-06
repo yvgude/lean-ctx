@@ -46,6 +46,10 @@ const VIEW_SUBCOMMANDS: &[&str] = &[
     "repomap",
     "repo-map",
     "overview",
+    // `compress` prints the session checkpoint and `compress diff` previews
+    // what a compressor would emit for an admitted file or piped text (#984);
+    // neither writes anything (#2305).
+    "compress",
     "summary",
     "graph",
     "smells",

@@ -22,6 +22,8 @@ mod mcp_instances;
 mod network;
 mod server;
 mod setup_cmd;
+#[cfg(unix)]
+mod stderr_pump;
 pub(crate) mod suggest;
 pub mod verify;
 

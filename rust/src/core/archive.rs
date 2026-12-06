@@ -84,6 +84,47 @@ fn in_current_partition(entry: &ArchiveEntry) -> bool {
     current_partition().is_some_and(|partition| entry.projects.contains(&partition))
 }
 
+/// The archive without a source binding that `id` (a canonical public id or
+/// a `shell_` alias) names, read without admission. Only for deciding which
+/// project's request may resolve it; the content is never read here.
+fn unbound_entry_named(id: &str) -> Option<ArchiveEntry> {
+    let entry = if id.starts_with("shell_") {
+        list_entries_raw(None)
+            .into_iter()
+            .find(|entry| entry.aliases.iter().any(|alias| alias == id))?
+    } else {
+        // Canonical public ids only: an untrusted id never names a path.
+        if id.len() != 16
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        {
+            return None;
+        }
+        read_entry(id)?
+    };
+    (entry.authority.is_none() && entry.lineage.is_none() && entry.id.len() == 16).then_some(entry)
+}
+
+/// True when `id` names an archive without a source binding that the project
+/// at `project_root` stored and the current request project did not (#2302).
+/// The caller decides whether that project is one this connection worked in;
+/// the archive is then resolved by a request for that project, under its
+/// policy.
+pub fn stored_for_root(id: &str, project_root: &str) -> bool {
+    let partition = super::project_hash::hash_project_root(project_root);
+    unbound_entry_named(id)
+        .is_some_and(|entry| entry.projects.contains(&partition) && !in_current_partition(&entry))
+}
+
+/// True when `id` names an archive without a source binding that some other
+/// project stored: it exists, but not for this request (#2302). Says nothing
+/// about which project.
+pub fn stored_for_other_project(id: &str) -> bool {
+    unbound_entry_named(id)
+        .is_some_and(|entry| !entry.projects.is_empty() && !in_current_partition(&entry))
+}
+
 /// Archives without a source binding that were stored before archives named
 /// their project: served to no project (AP05-G4). Read for the explicit
 /// `lean-ctx migrate legacy-context` adoption only.
