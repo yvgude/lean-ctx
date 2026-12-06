@@ -224,9 +224,13 @@ fn tool_call_body(
     project_root: Option<&str>,
     rights_file: Option<&str>,
 ) -> String {
+    // Every call from here is a CLI command that prints the result itself: the
+    // daemon holds it to no MCP turn budget, so the output is the same as the
+    // standalone path prints (#2303).
     let mut body = serde_json::json!({
         "name": name,
         "arguments": arguments,
+        "terminal": true,
     });
     if let Some(root) = project_root {
         body["projectRoot"] = serde_json::Value::String(root.to_string());

@@ -352,6 +352,26 @@ tokio::task_local! {
     /// active request, and a strict host treats such a stray notification as a
     /// protocol error and drops the connection.
     pub static REQUEST_PROGRESS: Option<crate::server::progress::ProgressSender>;
+
+    /// #2303: whether the request currently being served is a
+    /// [`TerminalCall`]. Per request for the same reason as [`REQUEST_CT`].
+    pub static REQUEST_TERMINAL: bool;
+}
+
+/// #2303: a call the `lean-ctx` CLI forwards to the shared daemon. The CLI
+/// prints the result itself and no model turn receives it, so the MCP turn
+/// budget does not apply, exactly as on the standalone CLI path. Only the
+/// daemon's local socket puts it into the request extensions, which never
+/// travel over the wire, so no MCP client can claim it.
+#[derive(Debug, Clone, Copy)]
+pub struct TerminalCall;
+
+/// Whether the request being served is a [`TerminalCall`]. A dispatch outside
+/// the MCP handler's request scope is not.
+pub fn is_terminal_call() -> bool {
+    REQUEST_TERMINAL
+        .try_with(|terminal| *terminal)
+        .unwrap_or(false)
 }
 
 /// Context passed to tool handlers. Contains pre-resolved values that

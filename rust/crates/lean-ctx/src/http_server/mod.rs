@@ -450,6 +450,10 @@ struct ToolCallBody {
     /// rights, never under the daemon's own environment.
     #[serde(default)]
     rights_file: Option<String>,
+    /// The `lean-ctx` CLI prints the result itself, so no MCP turn budget
+    /// applies (#2303). Honoured only on the local daemon socket.
+    #[serde(default)]
+    terminal: bool,
     #[serde(default)]
     _workspace_id: Option<String>,
     #[serde(default)]
@@ -574,13 +578,21 @@ async fn v1_tool_call(
         )
         .into_response();
     }
+    if body.terminal && !state.local_ipc {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "terminal_refused",
+            "only the local daemon socket takes a terminal call",
+        )
+        .into_response();
+    }
     // Every forwarded call runs under the sender's rights; without a rights
     // file the sender has no session profile (the Instance's rules apply).
     let rights = lean_ctx::core::session_rights::from_file_arg(body.rights_file.as_deref());
     let engine = ContextEngine::from_server(server);
     match tokio::time::timeout(
         state.timeout,
-        engine.call_tool_value_with_rights(&body.name, body.arguments, rights),
+        engine.call_tool_value_with_rights(&body.name, body.arguments, rights, body.terminal),
     )
     .await
     {

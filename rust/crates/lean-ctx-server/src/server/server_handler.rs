@@ -906,6 +906,11 @@ impl ServerHandler for LeanCtxServer {
             .map_or_else(lean_ctx::core::session_rights::current, |bound| {
                 bound.0.clone()
             });
+        // A call the CLI forwarded through the daemon's local socket (#2303).
+        let terminal = context
+            .extensions
+            .get::<crate::server::tool_trait::TerminalCall>()
+            .is_some();
 
         ledger_entry.stage(lean_ctx::core::request_ledger::Stage::Handler);
         // The agent calls LeanCTX: this session is no "without a ctx call"
@@ -918,10 +923,16 @@ impl ServerHandler for LeanCtxServer {
             ct.clone(),
             crate::server::tool_trait::REQUEST_PROGRESS.scope(
                 progress,
-                Box::pin(crate::server::call_identity::scoped(
-                    host_call_id,
-                    lean_ctx::core::session_rights::scope(rights, self.call_tool_guarded(request)),
-                )),
+                crate::server::tool_trait::REQUEST_TERMINAL.scope(
+                    terminal,
+                    Box::pin(crate::server::call_identity::scoped(
+                        host_call_id,
+                        lean_ctx::core::session_rights::scope(
+                            rights,
+                            self.call_tool_guarded(request),
+                        ),
+                    )),
+                ),
             ),
         ))
         .catch_unwind()

@@ -1288,13 +1288,18 @@ pub(in crate::server) async fn reversible_post_process(
 
     // Turn-level budget enforcement (#1306), including the limit choice and the
     // recovery line that has to survive the cut. It lives in `core::budget`
-    // because it is budget policy, not pipeline sequencing.
-    result_text = lean_ctx::core::budget::enforce_turn_budget(
-        &result_text,
-        verbatim_requested(delivery_name, delivery_args) || reads_recovery_copy,
-        recovery_line.as_deref(),
-        name,
-    );
+    // because it is budget policy, not pipeline sequencing. A call the CLI
+    // forwarded is no model turn: it prints what the standalone CLI prints,
+    // and a cut would point at `ctx_expand`, which a terminal cannot call
+    // (#2303).
+    if !crate::server::tool_trait::is_terminal_call() {
+        result_text = lean_ctx::core::budget::enforce_turn_budget(
+            &result_text,
+            verbatim_requested(delivery_name, delivery_args) || reads_recovery_copy,
+            recovery_line.as_deref(),
+            name,
+        );
+    }
 
     // Decorations can contain recovered session/source text. Inspect the final
     // body again rather than treating trusted formatting as trusted content.

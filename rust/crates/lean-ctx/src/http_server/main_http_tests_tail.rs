@@ -754,3 +754,52 @@ async fn session_rights_daemon_calls_run_under_the_senders_rights() {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert!(body.contains("rights_file_refused"), "{body}");
 }
+
+/// #2303: `lean-ctx read -m full` printed a large file whole without a daemon
+/// and cut at the 4096-token MCP turn budget with one, ending in a
+/// `ctx_expand` pointer a CLI user cannot follow. A CLI call names itself
+/// `terminal` on the local socket and gets no turn budget; an MCP-shaped call
+/// keeps it, and a TCP server never takes the flag.
+#[tokio::test]
+async fn terminal_daemon_calls_are_not_held_to_the_turn_budget() {
+    let _data = lean_ctx::core::data_dir::isolated_data_dir();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().canonicalize().expect("root");
+    std::fs::create_dir(root.join(".git")).expect("git marker");
+    let file = root.join("large.rs");
+    use std::fmt::Write as _;
+    let mut source = String::new();
+    for i in 0..800 {
+        writeln!(source, "pub const VALUE_{i}: u64 = {i} * 7919 + 104_729;").expect("write");
+    }
+    std::fs::write(&file, &source).expect("write");
+    let cfg = HttpServerConfig {
+        project_root: root.clone(),
+        ..HttpServerConfig::default()
+    };
+    let call = |terminal: bool| {
+        let mut body = json!({
+            "name": "ctx_read",
+            "arguments": {"path": file.to_string_lossy(), "mode": "full", "fresh": true},
+        });
+        if terminal {
+            body["terminal"] = json!(true);
+        }
+        body
+    };
+    let last_line = "pub const VALUE_799";
+
+    let ipc = build_ipc_router(&cfg, None);
+    let (status, whole) = local_request(&ipc, "POST", "/v1/tools/call", Some(call(true))).await;
+    assert_eq!(status, StatusCode::OK, "{whole}");
+    assert!(whole.contains(last_line), "the CLI gets the whole file");
+    assert!(!whole.contains("truncated at ~"), "{whole}");
+
+    let (_, cut) = local_request(&ipc, "POST", "/v1/tools/call", Some(call(false))).await;
+    assert!(!cut.contains(last_line), "an MCP turn keeps its budget");
+
+    let tcp = build_app_router_with_auth(&cfg, false, None);
+    let (status, body) = local_request(&tcp, "POST", "/v1/tools/call", Some(call(true))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.contains("terminal_refused"), "{body}");
+}
