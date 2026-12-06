@@ -1077,10 +1077,14 @@ jobs:
           PREV_TAG=$(gh release list --repo "${GITHUB_REPOSITORY}" \
             --exclude-drafts --exclude-pre-releases --limit 100 \
             --json tagName | jq -r --arg current "$GITHUB_REF_NAME" '
-              [.[]
-                | select(.tagName != $current)
-                | select(.tagName | test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))
-              ][0].tagName // empty
+              # The highest release below this one, by version: a backport
+              # published after a newer release is no base.
+              def key: ltrimstr("v") | split(".") | map(tonumber);
+              ($current | key) as $limit
+              | [.[].tagName
+                | select(test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))
+                | select(key < $limit)
+              ] | sort_by(key) | last // empty
             ')
           test -n "$PREV_TAG"
           PREV_VERSION="${PREV_TAG#v}"

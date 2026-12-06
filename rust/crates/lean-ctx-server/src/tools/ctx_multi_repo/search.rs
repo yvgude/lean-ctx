@@ -444,9 +444,23 @@ mod tests {
     /// rebinds the request project and so ends that view. Both modes, with the
     /// request bound to one of the roots and to a workspace folder that is
     /// neither, must return hits of both roots.
+    ///
+    /// The test is about which roots a search spans, not about dense
+    /// ranking: `hybrid` runs without the embedding engine
+    /// (`dense_enabled = false`, BM25 + SPLADE). Loading the real ONNX model
+    /// took 3 s to over 300 s depending on the runner and its model cache.
     #[test]
     fn search_spans_every_registered_root_gh2244() {
-        let _env = lean_ctx::core::data_dir::test_env_lock();
+        let data = lean_ctx::core::data_dir::isolated_data_dir();
+        std::fs::write(
+            data.path().join("config.toml"),
+            "[search]\ndense_enabled = false\n",
+        )
+        .unwrap();
+        assert!(
+            !lean_ctx::core::hybrid_search::HybridConfig::from_config().dense_enabled,
+            "the isolated config must switch the embedding engine off"
+        );
         let _community = lean_ctx::core::policy::runtime::TestPolicyOverride::set(None);
         let ws = tempfile::tempdir().unwrap();
         let mut roots = Vec::new();

@@ -6,6 +6,37 @@ Current positioning: [LeanCTX Engine — Context Gateway for AI Systems](docs/PO
 
 ## [Unreleased]
 
+## [3.12.14] — 2026-12-05
+
+### Changed
+
+- **Release notes and the crate version guard compare with the highest
+  published release below the new version.** They took the newest release by
+  date, so a backport published after a newer release would have become the
+  base. The release rehearsal does the same, and a multi-repo search test no
+  longer loads the embedding model, which had made CI runs time out at random.
+
+- **Release builds of the aarch64 musl target are probed on `main` before a tag.** The new `Release probe (aarch64-musl)` workflow builds that target exactly as the release does (same runner, swap and single cargo job) whenever the release workflow, Cargo manifests or toolchain change, so an out-of-memory build like the three lost v3.12.12 runs shows up before tagging. It publishes nothing, and a check keeps it identical to `release.yml`.
+
+### Fixed
+
+- **`lean-ctx mcp` no longer hangs when the client never reads its stderr
+  (#2300).** A client that starts the server with a stderr pipe it never drains,
+  as OpenCode 1.x does, let that pipe fill after about 64 KiB of log output; the
+  next log line then blocked the server and every tool call stopped answering.
+  The server now hands its stderr to a background writer through a bounded
+  buffer (256 KiB): a client that reads gets every line, one that does not
+  loses the oldest lines, marked once, and the server keeps answering. The
+  client's own stderr stays blocking.
+
+- **`ctx_url_read` stops refetching a URL that keeps failing.** After three
+  fetch failures of the same URL, further calls answer at once without a
+  network request: for 10 minutes after a client error such as HTTP 404, for
+  one minute after a server error, HTTP 408 or 429, a timeout or a connection
+  failure. The answer names the last error and says not to retry; a success
+  clears the URL. One install had sent almost 4000 failing reads of a dead URL
+  in a day.
+
 ## [3.12.13] — 2026-12-04
 
 ### Security

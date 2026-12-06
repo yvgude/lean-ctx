@@ -2203,6 +2203,8 @@ new_paths = [
   "rust/crates/lean-ctx/Cargo.toml",
   "rust/crates/lean-ctx/build.rs",
   "rust/crates/lean-ctx/src/main.rs",
+  "rust/crates/lean-ctx/src/cli/dispatch/stderr_pump.rs",
+  "rust/crates/lean-ctx/tests/mcp_stderr_never_read.rs",
   "rust/crates/lean-ctx/tests/context_budget_cli.rs",
   "rust/crates/lean-ctx/tests/engine_context_plan_transport.rs",
   "rust/crates/lean-ctx/tests/engine_context_sources_transport.rs",
@@ -5818,6 +5820,7 @@ exclude = [
   # The private mirror's release rehearsal (ci/gitlab-ci.yml release-rehearsal;
   # the release hub runs it before cutting a release branch).
   "scripts/ci/release_rehearsal.py",
+  "scripts/tests/test_release_rehearsal.py",
   # The private mirror's test-level selection (ci/gitlab-ci.yml
   # test-coverage-map and mr-quick, P5_TEST_SELECT).
   "rust/.config/nextest-coverage.sh",

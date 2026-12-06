@@ -290,7 +290,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--fetch-base",
         metavar="REMOTE",
-        help="with --tag or --candidate: list the remote's v* tags and fetch only the chosen base tag",
+        help="list the remote's v* tags and fetch only the chosen base tag (with --base: fetch that tag)",
     )
     parser.add_argument("--head", default="HEAD")
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
@@ -299,10 +299,12 @@ def main(argv: list[str] | None = None) -> int:
     root = args.root.resolve()
     workspace = (args.workspace or root / "rust").resolve()
     try:
-        if args.fetch_base and args.base:
-            raise GuardError("--fetch-base needs --tag or --candidate")
         if args.base:
             base = args.base
+            if args.fetch_base:
+                if not args.base.startswith("v"):
+                    raise GuardError("--fetch-base with --base needs a release tag (v*)")
+                fetch_tag(root, args.fetch_base, base)
         elif args.candidate:
             names = remote_tags(root, args.fetch_base) if args.fetch_base else git(root, "tag", "--list", "v*").split()
             base = candidate_base(root, workspace, args.head, names)
