@@ -155,7 +155,7 @@ fn redact_where(text: &str, include: fn(PiiKind) -> bool) -> (String, Vec<(&'sta
                 let outside_version = rule.kind != PiiKind::Card
                     || caps
                         .get(0)
-                        .is_some_and(|matched| !inside_version_token(&source, &matched));
+                        .is_some_and(|matched| !excluded_card_context(&source, &matched));
                 if (rule.validate)(m) && valid_phone_shape && outside_version {
                     n += 1;
                     format!("[REDACTED:{}]", rule.kind.as_str())
@@ -210,6 +210,47 @@ fn phone_match_is_valid(text: &str, matched: regex::Match<'_>) -> bool {
         .map(str::len)
         .collect::<Vec<_>>();
     matches!(groups.as_slice(), [3, 3, 4] | [3 | 2, 3, 2, 2] | [2, 4, 4])
+}
+
+/// True when the digit run around `matched` is not a card number however its
+/// digits fall: a Go pseudo-version stamp ([`inside_version_token`], #2135) or
+/// the fraction of a decimal number ([`is_decimal_fraction`], #2304).
+pub(crate) fn excluded_card_context(text: &str, matched: &regex::Match<'_>) -> bool {
+    inside_version_token(text, matched) || is_decimal_fraction(text, matched)
+}
+
+/// True when `matched` is the fractional part of a decimal number, such as
+/// the digits after `66.` in `"total_reduction_pct": 66.4…,` from
+/// `gain --json` (#2304). A float printed with 16 fractional digits is
+/// Luhn-valid one time in ten; redacting it broke the JSON.
+///
+/// Number-shaped on both sides: contiguous digits right after `<digits>.`,
+/// where the integer part is not glued to a letter, `_` or another `.` (so not
+/// a version such as `v1.2.3`), and not followed by a `-`/`.` separator glued
+/// to another segment. A card in `v1.2.3-0.<card>-abcdef`, after a sentence
+/// end or after a label (`no.4…`) stays a candidate.
+fn is_decimal_fraction(text: &str, matched: &regex::Match<'_>) -> bool {
+    if !matched.as_str().bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    let Some(integer) = text[..matched.start()].strip_suffix('.') else {
+        return false;
+    };
+    let head = integer.trim_end_matches(|c: char| c.is_ascii_digit());
+    if head.len() == integer.len() {
+        return false;
+    }
+    if head
+        .chars()
+        .next_back()
+        .is_some_and(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_')
+    {
+        return false;
+    }
+    let mut after = text[matched.end()..].chars();
+    let glued_after = matches!(after.next(), Some('-' | '.'))
+        && after.next().is_some_and(|c| c.is_ascii_alphanumeric());
+    !glued_after
 }
 
 /// True when `matched` is the `yyyymmddhhmmss` stamp of a Go pseudo-version,
@@ -518,6 +559,38 @@ mod tests {
             !card_layout_plausible("4111 1111-1111 1111"),
             "mixed separators"
         );
+    }
+
+    #[test]
+    fn decimal_fractions_are_not_cards_but_cards_still_are() {
+        // #2304: a float whose 16 fractional digits are Luhn-valid and start
+        // in a card issuer range (a generated value, not a real card).
+        let fraction = (0..10)
+            .map(|d| format!("411111111111111{d}"))
+            .find(|s| luhn_valid(s))
+            .expect("one check digit makes the fraction a card candidate");
+        for line in [
+            format!("{{\"total_reduction_pct\": 66.{fraction}, \"n\": 3}}"),
+            format!("co2_grams: 16.{fraction}"),
+            format!("[-0.{fraction}]"),
+            format!("ratio=1.{fraction}e-3 and 2.{fraction}"),
+        ] {
+            let (out, counts) = redact_checksummed(&line);
+            assert_eq!(out, line, "a decimal fraction is not a card");
+            assert!(counts.is_empty(), "{counts:?}");
+        }
+        for text in [
+            format!("Order no.{fraction} paid"),
+            format!("Paid. {fraction} is the card"),
+            format!("v1.2.{fraction}"),
+            format!("1.2.{fraction}"),
+            format!("x1.{fraction}"),
+            format!("3.{fraction}-abc"),
+        ] {
+            let (out, counts) = redact_checksummed(&text);
+            assert!(out.contains("[REDACTED:card]"), "{text}: {out}");
+            assert_eq!(counts, vec![("card", 1)], "{text}");
+        }
     }
 
     #[test]

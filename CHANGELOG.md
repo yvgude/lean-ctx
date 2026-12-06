@@ -6,7 +6,7 @@ Current positioning: [LeanCTX Engine — Context Gateway for AI Systems](docs/PO
 
 ## [Unreleased]
 
-## [3.12.14] — 2026-12-05
+## [3.12.14] — 2026-12-06
 
 ### Changed
 
@@ -36,6 +36,23 @@ Current positioning: [LeanCTX Engine — Context Gateway for AI Systems](docs/PO
   failure. The answer names the last error and says not to retry; a success
   clears the URL. One install had sent almost 4000 failing reads of a dead URL
   in a day.
+
+- **`ctx_expand` keeps archive ids across a root switch in the same connection (#2302)** — after a call such as `ctx_compose path=parent/b` moved the session to another project, an id handed out a moment earlier answered "not found or expired" and `action=list` showed nothing. An archive without a source binding that this connection stored under an earlier root now resolves again, by a request for that root under that root's own policy, and `list` names it. Source-bound and recovery copies still resolve only for the project whose authority they hold, and nothing is carried across under a Workspace. An id stored by some other project now says "belongs to another project" instead of "expired".
+
+- **`lean-ctx read -m full` prints the whole file whether or not a daemon runs (#2303)** — with a daemon up, the CLI handed the read to it as an MCP tool call, which cut it at the turn budget (~4096 tokens) and pointed at `ctx_expand`, a tool a terminal cannot call; without a daemon the same command printed the file whole. A read of the file's own text (`-m full`, a `lines:` range, the tail spelling) is now always served by the CLI itself. Compressed views (`auto`, `map`, `signatures`, …) still use the daemon.
+
+- **Long decimal fractions are no longer redacted as card numbers (#2304).** A
+  float printed with 16 fractional digits, such as a percentage in
+  `lean-ctx gain --json`, became `66.` followed by a card marker when its digits
+  passed the Luhn check, and the JSON no longer parsed. Digits directly after
+  `<number>.` now count as a fraction. A card after a label (`no.4…`), a
+  sentence end or inside a version string is still redacted.
+
+- **Agent shells run `lean-ctx compress` and `compress diff` again (#2305).**
+  The shell guard refused them as commands that could change lean-ctx's own
+  settings, policy or state, so the preview from #984 failed when an agent
+  called it. Both only print and now count as views, like `gain` or
+  `overview`.
 
 ## [3.12.13] — 2026-12-04
 

@@ -213,7 +213,14 @@ class PythonEngineWheelTests(unittest.TestCase):
         self.assertIn("PREV_TAG=$(gh release list", release_job)
         self.assertIn("--exclude-drafts --exclude-pre-releases", release_job)
         self.assertIn("--limit 100", release_job)
-        self.assertIn("select(.tagName != $current)", release_job)
+        # The base is the highest published release below this one by
+        # version, not the newest by date: a backport published after a newer
+        # release is no base.
+        self.assertIn('def key: ltrimstr("v") | split(".") | map(tonumber);', release_job)
+        self.assertIn("($current | key) as $limit", release_job)
+        self.assertIn("select(key < $limit)", release_job)
+        self.assertIn("sort_by(key) | last // empty", release_job)
+        self.assertIn('test -n "$PREV_TAG"', release_job)
         self.assertIn('test("^v[0-9]+\\\\.[0-9]+\\\\.[0-9]+$")', release_job)
         self.assertIn('PREV_VERSION="${PREV_TAG#v}"', release_job)
         self.assertIn('index($0, "## [" previous "]") == 1', release_job)

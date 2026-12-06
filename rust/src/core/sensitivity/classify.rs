@@ -93,11 +93,11 @@ fn digits_of(s: &str) -> Vec<u8> {
 }
 
 /// A card-shaped (see `card_layout_plausible`), Luhn-valid candidate that is
-/// not a segment of a version token (#2135).
+/// not a segment of a version token (#2135) or a decimal fraction (#2304).
 fn is_card(text: &str, candidate: &regex::Match<'_>) -> bool {
     crate::core::input_filters::pii::card_layout_plausible(candidate.as_str())
         && luhn_valid(&digits_of(candidate.as_str()))
-        && !crate::core::input_filters::pii::inside_version_token(text, candidate)
+        && !crate::core::input_filters::pii::excluded_card_context(text, candidate)
 }
 
 fn has_credit_card(content: &str) -> bool {
@@ -173,6 +173,19 @@ mod tests {
         let text = format!("session {stamp} archived");
         assert!(!has_credit_card(&text));
         assert_eq!(redact_credit_cards(&text), text);
+    }
+
+    #[test]
+    fn decimal_fractions_are_not_cards() {
+        // #2304: `gain --json` prints floats with 16 fractional digits.
+        let fraction = (0..10)
+            .map(|d| format!("411111111111111{d}"))
+            .find(|s| luhn_valid(&digits_of(s)))
+            .expect("one check digit makes the fraction Luhn-valid");
+        let text = format!("{{\"total_reduction_pct\": 66.{fraction}}}");
+        assert!(!has_credit_card(&text));
+        assert_eq!(redact_credit_cards(&text), text);
+        assert!(has_credit_card(&format!("card no.{fraction}")));
     }
 
     #[test]

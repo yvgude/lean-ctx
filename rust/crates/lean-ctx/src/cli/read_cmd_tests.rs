@@ -6,6 +6,30 @@
 #[allow(unused_imports)]
 use super::*;
 
+/// #2303: the file's own text is never routed to the daemon, whose turn
+/// budget would cut it; compressed views still are.
+#[cfg(all(test, unix))]
+mod file_text_route_tests {
+    use super::prints_file_text;
+
+    #[test]
+    fn full_and_line_ranges_stay_standalone() {
+        for mode in ["full", "lines:1-40", "lines:10"] {
+            assert!(prints_file_text(mode), "{mode}");
+        }
+        for mode in [
+            "auto",
+            "map",
+            "signatures",
+            "aggressive",
+            "entropy",
+            "fuller",
+        ] {
+            assert!(!prints_file_text(mode), "{mode}");
+        }
+    }
+}
+
 #[cfg(all(test, unix))]
 mod empty_daemon_tests {
     use super::is_failed_daemon_result;

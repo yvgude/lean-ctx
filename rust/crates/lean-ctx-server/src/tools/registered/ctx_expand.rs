@@ -46,12 +46,20 @@ impl McpTool for CtxExpandTool {
     fn handle(
         &self,
         args: &Map<String, Value>,
-        _ctx: &ToolContext,
+        ctx: &ToolContext,
     ) -> Result<ToolOutput, ErrorData> {
         let args_val = Value::Object(args.clone());
         // A failed retrieval is a tool error with the same text: it is never
-        // recorded as a delivery, and it has published no lineage.
-        let result = crate::tools::ctx_expand::handle_outcome(&args_val)
+        // recorded as a delivery, and it has published no lineage. Archive
+        // ids this connection was handed under an earlier root stay its own
+        // (#2302).
+        let prior_roots: Vec<String> = ctx
+            .prior_roots
+            .iter()
+            .filter(|root| **root != ctx.project_root)
+            .cloned()
+            .collect();
+        let result = crate::tools::ctx_expand::handle_outcome_in(&args_val, &prior_roots)
             .map_err(crate::server::tool_trait::tool_execution_error)?;
         Ok(ToolOutput::simple(result))
     }
