@@ -3437,6 +3437,8 @@ new_paths = [
   "rust/crates/lean-ctx-protocol/tests/fixtures/cloud-v2/routes/capabilities.response.json",
   # 3.12.3 GitHub #2231: shell-policy regression tests (own work, Apache-2.0).
   "rust/crates/lean-ctx-shell-policy/src/gh2231_tests.rs",
+  "rust/crates/lean-ctx-shell-policy/src/db_tool_escapes.rs",
+  "rust/crates/lean-ctx-shell-policy/src/tests_gh2310.rs",
   # Decision layer D1 (owner 12.11.; own work, Apache-2.0): decision records,
   # the shared pre-edit hook and `lean-ctx decisions`.
   "rust/crates/lean-ctx-hooks/src/hook_handlers/pre_edit_hook.rs",

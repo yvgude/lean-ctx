@@ -6,6 +6,40 @@ Current positioning: [LeanCTX Engine — Context Gateway for AI Systems](docs/PO
 
 ## [Unreleased]
 
+## [3.12.15] — 2026-12-07
+
+### Fixed
+
+- **`ctx_patch` with `replace_all` edits a file the path jail admits outside
+  the project (#2308, reported by @HaleTom).** With `path_jail = false` or
+  `path_jail_scope = "home"`, `replace_all` refused such a file as outside the
+  rooted read boundary although `replace_unique` edited it. The bulk replace
+  now reads the file rooted at its own directory; the no-follow open, the size
+  cap and the gateway admission still apply.
+
+- **A symlinked config outside `$HOME` no longer crashes every command (#2309,
+  reported by @tryweb).** When `config.toml` was a symlink to a file outside
+  `$HOME`, the one-time config migration asked the config for
+  `allow_symlink_roots` before writing through it, which started the migration
+  again until the stack overflowed (SIGSEGV on Linux, no output). The nested
+  load no longer migrates; the write is refused as before and lean-ctx keeps
+  the file's values.
+
+### Security
+
+- **sqlite3, psql and mysql can no longer run programs past the shell
+  allowlist (#2310, reported by @kecsap).** `sqlite3 x.db ".shell id"` ran
+  any program although only `sqlite3` was allowed. sqlite3 now runs only in
+  safe mode (`-safe`) with known options; `psql -c` and `mysql -e` are refused
+  with `\!`, psql's backquotes and `\o |`, `\o :var`, `\g |`, `\w |`,
+  `COPY … TO/FROM PROGRAM` (client and server side), and mysql's `system`.
+  mysql/mariadb are refused with `--plugin-dir`, `--default-auth`, `--pager`,
+  `--defaults-file`, `--defaults-extra-file` and `--login-path`. An allowed
+  `openssl` is refused with the options that load an engine, a provider or a
+  config file. `PSQLRC`, `PSQL_PAGER`, `PSQL_EDITOR`, `MYSQL_HOME`,
+  `OPENSSL_CONF`, `OPENSSL_MODULES` and `OPENSSL_ENGINES` can no longer be set
+  on a command line. Script files (`psql -f`, `mysql < x.sql`) stay unchecked.
+
 ## [3.12.14] — 2026-12-06
 
 ### Changed

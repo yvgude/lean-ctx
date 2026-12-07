@@ -113,13 +113,21 @@ fn journal_left_by_3_11_0_no_longer_blocks_the_next_migration() {
 /// says `enabled = false`, and stays pending for a later successful run.
 #[test]
 fn refused_persist_keeps_the_saved_opt_out_and_reports_once() {
-    let _isolated = crate::core::data_dir::isolated_data_dir();
     let raw = "terse_agent = \"full\"\n\n[telemetry]\nenabled = false\n";
-    let path = write_config(raw);
+    // The config and the unverifiable journal exist before the env points at
+    // the directory: a config load from a test outside the env lock must not
+    // see it empty, take it for a fresh install and mark the legacy reset done
+    // (Windows CI, main 4a19f6a391).
+    let isolated = crate::core::data_dir::isolated_data_dir_with(|dir| {
+        let (backup, receipt) = journal_paths(&dir.join("config.toml"));
+        std::fs::write(dir.join("config.toml"), raw).expect("config");
+        // Receipt from another file: the backup does not match it.
+        std::fs::write(&backup, "tampered = true\n").unwrap();
+        std::fs::write(&receipt, RECEIPT_3_11_0).unwrap();
+    });
+    let path = Config::path().expect("isolated config path");
+    assert_eq!(path, isolated.path().join("config.toml"));
     let (backup, receipt) = journal_paths(&path);
-    // Receipt from another file: the backup does not match it.
-    std::fs::write(&backup, "tampered = true\n").unwrap();
-    std::fs::write(&receipt, RECEIPT_3_11_0).unwrap();
     assert!(crate::core::telemetry_consent::legacy_opt_out_reset_pending());
 
     let cfg = load_and_migrate(raw);
@@ -306,4 +314,37 @@ fn pause_message_names_the_original_pre_v4_archive() {
         message.contains("original pre-migration config"),
         "{message}"
     );
+}
+
+/// #2309: a `config.toml` that is a symlink to a file outside `$HOME` made
+/// every command overflow its stack. Migrating it asks the config for
+/// `allow_symlink_roots`, and that load started the same migration again.
+#[cfg(unix)]
+#[test]
+fn symlinked_config_outside_home_loads_without_recursion() {
+    let _isolated = crate::core::data_dir::isolated_data_dir();
+    let outside = tempfile::tempdir().expect("tempdir outside the isolated home");
+    let real = outside.path().join("real.toml");
+    std::fs::write(
+        &real,
+        "compression_level = \"lite\"\ngraph_index_max_files = 5000\n",
+    )
+    .expect("real config");
+    let path = Config::path().expect("isolated config path");
+    std::fs::create_dir_all(path.parent().expect("config dir")).expect("config dir");
+    std::os::unix::fs::symlink(&real, &path).expect("symlinked config");
+
+    let cache = std::sync::Mutex::new(None);
+    let cfg = Config::load_arc_with(None, &cache);
+    assert_eq!(cfg.graph_index_max_files, 5000);
+    assert!(cfg.load_failure.is_none());
+    assert!(
+        std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()),
+        "the config stays a symlink"
+    );
+    // The outer load caches its value; a second load is served from it.
+    assert!(std::sync::Arc::ptr_eq(
+        &cfg,
+        &Config::load_arc_with(None, &cache)
+    ));
 }

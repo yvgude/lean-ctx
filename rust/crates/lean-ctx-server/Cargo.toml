@@ -4,7 +4,7 @@
 # Published in lockstep with the Engine.
 [package]
 name = "lean-ctx-server"
-version = "3.12.14"
+version = "3.12.15"
 edition = "2024"
 license = "Apache-2.0"
 description = "The LeanCTX MCP server and its tools on top of LeanCTX | OSS."
@@ -77,11 +77,11 @@ wasm = ["lean-ctx-engine/wasm"]
 test-support = ["lean-ctx-engine/test-support", "lean-ctx-cloud/test-support", "lean-ctx-engine-ext/test-support"]
 
 [dependencies]
-lean-ctx-engine = { path = "../..", version = "=3.12.14", default-features = false }
-lean-ctx-engine-ext = { path = "../lean-ctx-engine-ext", version = "=3.12.14" }
-lean-ctx-shell-policy = { path = "../lean-ctx-shell-policy", version = "=3.12.14", default-features = false }
-lean-ctx-hooks = { path = "../lean-ctx-hooks", version = "=3.12.14", default-features = false }
-lean-ctx-cloud = { path = "../lean-ctx-cloud", version = "=3.12.14", default-features = false }
+lean-ctx-engine = { path = "../..", version = "=3.12.15", default-features = false }
+lean-ctx-engine-ext = { path = "../lean-ctx-engine-ext", version = "=3.12.15" }
+lean-ctx-shell-policy = { path = "../lean-ctx-shell-policy", version = "=3.12.15", default-features = false }
+lean-ctx-hooks = { path = "../lean-ctx-hooks", version = "=3.12.15", default-features = false }
+lean-ctx-cloud = { path = "../lean-ctx-cloud", version = "=3.12.15", default-features = false }
 lean-ctx-ocla = { path = "../lean-ctx-ocla", version = "10.0.0" }
 lean-ctx-protocol = { path = "../lean-ctx-protocol", version = "0.10.1" }
 lean-ctx-doc = { path = "../lean-ctx-doc", version = "0.2.2" }
@@ -163,9 +163,9 @@ windows-sys = { version = "0.61", features = [
 
 [dev-dependencies]
 # The Engine's test helpers for this crate's unit tests (see core::test_mode).
-lean-ctx-engine = { path = "../..", version = "=3.12.14", default-features = false, features = ["test-support"] }
-lean-ctx-engine-ext = { path = "../lean-ctx-engine-ext", version = "=3.12.14", features = ["test-support"] }
-lean-ctx-cloud = { path = "../lean-ctx-cloud", version = "=3.12.14", default-features = false, features = ["test-support"] }
+lean-ctx-engine = { path = "../..", version = "=3.12.15", default-features = false, features = ["test-support"] }
+lean-ctx-engine-ext = { path = "../lean-ctx-engine-ext", version = "=3.12.15", features = ["test-support"] }
+lean-ctx-cloud = { path = "../lean-ctx-cloud", version = "=3.12.15", default-features = false, features = ["test-support"] }
 jsonschema = { version = "0.46", default-features = false }
 serial_test = "3.5"
 axum = { version = "0.8", features = ["ws"] }

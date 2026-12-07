@@ -2,16 +2,16 @@
 Schema: leanctx.third-party-notices/v1
 Status: GENERATED AND APPROVED
 Content-Digest-Scope: SHA-256 of this file with the Content-Digest value zeroed
-Content-Digest: sha256:4bc716fa02124d7525866676a4e9d3d40705d3ca9caf395b26853ad34f96ebe0
+Content-Digest: sha256:e5fed4b4a6e2e57d9dbda6fcbeebe80270647e64fa31220c96786cba5a357237
 Source inventory: rust/Cargo.lock + cargo metadata --locked --offline --all-features + SBOM.cdx.json + legal/third-party-assets.toml + packages/pi-lean-ctx/package-lock.json
 Generation command: cargo metadata --locked --offline --all-features --manifest-path rust/Cargo.toml --format-version 1
 Approval contract: legal/third-party-notices-approval.toml binds approved_content_sha256 to this file's exact SHA-256
-Cargo.lock SHA-256: 4f8d9b1c582e719827dabccff0ebd312a68bedfe0e93df994ab4fe6197e418bc
-Cargo metadata inventory SHA-256: 7da9fd266282300a7bcbff353000f861c1314c55c3d73a032c5d4626a9da1e98
-SBOM.cdx.json SHA-256: da8940b2a7620d675fdb208dee0cc7121334ae23ca8e40e0f4d929d57139b132
+Cargo.lock SHA-256: 0f93585caa8fff2ac5557e9aa22ff7c12fb4bd7860cf947aa149086850555d29
+Cargo metadata inventory SHA-256: 29a555816b0d88482f03c0991002f33bf83808491170bf71aa16fad025ea2b55
+SBOM.cdx.json SHA-256: 607bebfd174cd257e007efe171e515c744985691b49a93bedba8d2cfa67470bf
 SBOM components: 561
-Asset manifest SHA-256: 8510c1c5897b01e34a0098fcf56d162e183b4913a3bf858eeb861010d3c2c2ed
-npm package-lock.json SHA-256: d17ff50f405a54487607f080c94e4eb2030ae3649838542ba65842606208a2a3
+Asset manifest SHA-256: 1b9b91e240ecbd493edbd02df2eb76784af570a178b715007025e4bb2d87d30b
+npm package-lock.json SHA-256: 5cc15269c95c70b9416834866b1ddf885879304b8a45af34e80c1517cb315974
 Bundled MCP SDK: @modelcontextprotocol/sdk 1.32.1 (sha512-2DdE+SJDtzLEEWzY1ZjY7Q+VcPhcV1KisD3zI4u0XZyktsjHum1mwbMI+JaulUBi2OZk+KJAi2uPXzxichPkdw==)
 Cargo graph packages: 628
 Third-party Cargo packages: 601
@@ -3009,13 +3009,13 @@ Targets: serde_derive_internals[lib]
 Features: (none)
 Dependencies: proc-macro2, quote, syn
 
-### serde_json 1.0.151
+### serde_json 1.0.157
 Source: registry+https://github.com/rust-lang/crates.io-index
 Package source: https://github.com/serde-rs/json
 SPDX-License-Identifier: MIT OR Apache-2.0
 Targets: build-script-build[custom-build], compiletest[test], debug[test], lexical[test], map[test], regression[test], serde_json[lib], stream[test], test[test]
 Features: alloc, arbitrary_precision, default, float_roundtrip, indexmap, preserve_order, raw_value, std, unbounded_depth
-Dependencies: indexmap, itoa, memchr, serde, serde_core, zmij
+Dependencies: foldhash, indexmap, itoa, memchr, serde, serde_core, zmij
 
 ### serde_path_to_error 0.1.20
 Source: registry+https://github.com/rust-lang/crates.io-index

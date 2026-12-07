@@ -953,6 +953,30 @@ fn replace_all_write(
     )
 }
 
+/// #2308: the root the admitted read of a bulk replace is rooted at.
+///
+/// `path` has already passed the call's path jail, which honours the user's
+/// `path_jail` / `path_jail_scope` (the same check `replace_unique` relies on).
+/// The rooted reader re-checks containment against the root it is given, so a
+/// file the call admitted outside every project root (for example under
+/// `path_jail_scope = "home"`) was refused as "outside the rooted read
+/// boundary". Such a file is read rooted at its own directory instead: the
+/// no-follow open, the size cap and the gateway admission all still apply,
+/// only the project-root containment the call already relaxed is not repeated.
+fn replace_all_root(path: &str, context_root: &str) -> String {
+    use crate::tools::admitted_sources::canonical;
+    let target = canonical(std::path::Path::new(path));
+    if !context_root.trim().is_empty()
+        && target.starts_with(canonical(std::path::Path::new(context_root)))
+    {
+        return context_root.to_string();
+    }
+    target.parent().map_or_else(
+        || context_root.to_string(),
+        |dir| dir.to_string_lossy().into_owned(),
+    )
+}
+
 /// #825: Bulk literal find-and-replace — no anchors needed.
 fn handle_replace_all(
     args: &Map<String, Value>,
@@ -970,7 +994,10 @@ fn handle_replace_all(
         .lock()
         .map_err(|_| ErrorData::internal_error(format!("lock contention for {path}"), None))?;
 
-    let root = crate::tools::admitted_sources::root_in_context(&path, ctx);
+    let root = replace_all_root(
+        &path,
+        &crate::tools::admitted_sources::root_in_context(&path, ctx),
+    );
     let (pre, count) = replace_all_plan(&path, &root, &find).map_err(tool_execution_error)?;
     if count == 0 {
         return Ok(ToolOutput::simple(format!(
@@ -1013,6 +1040,40 @@ fn handle_replace_all(
 mod replace_all_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn root_stays_the_project_root_for_a_file_inside_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("sub").join("a.txt");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "x").unwrap();
+        let root = dir.path().to_string_lossy().into_owned();
+        assert_eq!(replace_all_root(&file.to_string_lossy(), &root), root);
+    }
+
+    /// #2308: a file the call's jail admitted outside the project root is
+    /// planned (read and counted), not refused as outside the read boundary.
+    #[test]
+    fn file_outside_the_project_root_is_read_from_its_own_directory() {
+        let project = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let file = elsewhere.path().join("probe.txt");
+        std::fs::write(&file, "foo bar foo\n").unwrap();
+        let path = file.to_string_lossy().into_owned();
+        let project_root = project.path().to_string_lossy().into_owned();
+
+        // Rooted at the project, the file is refused (the #2308 report).
+        assert!(replace_all_plan(&path, &project_root, "foo").is_err());
+
+        let root = replace_all_root(&path, &project_root);
+        assert_eq!(
+            std::path::Path::new(&root),
+            crate::tools::admitted_sources::canonical(elsewhere.path())
+        );
+        let (pre, count) = replace_all_plan(&path, &root, "foo").unwrap();
+        assert_eq!(count, 2);
+        assert_eq!(pre.text, "foo bar foo\n");
+    }
 
     fn obj(v: Value) -> Map<String, Value> {
         match v {

@@ -272,8 +272,20 @@ impl Drop for IsolatedDataDir {
 
 #[cfg(any(test, feature = "test-support"))]
 pub fn isolated_data_dir() -> IsolatedDataDir {
+    isolated_data_dir_with(|_| {})
+}
+
+/// [`isolated_data_dir`] whose directory `prepare` fills before the env
+/// points at it. A test that holds the env lock still shares the process env
+/// with tests that do not take it; one of those that loads the config while
+/// the isolated directory is empty treats it as a fresh install and writes
+/// first-run state there (the legacy telemetry reset marker, for one). Files
+/// written here exist before any other thread can resolve the directory.
+#[cfg(any(test, feature = "test-support"))]
+pub fn isolated_data_dir_with(prepare: impl FnOnce(&std::path::Path)) -> IsolatedDataDir {
     let guard = test_env_lock();
     let tmp = tempfile::tempdir().expect("tempdir for isolated data dir");
+    prepare(tmp.path());
     for var in ISOLATED_ENV_VARS {
         crate::test_env::set_var(var, tmp.path());
     }
