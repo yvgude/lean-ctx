@@ -976,6 +976,45 @@ fn find_exec_blocked() {
 }
 
 #[test]
+fn sqlite3_and_openssl_run_read_only() {
+    let list = allow(&["sqlite3", "openssl", "ls"]);
+    for (cmd, ok) in [
+        ("ls && sqlite3 -readonly -safe x.db \"select 1\"", true),
+        ("sqlite3 -readonly x.db \"select 1\"", false),
+        ("sqlite3 x.db \"drop table t\"", false),
+        ("sqlite3 -readonly -safe x.db", false),
+        ("sqlite3 -readonly -safe -json x.db \"select 1\"", true),
+        ("sqlite3 -readonly -cmd -safe :memory: \".shell id\"", false),
+        (
+            "sqlite3 -readonly -safe -init evil.sql x.db \"select 1\"",
+            false,
+        ),
+        (
+            "sqlite3 -readonly -safe -unsafe-testing x.db \"select 1\"",
+            false,
+        ),
+        (
+            "sqlite3 -readonly -safe 'file:x.db?vfs=v' \"select 1\"",
+            false,
+        ),
+        ("openssl x509 -noout -dates -in c.pem", true),
+        ("openssl version", true),
+        ("openssl version -a", true),
+        ("openssl verify -CAfile ca.pem c.pem", true),
+        ("/usr/bin/openssl genpkey -algorithm ed25519", false),
+        ("openssl x509 -in c.pem -out d.pem", false),
+        ("openssl x509 -noout -in c.pem -writerand r", false),
+        ("openssl x509 -dates -in c.pem", false),
+        ("openssl x509 -in -noout", false),
+        ("openssl req -noout -config evil.cnf -in r.csr", false),
+        ("openssl pkey -in k.pem -pubout", false),
+        ("openssl s_client -connect h:443", false),
+    ] {
+        assert_eq!(check_all_segments(cmd, &list).is_ok(), ok, "{cmd}");
+    }
+}
+
+#[test]
 fn awk_system_blocked() {
     let list = allow(&["awk"]);
     let result = check_all_segments("awk '{system(\"id\")}'", &list);

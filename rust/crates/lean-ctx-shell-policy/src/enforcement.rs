@@ -2587,9 +2587,149 @@ fn check_dangerous_flags(segment: &str) -> Result<(), ShellError> {
                 );
             }
         }
+        "sqlite3" => check_sqlite3_read_only(&tokens[1..])?,
+        "openssl" => check_openssl_read_only(&tokens[1..])?,
         _ => {}
     }
     Ok(())
+}
+
+/// A word of `args` with surrounding quotes removed.
+fn unquoted(arg: &str) -> &str {
+    arg.trim_matches(|c| matches!(c, '"' | '\''))
+}
+
+/// Parses `args` against an allowlist of options: `bare` take no value,
+/// `valued` consume the next word. Returns the bare flags parsed as flags and
+/// the operands, or `None` when an option is unknown or a value is missing.
+/// Required flags are checked against the parsed flags only, so a value can
+/// never stand in for one (`-cmd -safe`, `-in -noout`).
+fn known_options<'a>(
+    args: &'a [String],
+    bare: &[&str],
+    valued: &[&str],
+) -> Option<(Vec<&'a str>, Vec<&'a str>)> {
+    let (mut flags, mut operands) = (Vec::new(), Vec::new());
+    let mut i = 0;
+    while i < args.len() {
+        let a = unquoted(&args[i]);
+        if let Some(name) = a.strip_prefix("--").or_else(|| a.strip_prefix('-'))
+            && !name.is_empty()
+        {
+            if bare.contains(&name) {
+                flags.push(name);
+                i += 1;
+            } else if valued.contains(&name) && i + 1 < args.len() {
+                i += 2;
+            } else {
+                return None;
+            }
+        } else {
+            operands.push(a);
+            i += 1;
+        }
+    }
+    Some((flags, operands))
+}
+
+/// sqlite3 runs only as `-readonly -safe <db> "<sql>"` with output-format
+/// options and nothing else: `-safe` disables `.shell`, `.system`,
+/// `.output`, `.load` and `load_extension()`; any option that takes a value
+/// (`-cmd`, `-init`, …) or weakens safe mode is refused, as is a script on
+/// stdin (no SQL operand) and a `file:` URI database.
+fn check_sqlite3_read_only(args: &[String]) -> Result<(), ShellError> {
+    const BARE: &[&str] = &[
+        "readonly", "safe", "batch", "bail", "header", "noheader", "json", "csv", "box", "table",
+        "markdown", "line", "list", "column", "quote", "tabs", "html", "ascii",
+    ];
+    let ok = known_options(args, BARE, &[]).is_some_and(|(flags, ops)| {
+        flags.contains(&"readonly")
+            && flags.contains(&"safe")
+            && ops.len() == 2
+            && !ops[0].starts_with("file:")
+    });
+    if ok {
+        return Ok(());
+    }
+    Err("[BLOCKED — DO NOT RETRY] 'sqlite3' runs only read-only: \
+         sqlite3 -readonly -safe [-json|-csv|-header|…] <db> \"<sql>\", no other options.\n\
+         This is a permanent security restriction."
+        .into())
+}
+
+/// openssl runs only `version`, `x509 -noout …` and `verify`, each with an
+/// allowlist of options that read and print: nothing that writes a file
+/// (`-out`, `-writerand`), loads a config, engine or provider, or touches a
+/// private key.
+fn check_openssl_read_only(args: &[String]) -> Result<(), ShellError> {
+    let sub = args.first().map_or("", |a| unquoted(a));
+    let rest = args.get(1..).unwrap_or_default();
+    let ok = match sub {
+        "version" => known_options(
+            rest,
+            &["a", "b", "c", "d", "e", "f", "m", "o", "p", "r", "v"],
+            &[],
+        )
+        .is_some_and(|(_, ops)| ops.is_empty()),
+        "x509" => known_options(
+            rest,
+            &[
+                "noout",
+                "dates",
+                "startdate",
+                "enddate",
+                "subject",
+                "issuer",
+                "serial",
+                "fingerprint",
+                "sha1",
+                "sha256",
+                "text",
+                "pubkey",
+                "modulus",
+                "hash",
+                "subject_hash",
+                "issuer_hash",
+                "email",
+                "purpose",
+                "ocspid",
+                "ocsp_uri",
+            ],
+            &["in", "inform", "ext", "nameopt", "certopt", "checkend"],
+        )
+        .is_some_and(|(flags, ops)| flags.contains(&"noout") && ops.is_empty()),
+        "verify" => known_options(
+            rest,
+            &[
+                "verbose",
+                "show_chain",
+                "x509_strict",
+                "partial_chain",
+                "no-CAfile",
+                "no-CApath",
+                "no-CAstore",
+            ],
+            &[
+                "CAfile",
+                "CApath",
+                "untrusted",
+                "purpose",
+                "verify_hostname",
+                "attime",
+            ],
+        )
+        .is_some_and(|(_, ops)| !ops.is_empty()),
+        _ => false,
+    };
+    if ok {
+        return Ok(());
+    }
+    Err(format!(
+        "[BLOCKED — DO NOT RETRY] 'openssl {sub}' is blocked: only `openssl version`, \
+         `openssl x509 -noout …` and `openssl verify` with read-only options run.\n\
+         This is a permanent security restriction."
+    )
+    .into())
 }
 
 /// Whether an awk command reads its program from standard input or another
