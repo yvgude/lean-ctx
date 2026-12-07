@@ -54,6 +54,16 @@ const BLOCKED_ENV: &[&str] = &[
     "VIM",
     "EMACSLOADPATH",
     "EMACSDIR",
+    // Startup files, pagers and module paths of the database clients and
+    // openssl (#2310): each runs or loads code that `-c`, `-e` and the
+    // option checks never see.
+    "PSQLRC",
+    "PSQL_PAGER",
+    "PSQL_EDITOR",
+    "MYSQL_HOME",
+    "OPENSSL_CONF",
+    "OPENSSL_MODULES",
+    "OPENSSL_ENGINES",
 ];
 
 /// Variable families: exported bash functions, git config injected through

@@ -19,6 +19,7 @@ mod approval;
 mod command_word;
 mod config;
 mod dataflow;
+mod db_tool_escapes;
 mod enforcement;
 mod exec_options;
 mod groups;
@@ -108,6 +109,8 @@ mod tests_exec_options;
 mod tests_gh2276;
 #[cfg(test)]
 mod tests_gh2276_followup;
+#[cfg(test)]
+mod tests_gh2310;
 #[cfg(test)]
 mod tests_ghsa_3124;
 #[cfg(test)]

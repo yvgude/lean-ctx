@@ -27,6 +27,14 @@ pub(super) fn without_env_profile<T>(f: impl FnOnce() -> T) -> T {
     out
 }
 
+thread_local! {
+    /// Set while this thread persists the v4 config migration. Writing a
+    /// symlinked config whose target lies outside `$HOME` asks the config for
+    /// `allow_symlink_roots`; that load must not start the same migration
+    /// again, or the two recurse until the stack overflows (#2309).
+    static MIGRATING_ON_DISK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 pub(super) fn environment_config_profile() -> Option<String> {
     if IGNORE_ENV_PROFILE.with(std::cell::Cell::get) {
         return None;
@@ -604,7 +612,19 @@ impl Config {
 
         // A snapshot of defaults standing in for an unusable file must not be
         // migrated back to disk.
-        if failure.is_none() {
+        // A load nested in that migration (#2309) reads the file as it is and
+        // leaves the cache to the outer load, which finishes the migration.
+        let nested = MIGRATING_ON_DISK.with(std::cell::Cell::get);
+        if failure.is_none() && !nested {
+            /// Clears the flag however the migration ends.
+            struct Migrating;
+            impl Drop for Migrating {
+                fn drop(&mut self) {
+                    MIGRATING_ON_DISK.with(|c| c.set(false));
+                }
+            }
+            MIGRATING_ON_DISK.with(|c| c.set(true));
+            let _migrating = Migrating;
             cfg.migrate_v4_config_on_disk();
         }
         // Managed > Cloud floor > user config > defaults. After the on-disk
@@ -616,6 +636,9 @@ impl Config {
         cfg.load_failure = failure;
 
         let cfg = Arc::new(cfg);
+        if nested {
+            return cfg;
+        }
         if let Ok(mut guard) = cache.lock() {
             *guard = Some((
                 Arc::clone(&cfg),

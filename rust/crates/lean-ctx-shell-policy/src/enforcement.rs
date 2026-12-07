@@ -2549,6 +2549,13 @@ fn check_dangerous_flags(segment: &str) -> Result<(), ShellError> {
                 }
             }
         }
+        // #2310: sqlite3's dot-commands, psql's and mysql's client commands
+        // and openssl's engines run code.
+        "sqlite3" => super::db_tool_escapes::check_sqlite3(&tokens[1..])?,
+        "openssl" => super::db_tool_escapes::check_openssl(&tokens[1..])?,
+        "psql" | "mysql" | "mariadb" => {
+            super::db_tool_escapes::check_sql_client(&base, &tokens[1..])?;
+        }
         "awk" | "gawk" | "mawk" | "nawk" => {
             if awk_program_from_stream(&tokens[1..]) {
                 return Err(format!(
