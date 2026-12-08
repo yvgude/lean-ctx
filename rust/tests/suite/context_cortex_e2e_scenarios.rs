@@ -198,6 +198,7 @@ fn scenario_bug_investigation_full_pipeline() {
         admission_policy: None,
         source_root: None,
         provider_origins: std::sync::Arc::default(),
+        build_stopped: false,
     };
     let mut edges: Vec<IndexEdge> = Vec::new();
     let mut cache = SessionCache::new();

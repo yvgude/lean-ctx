@@ -1,5 +1,5 @@
 schema = "leanctx.third-party-notices-approval/v1"
-approved_content_sha256 = "30f24a281167c99f386782617f1da4d7433e5fe751b2de9460c346ea35845086"
+approved_content_sha256 = "c7cea84300730d6350517bc3d96621bd69066c74cd9597b2f8a0ef323c1e8eab"
 approving_owner = "Yves Gugger"
-approval_evidence = "Copyright owner approval of the generated THIRD_PARTY_NOTICES (GENERATED AND APPROVED variant of scripts/generate-third-party-notices.py) for release 3.12.15 after the 3.12.15 version bump and the serde_json 1.0.151 -> 1.0.157 update for RUSTSEC-2026-0649/0650 (serde_json version, its existing foldhash 0.2.0 dependency, and the Cargo.lock, SBOM and asset-manifest digests; no new crate, no license change), given in the Claude Code session on 2026-12-07."
+approval_evidence = "Copyright owner approval of the generated THIRD_PARTY_NOTICES (GENERATED AND APPROVED variant of scripts/generate-third-party-notices.py) for release 3.12.16 after the 3.12.16 version bump (Cargo.lock, SBOM, asset-manifest and npm package-lock digests only; no new crate, no license change), given in the Claude Code session on 2026-12-08."
 approved_at = "2026-12-07"

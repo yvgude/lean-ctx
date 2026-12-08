@@ -6,6 +6,17 @@ Current positioning: [LeanCTX Engine — Context Gateway for AI Systems](docs/PO
 
 ## [Unreleased]
 
+## [3.12.16] — 2026-12-08
+
+### Fixed
+
+- **A project whose search index was once saved empty is indexed again
+  (#2301).** An index with no file counted as up to date for good, so after a
+  build that stopped at file 0 (memory pressure) or ran before the first source
+  file existed, `index build` reported 0 chunks while `index why` listed the
+  files as eligible. An empty index is now rebuilt as soon as the project has an
+  indexable file.
+
 ## [3.12.15] — 2026-12-07
 
 ### Fixed
