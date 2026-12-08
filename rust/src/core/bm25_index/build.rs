@@ -269,6 +269,7 @@ impl BM25Index {
         let mut files_done = 0;
         while files_done < files.len() {
             if parallel_build_must_stop("bm25", files_done) {
+                index.build_stopped = true;
                 break;
             }
             let adaptive_size = effective_batch_size(max_batch_size);
@@ -319,6 +320,7 @@ impl BM25Index {
         let mut files_done = 0;
         while files_done < files.len() {
             if parallel_build_must_stop("bm25-incr", files_done) {
+                index.build_stopped = true;
                 break;
             }
             let batch_size = effective_batch_size(MAX_BATCH_FILES);
@@ -377,10 +379,12 @@ impl BM25Index {
                     "[bm25: stopping build at file {i}/{} due to memory pressure]",
                     files.len()
                 );
+                index.build_stopped = true;
                 break;
             }
             if crate::core::memory_guard::abort_requested() {
                 tracing::warn!("[bm25: aborting build due to critical memory pressure]");
+                index.build_stopped = true;
                 break;
             }
 

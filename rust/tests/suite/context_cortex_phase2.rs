@@ -318,6 +318,7 @@ fn end_to_end_consolidation_populates_all_stores() {
         admission_policy: None,
         source_root: None,
         provider_origins: std::sync::Arc::default(),
+        build_stopped: false,
     };
     let mut edges: Vec<IndexEdge> = Vec::new();
     let mut cache = SessionCache::new();
@@ -419,6 +420,7 @@ fn bm25_search_finds_consolidated_provider_data() {
         admission_policy: None,
         source_root: None,
         provider_origins: std::sync::Arc::default(),
+        build_stopped: false,
     };
 
     apply_artifacts(&artifacts, Some(&mut index), None, None);

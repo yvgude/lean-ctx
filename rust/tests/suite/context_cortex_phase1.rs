@@ -138,6 +138,7 @@ fn bm25_ingest_content_chunks_increases_doc_count() {
         admission_policy: None,
         source_root: None,
         provider_origins: std::sync::Arc::default(),
+        build_stopped: false,
     };
 
     let chunks = vec![
@@ -184,6 +185,7 @@ fn bm25_search_finds_ingested_provider_chunks() {
         admission_policy: None,
         source_root: None,
         provider_origins: std::sync::Arc::default(),
+        build_stopped: false,
     };
 
     index.ingest_content_chunks(vec![
@@ -228,6 +230,7 @@ fn bm25_mixed_code_and_provider_chunks() {
         admission_policy: None,
         source_root: None,
         provider_origins: std::sync::Arc::default(),
+        build_stopped: false,
     };
 
     index.ingest_content_chunks(vec![
@@ -279,6 +282,7 @@ fn bm25_external_chunk_count_accurate() {
         admission_policy: None,
         source_root: None,
         provider_origins: std::sync::Arc::default(),
+        build_stopped: false,
     };
 
     index.ingest_content_chunks(vec![
@@ -333,6 +337,7 @@ fn bm25_ingest_zero_chunks_is_noop() {
         admission_policy: None,
         source_root: None,
         provider_origins: std::sync::Arc::default(),
+        build_stopped: false,
     };
 
     let ingested = index.ingest_content_chunks(Vec::<ContentChunk>::new());
@@ -710,6 +715,7 @@ fn end_to_end_provider_to_bm25_search() {
         admission_policy: None,
         source_root: None,
         provider_origins: std::sync::Arc::default(),
+        build_stopped: false,
     };
 
     let ingested = index.ingest_content_chunks(chunks);

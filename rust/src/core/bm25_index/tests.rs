@@ -1348,6 +1348,156 @@ fn load_or_build_fast_reindexes_after_new_files_land() {
 }
 
 #[test]
+fn empty_index_rebuilds_once_source_files_land() {
+    // #2301: an index saved while the tree had no indexable file (or by a build
+    // that stopped at file 0) must not answer every later build with 0 chunks.
+    let _env = crate::core::data_dir::test_env_lock();
+    let data_dir = tempdir().expect("data_dir");
+    crate::test_env::set_var("LEAN_CTX_DATA_DIR", data_dir.path());
+    let td = tempdir().expect("tempdir");
+    let root = td.path();
+
+    let empty = BM25Index::load_or_build(root);
+    assert!(empty.chunks.is_empty() && empty.files.is_empty());
+    assert!(
+        !bm25_index_looks_stale(&empty, root),
+        "an empty index of an empty tree is fresh"
+    );
+
+    std::fs::create_dir_all(root.join("src").join("App")).expect("mkdir");
+    std::fs::write(
+        root.join("src").join("App").join("Program.cs"),
+        "namespace App;\npublic static class Program { public static void Main() {} }\n",
+    )
+    .expect("write Program.cs");
+
+    assert!(bm25_index_looks_stale(&empty, root));
+    assert!(bm25_index_looks_stale_fast(&empty, root));
+    for rebuilt in [
+        BM25Index::load_or_build(root),
+        BM25Index::load_or_build_fast(root),
+    ] {
+        assert!(
+            rebuilt.files.keys().any(|f| f.ends_with("Program.cs")),
+            "the new file must be indexed: {:?}",
+            rebuilt.files.keys().collect::<Vec<_>>()
+        );
+        assert!(!rebuilt.chunks.is_empty());
+    }
+
+    crate::test_env::remove_var("LEAN_CTX_DATA_DIR");
+}
+
+#[test]
+fn complete_empty_build_is_not_rebuilt_on_every_load() {
+    // #2301 review: a tree whose only files the build skips (empty, minified,
+    // too large, refused by admission) yields an empty index after a complete
+    // build. It must stay a cache hit, not a full walk + rebuild + save per call.
+    let _env = crate::core::data_dir::test_env_lock();
+    let data_dir = tempdir().expect("data_dir");
+    crate::test_env::set_var("LEAN_CTX_DATA_DIR", data_dir.path());
+    let td = tempdir().expect("tempdir");
+    let root = td.path();
+    std::fs::create_dir_all(root.join("src")).expect("mkdir");
+    // Over the per-file size cap: listed by the walk, skipped by the build
+    // without a `files` entry.
+    let line = "pub const PAD: u8 = 0;\n";
+    let big = line.repeat(build::MAX_FILE_SIZE_BYTES as usize / line.len() + 1);
+    std::fs::write(root.join("src").join("big.rs"), big).expect("write big.rs");
+    assert!(
+        !list_code_files(root).is_empty(),
+        "the walk lists the skipped file"
+    );
+
+    let first = BM25Index::load_or_build_fast(root);
+    assert!(first.chunks.is_empty() && first.files.is_empty());
+    assert!(first.dirs.contains_key(WALK_COMPLETE_KEY));
+    assert!(!bm25_index_looks_stale(&first, root));
+    assert!(!bm25_index_looks_stale_fast(&first, root));
+
+    // A rebuild would save again: the persisted file must stay byte-identical
+    // and untouched.
+    let path = BM25Index::index_file_path(root);
+    let before = std::fs::read(&path).expect("index saved");
+    let stamp = std::fs::metadata(&path)
+        .and_then(|m| m.modified())
+        .expect("mtime");
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let second = BM25Index::load_or_build_fast(root);
+    assert!(second.chunks.is_empty());
+    assert_eq!(std::fs::read(&path).expect("index"), before);
+    assert_eq!(
+        std::fs::metadata(&path)
+            .and_then(|m| m.modified())
+            .expect("mtime"),
+        stamp,
+        "a complete empty index must be served from disk, not rebuilt"
+    );
+
+    // A build that stopped before its first file records no marker: it is
+    // rebuilt as soon as the walk finds a file.
+    let mut stopped = first.clone();
+    stopped.dirs.remove(WALK_COMPLETE_KEY);
+    assert!(bm25_index_looks_stale(&stopped, root));
+    assert!(bm25_index_looks_stale_fast(&stopped, root));
+
+    // A source file landing next to the skipped one invalidates the complete one.
+    std::fs::write(root.join("src").join("lib.rs"), "pub fn ready() {}\n").expect("write lib.rs");
+    assert!(bm25_index_looks_stale_fast(&first, root));
+    let rebuilt = BM25Index::load_or_build_fast(root);
+    assert!(rebuilt.files.keys().any(|f| f.ends_with("lib.rs")));
+
+    crate::test_env::remove_var("LEAN_CTX_DATA_DIR");
+}
+
+#[test]
+fn complete_empty_index_sees_a_file_in_a_scaffold_folder() {
+    // #2301 review: `dotnet new` leaves src/App/ empty before Program.cs exists.
+    // Only the root is recorded, and a file inside src/App does not change the
+    // root's entries, so the full check must also count the corpus.
+    let _env = crate::core::data_dir::test_env_lock();
+    let data_dir = tempdir().expect("data_dir");
+    crate::test_env::set_var("LEAN_CTX_DATA_DIR", data_dir.path());
+    let td = tempdir().expect("tempdir");
+    let root = td.path();
+    std::fs::create_dir_all(root.join("src").join("App")).expect("mkdir");
+
+    let empty = BM25Index::load_or_build(root);
+    assert!(empty.chunks.is_empty() && empty.files.is_empty());
+    assert_eq!(empty.dirs.get(WALK_COMPLETE_KEY), Some(&0));
+    assert!(!bm25_index_looks_stale(&empty, root));
+
+    std::fs::write(
+        root.join("src").join("App").join("Program.cs"),
+        "namespace App;\npublic static class Program { public static void Main() {} }\n",
+    )
+    .expect("write Program.cs");
+    assert!(
+        bm25_index_looks_stale(&empty, root),
+        "the full check must see the new file"
+    );
+    let rebuilt = BM25Index::load_or_build(root);
+    assert!(
+        rebuilt.files.keys().any(|f| f.ends_with("Program.cs")),
+        "the new file must be indexed: {:?}",
+        rebuilt.files.keys().collect::<Vec<_>>()
+    );
+
+    crate::test_env::remove_var("LEAN_CTX_DATA_DIR");
+}
+
+#[test]
+fn stopped_build_records_no_walk_complete_marker() {
+    let mut index = BM25Index::new();
+    index.build_stopped = true;
+    index.mark_walk_complete(3);
+    assert!(!index.dirs.contains_key(WALK_COMPLETE_KEY));
+    index.build_stopped = false;
+    index.mark_walk_complete(3);
+    assert_eq!(index.dirs.get(WALK_COMPLETE_KEY), Some(&3));
+}
+
+#[test]
 fn directory_snapshot_covers_root_and_every_ancestor() {
     let td = tempdir().expect("tempdir");
     let root = td.path();
@@ -1360,8 +1510,12 @@ fn directory_snapshot_covers_root_and_every_ancestor() {
 
     let idx = BM25Index::build_from_directory(root);
     assert!(idx.dirs.contains_key(""), "root is always recorded");
+    assert!(
+        idx.dirs.contains_key(WALK_COMPLETE_KEY),
+        "a complete build says so"
+    );
     assert_eq!(
-        idx.dirs.len(),
+        idx.dirs.len() - 1,
         3,
         "root + moby + moby/client: {:?}",
         idx.dirs.keys().collect::<Vec<_>>()

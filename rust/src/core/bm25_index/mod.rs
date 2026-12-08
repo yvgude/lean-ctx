@@ -183,7 +183,21 @@ pub struct BM25Index {
     /// beside the index file, not in it: the postcard layout is unchanged.
     #[serde(default, skip)]
     pub provider_origins: std::sync::Arc<ChunkOrigins>,
+    /// The build that made this index stopped before its last file (memory
+    /// pressure). Resident only; a complete build records
+    /// `WALK_COMPLETE_KEY` in `dirs` instead, so the postcard layout is
+    /// unchanged (#2301).
+    #[serde(default, skip)]
+    pub build_stopped: bool,
 }
+
+/// Key in [`BM25Index::dirs`] that a build which walked every file of its
+/// corpus records, with the number of files the walk listed (#2301). It is not
+/// a directory: `dirs_look_stale` skips it. An empty index carrying it is fresh
+/// while its directories are unchanged and (full check) the walk still lists
+/// that many files; one without it (a build stopped at file 0, or saved before
+/// this key existed) is checked against the corpus walk.
+pub(crate) const WALK_COMPLETE_KEY: &str = "\0walk-complete";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SearchResult {
@@ -316,6 +330,16 @@ impl BM25Index {
             content_truncated: false,
             source_root: None,
             provider_origins: std::sync::Arc::default(),
+            build_stopped: false,
+        }
+    }
+
+    /// Records that the build walked its whole corpus of `walked` files (see
+    /// `WALK_COMPLETE_KEY`).
+    fn mark_walk_complete(&mut self, walked: usize) {
+        if !self.build_stopped {
+            self.dirs
+                .insert(WALK_COMPLETE_KEY.to_owned(), walked as u64);
         }
     }
 
@@ -573,11 +597,13 @@ impl BM25Index {
         {
             let mut index = Self::build_parallel(root, content_hint, &files, &admission);
             index.dirs = dirs;
+            index.mark_walk_complete(files.len());
             index.admission_policy = Some(admission.digest().to_owned());
             return index;
         }
         let mut index = Self::build_sequential(root, content_hint, &files, &admission);
         index.dirs = dirs;
+        index.mark_walk_complete(files.len());
         index.admission_policy = Some(admission.digest().to_owned());
         index
     }
@@ -637,12 +663,14 @@ impl BM25Index {
             let mut index =
                 Self::rebuild_incremental_parallel(root, prev, &old_by_file, &files, &admission);
             index.dirs = dirs;
+            index.mark_walk_complete(files.len());
             index.admission_policy = Some(admission.digest().to_owned());
             return index;
         }
         let mut index =
             Self::rebuild_incremental_sequential(root, prev, &old_by_file, &files, &admission);
         index.dirs = dirs;
+        index.mark_walk_complete(files.len());
         index.admission_policy = Some(admission.digest().to_owned());
         index
     }
@@ -672,6 +700,7 @@ impl BM25Index {
                     "[bm25: stopping incremental rebuild at file {i}/{} due to memory pressure]",
                     files.len()
                 );
+                index.build_stopped = true;
                 break;
             }
 
@@ -1131,8 +1160,24 @@ pub fn bm25_index_looks_stale_fast(index: &BM25Index, root: &Path) -> bool {
 }
 
 fn bm25_index_looks_stale_inner(index: &BM25Index, root: &Path, fast: bool) -> bool {
-    if index.chunks.is_empty() {
-        return false;
+    // Before #2301 every empty index counted as fresh: one saved by a build that
+    // stopped at file 0 (memory pressure) then answered every later build with 0
+    // chunks for good. A complete empty build is fresh while its directories are
+    // unchanged; any other empty index is fresh only while the corpus walk finds
+    // no file. A populated index keeps its cheap checks.
+    if index.chunks.is_empty() && index.files.is_empty() {
+        if let Some(&walked) = index.dirs.get(WALK_COMPLETE_KEY) {
+            // A complete build admitted nothing (only skipped files, or none):
+            // fresh until a recorded directory gains or loses an entry. The
+            // full check also counts the corpus, which catches a file landing
+            // in a directory that held no listed file at build time (e.g. an
+            // empty scaffold folder); the count is stable, so no rebuild loop.
+            if dirs_look_stale(index, root) {
+                return true;
+            }
+            return !fast && list_code_files(root).len() as u64 != walked;
+        }
+        return !list_code_files(root).is_empty();
     }
 
     // An index persisted before secret-like paths were excluded from the walk
@@ -1226,6 +1271,9 @@ fn dirs_look_stale(index: &BM25Index, root: &Path) -> bool {
         return true;
     }
     for (rel, recorded) in &index.dirs {
+        if rel == WALK_COMPLETE_KEY {
+            continue;
+        }
         let abs = if rel.is_empty() {
             root.to_path_buf()
         } else {

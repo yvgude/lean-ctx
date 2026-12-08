@@ -232,6 +232,7 @@ fn end_to_end_consolidation_to_hints() {
         admission_policy: None,
         source_root: None,
         provider_origins: std::sync::Arc::default(),
+        build_stopped: false,
     };
     let mut edges: Vec<IndexEdge> = Vec::new();
     let mut cache = SessionCache::new();
