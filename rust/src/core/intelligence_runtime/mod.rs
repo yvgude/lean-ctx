@@ -85,6 +85,14 @@ use std::io::Read;
 use std::path::Path;
 
 pub use cli::{USAGE, error_message, human_note, plain_install, run};
+
+/// Whether this build installs from the bundled production channel (the
+/// hosted LeanCTX Cloud's catalog). Connect to another Cloud then leaves
+/// the runtime configuration untouched instead of pointing it at production.
+#[must_use]
+pub fn bundles_production_channel() -> bool {
+    bootstrap::offers_production()
+}
 use manifest::{VerifiedPackage, verify, verify_kind};
 
 // The signed archive member stays platform-neutral; only materialized files vary.

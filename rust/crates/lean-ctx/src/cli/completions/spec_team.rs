@@ -160,6 +160,13 @@ pub(super) const CLOUD: CommandNode = CommandNode {
                     value_kind: None,
                 },
                 FlagSpec {
+                    long: "--accept-runtime",
+                    short: None,
+                    description: "Accept the included Intelligence runtime licence without a terminal",
+                    takes_value: false,
+                    value_kind: None,
+                },
+                FlagSpec {
                     long: "--yes",
                     short: Some('y'),
                     description: "Confirm what this machine shares with the workspace",

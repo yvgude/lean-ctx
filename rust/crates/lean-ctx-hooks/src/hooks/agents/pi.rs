@@ -1,9 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
-use std::path::PathBuf;
+use std::path::Path;
 
 use crate::hooks::HookMode;
 
 use super::super::write_file;
+use super::shared::prepare_project_rules_path;
+
+/// What `init --agent pi` says about AGENTS.md after writing it: created
+/// only when the file holds the lean-ctx rules now.
+fn agents_md_outcome(path: &Path) -> &'static str {
+    if std::fs::read_to_string(path).is_ok_and(|text| text.contains("lean-ctx")) {
+        "Created AGENTS.md in current project directory."
+    } else {
+        "AGENTS.md not written (see the error above); nothing was created."
+    }
+}
 
 pub(crate) fn install_pi_hook_with_mode(global: bool, mode: HookMode) {
     let has_pi = std::process::Command::new("pi")
@@ -45,29 +56,16 @@ pub(crate) fn install_pi_hook_with_mode(global: bool, mode: HookMode) {
         HookMode::Mcp => {}
     }
 
-    let scope = lean_ctx::core::config::Config::load().rules_scope_effective();
-    let skip_project = global || scope == lean_ctx::core::config::RulesScope::Global;
-
-    if skip_project {
-        println!(
-            "Global mode: skipping project-local AGENTS.md (use without --global in a project)."
-        );
-    } else {
-        let agents_md = PathBuf::from("AGENTS.md");
+    // Launch 09.12.2026 (W3 finding 6): the same guard as every other
+    // project rules file (global scope, a git repository, not the home
+    // folder), and "Created" only for a file that is there afterwards.
+    if let Some(agents_md) = prepare_project_rules_path(global, "AGENTS.md") {
         let content = match mode {
             HookMode::Replace => lean_ctx::core::agent_templates::PI_AGENTS_REPLACE_MD,
             HookMode::Mcp | HookMode::Hybrid => lean_ctx::core::agent_templates::PI_AGENTS_MD,
         };
-        if !agents_md.exists()
-            || !std::fs::read_to_string(&agents_md)
-                .unwrap_or_default()
-                .contains("lean-ctx")
-        {
-            write_file(&agents_md, content);
-            println!("Created AGENTS.md in current project directory.");
-        } else {
-            println!("AGENTS.md already contains lean-ctx configuration.");
-        }
+        write_file(&agents_md, content);
+        println!("{}", agents_md_outcome(&agents_md));
     }
 
     println!();
@@ -286,5 +284,34 @@ fn remove_stale_pi_mcp_entry() {
             "  \x1b[32m✓\x1b[0m Removed stale lean-ctx entry from ~/.pi/agent/mcp.json — \
              the embedded pi-lean-ctx bridge serves MCP instead"
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::agents_md_outcome;
+
+    /// Launch 09.12.2026: `init --agent pi` outside a project claimed it
+    /// created AGENTS.md although nothing was written.
+    #[test]
+    fn agents_md_created_only_when_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("AGENTS.md");
+        assert!(agents_md_outcome(&path).starts_with("AGENTS.md not written"));
+        std::fs::write(&path, "# rules\nuse lean-ctx\n").unwrap();
+        assert_eq!(
+            agents_md_outcome(&path),
+            "Created AGENTS.md in current project directory."
+        );
+    }
+
+    /// The write goes through the shared project-rules guard (git
+    /// repository, not home, not global scope), like `.clinerules`.
+    #[test]
+    fn agents_md_uses_the_project_rules_guard() {
+        let source = include_str!("pi.rs");
+        let install = &source[..source.find("#[cfg(test)]").unwrap()];
+        assert!(install.contains("prepare_project_rules_path(global, \"AGENTS.md\")"));
+        assert!(!install.contains("PathBuf::from(\"AGENTS.md\")"));
     }
 }

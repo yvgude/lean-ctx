@@ -1,4 +1,44 @@
 // SPDX-License-Identifier: Apache-2.0
+
+// `update` writes colour only to a terminal: piped or captured (CI, Docker,
+// installers) it prints plain text (W3 finding 8, launch 09.12.2026).
+macro_rules! say {
+    () => {
+        println!()
+    };
+    ($($arg:tt)*) => {
+        println!(
+            "{}",
+            crate::core::theme::plain_unless_tty(
+                format!($($arg)*),
+                std::io::IsTerminal::is_terminal(&std::io::stdout()),
+            )
+        )
+    };
+}
+macro_rules! say_inline {
+    ($($arg:tt)*) => {
+        print!(
+            "{}",
+            crate::core::theme::plain_unless_tty(
+                format!($($arg)*),
+                std::io::IsTerminal::is_terminal(&std::io::stdout()),
+            )
+        )
+    };
+}
+macro_rules! say_err {
+    ($($arg:tt)*) => {
+        eprintln!(
+            "{}",
+            crate::core::theme::plain_unless_tty(
+                format!($($arg)*),
+                std::io::IsTerminal::is_terminal(&std::io::stderr()),
+            )
+        )
+    };
+}
+
 use super::{
     AutoUpdateGate, CURRENT_VERSION, UpdateMode, acquire_update_lock, automatic_update_gate,
     constant_time_eq, download_bytes, execute_prepared_transaction, extract_binary, fetch_release,
@@ -26,14 +66,14 @@ pub(super) fn run_with_mode(args: &[String], mode: UpdateMode, setup: &dyn super
                 "--schedule" | "--rollback" | "--pin" | "--unpin" | "--recover-update"
             )
         }) {
-            eprintln!("  \x1b[31m✗\x1b[0m `--dry-run` cannot be combined with `{flag}`.");
+            say_err!("  \x1b[31m✗\x1b[0m `--dry-run` cannot be combined with `{flag}`.");
             std::process::exit(2);
         }
         check_only = true;
     }
 
     if args.iter().any(|a| a == "--insecure") {
-        eprintln!(
+        say_err!(
             "  \x1b[31m✗\x1b[0m `--insecure` is no longer supported; refusing an unverifiable update."
         );
         std::process::exit(2);
@@ -51,7 +91,7 @@ pub(super) fn run_with_mode(args: &[String], mode: UpdateMode, setup: &dyn super
             match acquire_update_lock() {
                 Ok(lock) => Some(lock),
                 Err(e) => {
-                    eprintln!("  \x1b[31m✗\x1b[0m Cannot recover update state: {e}");
+                    say_err!("  \x1b[31m✗\x1b[0m Cannot recover update state: {e}");
                     std::process::exit(1);
                 }
             }
@@ -59,12 +99,12 @@ pub(super) fn run_with_mode(args: &[String], mode: UpdateMode, setup: &dyn super
         let current_exe = match std::env::current_exe() {
             Ok(path) => path,
             Err(e) => {
-                eprintln!("  \x1b[31m✗\x1b[0m Cannot locate current executable: {e}");
+                say_err!("  \x1b[31m✗\x1b[0m Cannot locate current executable: {e}");
                 std::process::exit(1);
             }
         };
         if let Err(e) = recover_pending_transaction(&current_exe) {
-            eprintln!("  \x1b[31m✗\x1b[0m Update recovery failed: {e}");
+            say_err!("  \x1b[31m✗\x1b[0m Update recovery failed: {e}");
             std::process::exit(1);
         }
         return;
@@ -76,19 +116,19 @@ pub(super) fn run_with_mode(args: &[String], mode: UpdateMode, setup: &dyn super
         match sub {
             "off" | "disable" => {
                 if let Err(e) = crate::core::update_scheduler::remove_schedule() {
-                    eprintln!("  \x1b[31m✗\x1b[0m Failed to disable auto-updates: {e}");
+                    say_err!("  \x1b[31m✗\x1b[0m Failed to disable auto-updates: {e}");
                     std::process::exit(1);
                 }
                 crate::core::update_scheduler::set_auto_update(false, false, 6);
-                println!("  \x1b[32m✓\x1b[0m Auto-updates disabled.");
-                println!("  \x1b[2mRe-enable anytime: lean-ctx update --schedule\x1b[0m");
+                say!("  \x1b[32m✓\x1b[0m Auto-updates disabled.");
+                say!("  \x1b[2mRe-enable anytime: lean-ctx update --schedule\x1b[0m");
                 return;
             }
             "status" => {
                 let info = crate::core::update_scheduler::schedule_status();
-                println!();
-                println!("  {info}");
-                println!();
+                say!();
+                say!("  {info}");
+                say!();
                 return;
             }
             "notify" => {
@@ -97,13 +137,13 @@ pub(super) fn run_with_mode(args: &[String], mode: UpdateMode, setup: &dyn super
                 match crate::core::update_scheduler::install_schedule(hours) {
                     Ok(info) => {
                         crate::core::update_scheduler::set_auto_update(true, true, hours);
-                        println!("  \x1b[32m✓\x1b[0m Update notifications enabled ({info})");
-                        println!(
+                        say!("  \x1b[32m✓\x1b[0m Update notifications enabled ({info})");
+                        say!(
                             "  \x1b[2mYou'll be notified but updates won't install automatically.\x1b[0m"
                         );
                     }
                     Err(e) => {
-                        eprintln!("  \x1b[31m✗\x1b[0m {e}");
+                        say_err!("  \x1b[31m✗\x1b[0m {e}");
                         std::process::exit(1);
                     }
                 }
@@ -121,13 +161,13 @@ pub(super) fn run_with_mode(args: &[String], mode: UpdateMode, setup: &dyn super
                 match crate::core::update_scheduler::install_schedule(hours) {
                     Ok(info) => {
                         crate::core::update_scheduler::set_auto_update(true, false, hours);
-                        println!();
-                        println!("  \x1b[32m✓\x1b[0m {info}");
-                        println!("  \x1b[2mDisable anytime: lean-ctx update --schedule off\x1b[0m");
-                        println!();
+                        say!();
+                        say!("  \x1b[32m✓\x1b[0m {info}");
+                        say!("  \x1b[2mDisable anytime: lean-ctx update --schedule off\x1b[0m");
+                        say!();
                     }
                     Err(e) => {
-                        eprintln!("  \x1b[31m✗\x1b[0m Failed to enable auto-updates: {e}");
+                        say_err!("  \x1b[31m✗\x1b[0m Failed to enable auto-updates: {e}");
                         std::process::exit(1);
                     }
                 }
@@ -141,15 +181,15 @@ pub(super) fn run_with_mode(args: &[String], mode: UpdateMode, setup: &dyn super
             .updates
             .pinned_version
             .unwrap_or_else(|| "<latest>".to_string());
-        println!("Pinned version: {pin}");
+        say!("Pinned version: {pin}");
         match load_update_receipt() {
-            Ok(Some(receipt)) => println!(
+            Ok(Some(receipt)) => say!(
                 "{}",
                 serde_json::to_string_pretty(&receipt).unwrap_or_default()
             ),
-            Ok(None) => println!("No update receipt is recorded."),
+            Ok(None) => say!("No update receipt is recorded."),
             Err(e) => {
-                eprintln!("  \x1b[31m✗\x1b[0m Cannot read update receipt: {e}");
+                say_err!("  \x1b[31m✗\x1b[0m Cannot read update receipt: {e}");
                 std::process::exit(1);
             }
         }
@@ -158,10 +198,10 @@ pub(super) fn run_with_mode(args: &[String], mode: UpdateMode, setup: &dyn super
 
     if args.iter().any(|a| a == "--rollback") {
         if let Err(e) = rollback_to_previous() {
-            eprintln!("  \x1b[31m✗\x1b[0m Rollback failed: {e}");
+            say_err!("  \x1b[31m✗\x1b[0m Rollback failed: {e}");
             std::process::exit(1);
         }
-        println!("  \x1b[32m✓\x1b[0m Rolled back to the retained verified binary.");
+        say!("  \x1b[32m✓\x1b[0m Rolled back to the retained verified binary.");
         return;
     }
 
@@ -169,27 +209,27 @@ pub(super) fn run_with_mode(args: &[String], mode: UpdateMode, setup: &dyn super
         if let Err(e) = crate::core::config::Config::update_global(|cfg| {
             cfg.updates.pinned_version = None;
         }) {
-            eprintln!("  \x1b[31m✗\x1b[0m Cannot clear update pin: {e}");
+            say_err!("  \x1b[31m✗\x1b[0m Cannot clear update pin: {e}");
             std::process::exit(1);
         }
-        println!("  \x1b[32m✓\x1b[0m Update pin cleared; scheduled updates follow latest.");
+        say!("  \x1b[32m✓\x1b[0m Update pin cleared; scheduled updates follow latest.");
         return;
     }
 
     if let Some(pos) = args.iter().position(|a| a == "--pin") {
         let value = args.get(pos + 1).map(String::as_str).unwrap_or("");
         if !looks_like_version(value) {
-            eprintln!("  \x1b[31m✗\x1b[0m `--pin` requires a release version such as 3.8.5.");
+            say_err!("  \x1b[31m✗\x1b[0m `--pin` requires a release version such as 3.8.5.");
             std::process::exit(1);
         }
         let normalized = value.trim_start_matches('v').to_string();
         if let Err(e) = crate::core::config::Config::update_global(|cfg| {
             cfg.updates.pinned_version = Some(normalized.clone());
         }) {
-            eprintln!("  \x1b[31m✗\x1b[0m Cannot persist update pin: {e}");
+            say_err!("  \x1b[31m✗\x1b[0m Cannot persist update pin: {e}");
             std::process::exit(1);
         }
-        println!("  \x1b[32m✓\x1b[0m Update pin set to v{normalized}.");
+        say!("  \x1b[32m✓\x1b[0m Update pin set to v{normalized}.");
     }
 
     // #447: `lean-ctx update <version>` installs a specific tagged release
@@ -200,11 +240,11 @@ pub(super) fn run_with_mode(args: &[String], mode: UpdateMode, setup: &dyn super
         None => None,
         Some(v) if looks_like_version(v) => Some(v.trim_start_matches('v').to_string()),
         Some(other) => {
-            eprintln!("  \x1b[31m✗\x1b[0m '{other}' is not a valid version.");
-            eprintln!(
+            say_err!("  \x1b[31m✗\x1b[0m '{other}' is not a valid version.");
+            say_err!(
                 "  \x1b[2mUsage: lean-ctx update [<version>]   (e.g. lean-ctx update 3.8.5)\x1b[0m"
             );
-            eprintln!(
+            say_err!(
                 "  \x1b[2mAvailable versions: https://github.com/yvgude/lean-ctx/releases\x1b[0m"
             );
             std::process::exit(1);
@@ -247,13 +287,13 @@ pub(super) fn run_with_mode(args: &[String], mode: UpdateMode, setup: &dyn super
     }
 
     if !quiet {
-        println!();
+        say!();
         let title = match mode {
             UpdateMode::Normal => "lean-ctx updater",
             UpdateMode::EnableGpu => "lean-ctx GPU enablement",
         };
-        println!("  \x1b[1m◆ {title}\x1b[0m  \x1b[2mv{CURRENT_VERSION}\x1b[0m");
-        println!("  \x1b[2mChecking github.com/yvgude/lean-ctx …\x1b[0m");
+        say!("  \x1b[1m◆ {title}\x1b[0m  \x1b[2mv{CURRENT_VERSION}\x1b[0m");
+        say!("  \x1b[2mChecking github.com/yvgude/lean-ctx …\x1b[0m");
     }
 
     let release = match fetch_release(target_version.as_deref()) {
@@ -284,26 +324,26 @@ pub(super) fn run_with_mode(args: &[String], mode: UpdateMode, setup: &dyn super
             return;
         }
         if pinned {
-            println!("  \x1b[32m✓\x1b[0m Already on v{CURRENT_VERSION}.");
+            say!("  \x1b[32m✓\x1b[0m Already on v{CURRENT_VERSION}.");
         } else {
-            println!("  \x1b[32m✓\x1b[0m Already up to date (v{CURRENT_VERSION}).");
+            say!("  \x1b[32m✓\x1b[0m Already up to date (v{CURRENT_VERSION}).");
         }
-        println!(
+        say!(
             "  \x1b[2mIf your IDE still uses an older version, restart it to reconnect the MCP server.\x1b[0m"
         );
-        println!();
+        say!();
         if !check_only {
             if skip_rules {
-                println!(
-                    "  \x1b[36m\x1b[1mRefreshing setup (shell hook, MCP configs — rules skipped)…\x1b[0m"
+                say!(
+                    "  \x1b[36m\x1b[1mRefreshing installed setup (shell hook, MCP configs — rules skipped)…\x1b[0m"
                 );
             } else {
-                println!(
-                    "  \x1b[36m\x1b[1mRefreshing setup (shell hook, MCP configs, rules)…\x1b[0m"
+                say!(
+                    "  \x1b[36m\x1b[1mRefreshing installed setup (shell hook, MCP configs, rules)…\x1b[0m"
                 );
             }
             post_update_rewire(skip_rules, quiet, setup);
-            println!();
+            say!();
         } else if dry_run {
             print_rewire_plan(skip_rules, setup);
         }
@@ -311,24 +351,24 @@ pub(super) fn run_with_mode(args: &[String], mode: UpdateMode, setup: &dyn super
     }
 
     if mode == UpdateMode::EnableGpu && gpu_build_already_installed(up_to_date, force) {
-        println!("  \x1b[32m✓\x1b[0m The CUDA build of v{CURRENT_VERSION} is already installed.");
-        println!("  \x1b[2mReinstall it with: lean-ctx enable-gpu --force\x1b[0m");
+        say!("  \x1b[32m✓\x1b[0m The CUDA build of v{CURRENT_VERSION} is already installed.");
+        say!("  \x1b[2mReinstall it with: lean-ctx enable-gpu --force\x1b[0m");
         for line in gpu_next_steps(std::env::consts::OS) {
-            println!("  \x1b[2m{line}\x1b[0m");
+            say!("  \x1b[2m{line}\x1b[0m");
         }
-        println!();
+        say!();
         return;
     }
 
     if !quiet {
         if pinned {
-            println!(
+            say!(
                 "  Switching: v{CURRENT_VERSION} → \x1b[1;36mv{target_tag}\x1b[0m  \x1b[2m(data & logs preserved)\x1b[0m"
             );
         } else if target_tag == CURRENT_VERSION {
-            println!("  Installing GPU binary for v{CURRENT_VERSION}…");
+            say!("  Installing GPU binary for v{CURRENT_VERSION}…");
         } else {
-            println!("  Update available: v{CURRENT_VERSION} → \x1b[1;32mv{target_tag}\x1b[0m");
+            say!("  Update available: v{CURRENT_VERSION} → \x1b[1;32mv{target_tag}\x1b[0m");
         }
     }
 
@@ -344,7 +384,7 @@ pub(super) fn run_with_mode(args: &[String], mode: UpdateMode, setup: &dyn super
     };
 
     if dry_run {
-        println!(
+        say!(
             "  \x1b[2mDry run: would install {asset_name} (v{target_tag}), then refresh setup.\x1b[0m"
         );
         print_rewire_plan(skip_rules, setup);
@@ -353,10 +393,10 @@ pub(super) fn run_with_mode(args: &[String], mode: UpdateMode, setup: &dyn super
     if check_only {
         match mode {
             UpdateMode::Normal if pinned => {
-                println!("Run 'lean-ctx update {target_tag}' to install.");
+                say!("Run 'lean-ctx update {target_tag}' to install.");
             }
-            UpdateMode::Normal => println!("Run 'lean-ctx update' to install."),
-            UpdateMode::EnableGpu => println!("Run 'lean-ctx enable-gpu' to install {asset_name}."),
+            UpdateMode::Normal => say!("Run 'lean-ctx update' to install."),
+            UpdateMode::EnableGpu => say!("Run 'lean-ctx enable-gpu' to install {asset_name}."),
         }
         return;
     }
@@ -381,7 +421,7 @@ pub(super) fn run_with_mode(args: &[String], mode: UpdateMode, setup: &dyn super
     }
 
     if !quiet {
-        println!("  \x1b[2mDownloading {asset_name} …\x1b[0m");
+        say!("  \x1b[2mDownloading {asset_name} …\x1b[0m");
     }
 
     let Some(download_url) = find_asset_url(&release, &asset_name) else {
@@ -463,32 +503,34 @@ pub(super) fn run_with_mode(args: &[String], mode: UpdateMode, setup: &dyn super
         .is_ok_and(|bytes| super::transaction::binary_matches(&bytes, &transaction.target_active));
 
     if quiet {
-        println!("  lean-ctx v{CURRENT_VERSION} → v{target_tag}");
+        say!("  lean-ctx v{CURRENT_VERSION} → v{target_tag}");
     } else {
-        println!();
+        say!();
         if pinned {
-            println!("  \x1b[1;32m✓ Now running lean-ctx v{target_tag}\x1b[0m");
+            say!("  \x1b[1;32m✓ Now running lean-ctx v{target_tag}\x1b[0m");
         } else if mode == UpdateMode::EnableGpu {
-            println!("  \x1b[1;32m✓ Enabled lean-ctx GPU binary v{target_tag}\x1b[0m");
+            say!("  \x1b[1;32m✓ Enabled lean-ctx GPU binary v{target_tag}\x1b[0m");
         } else {
-            println!("  \x1b[1;32m✓ Updated to lean-ctx v{target_tag}\x1b[0m");
+            say!("  \x1b[1;32m✓ Updated to lean-ctx v{target_tag}\x1b[0m");
         }
-        println!("  \x1b[2mBinary: {}\x1b[0m", current_exe.display());
+        say!("  \x1b[2mBinary: {}\x1b[0m", current_exe.display());
         if mode == UpdateMode::EnableGpu {
             for line in gpu_next_steps(std::env::consts::OS) {
-                println!("  \x1b[2m{line}\x1b[0m");
+                say!("  \x1b[2m{line}\x1b[0m");
             }
         }
     }
 
     if !quiet {
-        println!();
+        say!();
         if skip_rules {
-            println!(
-                "  \x1b[36m\x1b[1mRefreshing setup (shell hook, MCP configs — rules skipped)…\x1b[0m"
+            say!(
+                "  \x1b[36m\x1b[1mRefreshing installed setup (shell hook, MCP configs — rules skipped)…\x1b[0m"
             );
         } else {
-            println!("  \x1b[36m\x1b[1mRefreshing setup (shell hook, MCP configs, rules)…\x1b[0m");
+            say!(
+                "  \x1b[36m\x1b[1mRefreshing installed setup (shell hook, MCP configs, rules)…\x1b[0m"
+            );
         }
     }
     post_update_rewire(skip_rules, quiet, setup);
@@ -514,28 +556,24 @@ pub(super) fn run_with_mode(args: &[String], mode: UpdateMode, setup: &dyn super
     super::rewire::restart_daemon_after_update(daemon_context, &target_tag, &current_exe, quiet);
 
     if !quiet {
-        println!();
+        say!();
         crate::terminal_ui::print_logo_animated();
-        println!();
-        println!(
-            "  \x1b[33m\x1b[1m⟳ Restart your IDE and shell to activate the new version.\x1b[0m"
-        );
-        println!(
-            "    \x1b[2mClose and re-open Cursor, VS Code, Claude Code, etc. completely.\x1b[0m"
-        );
-        println!("    \x1b[2mThe MCP server must reconnect to use the updated binary.\x1b[0m");
-        println!(
+        say!();
+        say!("  \x1b[33m\x1b[1m⟳ Restart your IDE and shell to activate the new version.\x1b[0m");
+        say!("    \x1b[2mClose and re-open Cursor, VS Code, Claude Code, etc. completely.\x1b[0m");
+        say!("    \x1b[2mThe MCP server must reconnect to use the updated binary.\x1b[0m");
+        say!(
             "    \x1b[2m{}\x1b[0m",
             crate::shell_hook::reload_aliases_hint()
         );
     }
-    println!();
+    say!();
 
     if !quiet
         && !crate::core::update_scheduler::has_user_decided()
         && crate::core::host_env::stdin_is_terminal()
     {
-        print!("  Want to get updates like this automatically? \x1b[1m[y/N]\x1b[0m ");
+        say_inline!("  Want to get updates like this automatically? \x1b[1m[y/N]\x1b[0m ");
         use std::io::Write;
         std::io::stdout().flush().ok();
         let mut input = String::new();
@@ -547,14 +585,14 @@ pub(super) fn run_with_mode(args: &[String], mode: UpdateMode, setup: &dyn super
                 match crate::core::update_scheduler::install_schedule(hours) {
                     Ok(info) => {
                         crate::core::update_scheduler::set_auto_update(true, false, hours);
-                        println!("  \x1b[32m✓\x1b[0m {info}");
-                        println!("  \x1b[2mDisable anytime: lean-ctx update --schedule off\x1b[0m");
+                        say!("  \x1b[32m✓\x1b[0m {info}");
+                        say!("  \x1b[2mDisable anytime: lean-ctx update --schedule off\x1b[0m");
                     }
-                    Err(e) => println!("  \x1b[33m⚠\x1b[0m Could not set up scheduler: {e}"),
+                    Err(e) => say!("  \x1b[33m⚠\x1b[0m Could not set up scheduler: {e}"),
                 }
             } else {
                 crate::core::update_scheduler::set_auto_update(false, false, 6);
-                println!("  \x1b[2m○ Skipped — enable later: lean-ctx update --schedule\x1b[0m");
+                say!("  \x1b[2m○ Skipped — enable later: lean-ctx update --schedule\x1b[0m");
             }
         }
     }

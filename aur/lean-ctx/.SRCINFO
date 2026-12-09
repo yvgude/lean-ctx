@@ -1,6 +1,6 @@
 pkgbase = lean-ctx
 	pkgdesc = LeanCTX | OSS — open-source Context Gateway for AI Systems. Context selection, supported controls, and evidence through local integration paths.
-	pkgver = 3.12.15
+	pkgver = 3.12.16
 	pkgrel = 1
 	url = https://leanctx.com
 	arch = x86_64
@@ -10,7 +10,7 @@ pkgbase = lean-ctx
 	makedepends = gcc
 	depends = gcc-libs
 	depends = onnxruntime
-	source = lean-ctx-3.12.15.tar.gz::https://github.com/yvgude/lean-ctx/releases/download/v3.12.15/lean-ctx-3.12.15-source.tar.gz
-	sha256sums = 1ab28b539a8b6918bb682ea38a8bb5863c8fbfd0ab7fe8c3c4b2a3d39fa27f8c
+	source = lean-ctx-3.12.16.tar.gz::https://github.com/yvgude/lean-ctx/releases/download/v3.12.16/lean-ctx-3.12.16-source.tar.gz
+	sha256sums = 859d2ca46066859d4279bce4d6dfef1d763aa458d4b1d7d78712f8ab2d989ed8
 
 pkgname = lean-ctx
