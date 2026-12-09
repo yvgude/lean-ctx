@@ -111,7 +111,8 @@ pub(super) fn post_update_rewire(skip_rules: bool, quiet: bool, setup: &dyn Setu
     // PHASE 2: Run setup which writes MCP configs (always) and rules (if opted in).
     // #1026: shell hooks are refreshed here — but install_all_with_style
     // respects shell_hook_disabled, so users who opt out keep control.
-    if !cfg.shell_hook_disabled_effective() {
+    // An update refreshes an installed hook only; it never installs one.
+    if !cfg.shell_hook_disabled_effective() && crate::shell_hook::is_installed() {
         eprintln!("  \u{2139} Refreshing shell hooks in ~/.zshenv / ~/.bashenv.");
         eprintln!("    Set shell_hook_disabled=true to prevent this in future updates.");
     }

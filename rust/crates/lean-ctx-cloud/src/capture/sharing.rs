@@ -30,6 +30,10 @@ pub enum Sharing {
     NotShared,
 }
 
+/// The command that shares this folder with a vault: works without a
+/// git remote (it writes the folder's identity) and without a terminal.
+pub const LINK_COMMAND: &str = "lean-ctx cloud link <workspace>/<vault>";
+
 impl Sharing {
     /// The line under a `remember` answer; `org` names the workspace.
     pub fn line(&self, org: &str) -> String {
@@ -44,8 +48,11 @@ impl Sharing {
             Self::Off => format!(
                 "Saved on this machine only: sharing knowledge with {org} is switched off on this machine (`cloud.auto_capture`)."
             ),
+            // Launch 09.12.2026 (W3 finding 3): `cloud connect` on a
+            // connected machine shares nothing in a folder without a git
+            // remote; `cloud link` shares any folder, without a terminal.
             Self::NotShared => format!(
-                "Ready to share, but this project is not shared with {org} yet: run `lean-ctx cloud connect` here."
+                "Ready to share, but this project is not shared with {org} yet: run `{LINK_COMMAND}` here (`lean-ctx cloud vaults` lists the vaults)."
             ),
         }
     }
@@ -339,6 +346,18 @@ mod tests {
             decide(&store, &config, &wt_text, fact, true),
             Some(Sharing::NotShared)
         );
+    }
+
+    #[test]
+    fn not_shared_names_a_command_that_shares_without_a_terminal() {
+        let line = Sharing::NotShared.line("Acme");
+        assert!(
+            line.contains("`lean-ctx cloud link <workspace>/<vault>`"),
+            "{line}"
+        );
+        assert!(line.contains("lean-ctx cloud vaults"), "{line}");
+        // `cloud connect` answers "Already connected" here and shares nothing.
+        assert!(!line.contains("cloud connect"), "{line}");
     }
 
     #[test]

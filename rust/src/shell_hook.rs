@@ -277,6 +277,32 @@ impl BackupStamp {
     }
 }
 
+/// Whether the shell hook or the agent aliases are installed for `home`: a
+/// fenced block in one of the rc files, a drop-in next to one, or a hook file
+/// `init` wrote into `config_dir`. `update` refreshes only an installed hook
+/// and never installs one (launch 09.12.2026).
+pub fn installed_in(home: &Path, config_dir: Option<&Path>) -> bool {
+    let in_rc = [SLOT_ZSHENV, SLOT_BASHENV, SLOT_ZSHRC, SLOT_BASHRC]
+        .iter()
+        .any(|slot| {
+            std::fs::read_to_string(home.join(slot.rc_file))
+                .is_ok_and(|text| text.contains(slot.marker_start))
+                || home.join(slot.dropin_dir).join(slot.dropin_file).exists()
+        });
+    in_rc
+        || config_dir.is_some_and(|dir| {
+            ["bash", "zsh", "fish", "ps1"]
+                .iter()
+                .any(|ext| dir.join(format!("shell-hook.{ext}")).exists())
+        })
+}
+
+/// [`installed_in`] for this user's home and lean-ctx config directory.
+pub fn is_installed() -> bool {
+    let config_dir = crate::core::paths::config_dir().ok();
+    dirs::home_dir().is_some_and(|home| installed_in(&home, config_dir.as_deref()))
+}
+
 /// Save a *timestamped* sibling backup of `path` before a destructive
 /// migration step. Filename pattern: `<basename>.lean-ctx-<UTC>.bak`,
 /// e.g. `.zshenv.lean-ctx-20260511T203845Z.bak`.
@@ -666,6 +692,33 @@ pub mod test_helpers {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Launch 09.12.2026 (W3 finding 1): `update` asks this before it
+    /// refreshes; a bare-binary home has no hook, so none is written.
+    #[test]
+    fn installed_in_sees_only_an_existing_hook() {
+        let home = tempfile::tempdir().unwrap();
+        let config = tempfile::tempdir().unwrap();
+        assert!(!installed_in(home.path(), Some(config.path())));
+        // An rc file without our block does not count.
+        std::fs::write(home.path().join(".bashrc"), "export PATH=$PATH:/x\n").unwrap();
+        assert!(!installed_in(home.path(), Some(config.path())));
+        std::fs::write(
+            home.path().join(".bashrc"),
+            format!("{ALIAS_START}\nalias x=y\n{ALIAS_END}\n"),
+        )
+        .unwrap();
+        assert!(installed_in(home.path(), None));
+        // A drop-in counts.
+        let other = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(other.path().join(".zshenv.d")).unwrap();
+        std::fs::write(other.path().join(".zshenv.d").join(DROPIN_ZSH), "x").unwrap();
+        assert!(installed_in(other.path(), None));
+        // A hook file `init` wrote counts.
+        let bare = tempfile::tempdir().unwrap();
+        std::fs::write(config.path().join("shell-hook.zsh"), "x").unwrap();
+        assert!(installed_in(bare.path(), Some(config.path())));
+    }
 
     /// Fixed deterministic stamp for tests that don't care about
     /// distinguishing migration generations. Tests that *do* care

@@ -60,8 +60,20 @@ pub(super) fn plan_steps(input: &PlanInput<'_>) -> Vec<SetupStepReport> {
         ));
     }
 
+    use super::with_options::{RefreshScope, refresh_scope};
     let mut shell = setup_step("shell_hook");
-    if input.opts.non_interactive && !input.opts.yes {
+    if refresh_scope(
+        input.opts.refresh_only,
+        lean_ctx::shell_hook::is_installed(),
+    ) == RefreshScope::LeaveAlone
+    {
+        shell.items.push(item(
+            "shell hook",
+            "skipped",
+            None,
+            Some("not installed; an update adds none".to_string()),
+        ));
+    } else if input.opts.non_interactive && !input.opts.yes {
         shell.items.push(item(
             "init --global",
             "skipped",
@@ -100,7 +112,13 @@ pub(super) fn plan_steps(input: &PlanInput<'_>) -> Vec<SetupStepReport> {
     }
 
     let mut daemon = setup_step("daemon");
-    let status = if lean_ctx::daemon::is_daemon_running() {
+    let status = if refresh_scope(
+        input.opts.refresh_only,
+        lean_ctx::daemon_autostart::is_installed(),
+    ) == RefreshScope::LeaveAlone
+    {
+        "skipped"
+    } else if lean_ctx::daemon::is_daemon_running() {
         "would_restart"
     } else {
         "would_start"

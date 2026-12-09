@@ -828,18 +828,28 @@ fn print_docker_env_hints(is_zsh: bool) {
         return;
     }
 
-    eprintln!();
-    eprintln!("  \x1b[33m⚠  Docker detected — environment hints:\x1b[0m");
+    // Plain text into a log or pipe (launch 09.12.2026, W3 finding 8).
+    let tty = std::io::IsTerminal::is_terminal(&std::io::stderr());
+    let hint = |line: &str| {
+        eprintln!(
+            "{}",
+            lean_ctx::core::theme::plain_unless_tty(line.to_string(), tty)
+        );
+    };
+    hint("");
+    hint("  \x1b[33m⚠  Docker detected — environment hints:\x1b[0m");
 
     if !has_bash_env {
-        eprintln!("  For generic bash -c usage (non-interactive shells):");
-        eprintln!("    \x1b[1mENV BASH_ENV=\"{env_sh}\"\x1b[0m");
+        hint("  For generic bash -c usage (non-interactive shells):");
+        hint(&format!("    \x1b[1mENV BASH_ENV=\"{env_sh}\"\x1b[0m"));
     }
     if !has_claude_env {
-        eprintln!("  For Claude Code (sources before each command):");
-        eprintln!("    \x1b[1mENV CLAUDE_ENV_FILE=\"{env_sh}\"\x1b[0m");
+        hint("  For Claude Code (sources before each command):");
+        hint(&format!(
+            "    \x1b[1mENV CLAUDE_ENV_FILE=\"{env_sh}\"\x1b[0m"
+        ));
     }
-    eprintln!();
+    hint("");
 }
 
 pub fn remove_lean_ctx_block(content: &str) -> String {

@@ -368,6 +368,7 @@ const SWITCHES: &[&str] = &[
     "--json",
     "--no-browser",
     "--share",
+    ACCEPT_RUNTIME,
     ENROLLMENT_TOKEN_STDIN,
     PRINT_INSTANCE_KEY,
     "-y",
@@ -1056,9 +1057,11 @@ pub(super) fn run(config: &CloudConfig, args: &[String]) -> Result<(), CloudErro
     }
     print_done(&instance, &outcome);
     engine_metrics_notice(&config, &session, &instance);
-    // Owner decision 23.11.2026: installed without a question (consent comes
-    // from the terms accepted at sign-up); a failure never fails the connect.
-    if let Some(runtime) = included_runtime(&config, &session) {
+    // Owner decision 23.11.2026: installed without a question at a terminal
+    // (consent comes from the terms accepted at sign-up); without one only
+    // with `--accept-runtime` or an earlier acceptance (launch 09.12.2026).
+    // A failure never fails the connect.
+    if let Some(runtime) = included_runtime(&config, &session, &instance.url, args) {
         println!("{}", runtime_line(&runtime));
     }
     Ok(())
@@ -1070,6 +1073,12 @@ enum IncludedRuntime {
     /// Switched off with `setup runtime deactivate` (also before the first
     /// install): left off.
     KeptOff,
+    /// No person at a terminal and no `--accept-runtime`: nothing installed
+    /// and no consent recorded.
+    AwaitsConsent,
+    /// Connected to another Cloud than the one the bundled runtime channel
+    /// belongs to: the runtime configuration is left untouched.
+    OtherCloud,
     /// Installed through the signed channel, or why not.
     Installed(Result<String, lean_ctx::core::intelligence_runtime::InstallError>),
 }
@@ -1081,30 +1090,101 @@ enum IncludedRuntime {
 enum RuntimeStep {
     Install,
     KeepOff,
+    AwaitConsent,
+    OtherCloud,
 }
 
-fn runtime_step(granted: bool, installed_before: bool, deactivated: bool) -> Option<RuntimeStep> {
-    if !granted || installed_before {
+/// What decides [`RuntimeStep`].
+#[derive(Debug, Clone, Copy, Default)]
+struct RuntimeFacts {
+    /// The lease grants the runtime.
+    granted: bool,
+    /// This machine installed it through connect before.
+    installed_before: bool,
+    /// Switched off (`setup runtime deactivate`, or declined).
+    deactivated: bool,
+    /// A person said yes: at a terminal, with `--accept-runtime`, or the
+    /// proprietary runtime was accepted in the configuration before.
+    consented: bool,
+    /// The Cloud is the one the bundled runtime channel belongs to.
+    channel_cloud: bool,
+}
+
+fn runtime_step(facts: RuntimeFacts) -> Option<RuntimeStep> {
+    if !facts.granted || facts.installed_before {
         None
-    } else if deactivated {
+    } else if facts.deactivated {
         Some(RuntimeStep::KeepOff)
+    } else if !facts.channel_cloud {
+        Some(RuntimeStep::OtherCloud)
+    } else if !facts.consented {
+        Some(RuntimeStep::AwaitConsent)
     } else {
         Some(RuntimeStep::Install)
     }
 }
 
+/// The explicit consent switch for an unattended connect.
+const ACCEPT_RUNTIME: &str = "--accept-runtime";
+
+/// Whether the runtime may be installed without asking: a person at a
+/// terminal (owner decision 23.11.2026), `--accept-runtime`, or the
+/// proprietary runtime was accepted before. Never implied otherwise.
+fn runtime_consented(args: &[String], terminal: bool, accepted_before: bool) -> bool {
+    accepted_before || args.iter().any(|a| a == ACCEPT_RUNTIME) || (terminal && !wants_json(args))
+}
+
+fn wants_json(args: &[String]) -> bool {
+    args.iter().any(|a| a == "--json")
+}
+
+/// Whether the bundled runtime channel belongs to the Cloud at `origin`: a
+/// build carrying the production channel only installs it for the hosted
+/// Cloud, so a staging or self-hosted client never points at production.
+fn channel_cloud(origin: &str, bundles_production: bool) -> bool {
+    !bundles_production || lean_ctx_protocol::cloud::is_hosted_origin(origin)
+}
+
 /// The runtime the plan includes, installed through the signed channel
 /// when the lease grants it, this machine has not installed it yet and it
 /// was not switched off. Prints nothing (`--json` writes events only).
-fn included_runtime(config: &CloudConfig, session: &Session) -> Option<IncludedRuntime> {
+fn included_runtime(
+    config: &CloudConfig,
+    session: &Session,
+    origin: &str,
+    args: &[String],
+) -> Option<IncludedRuntime> {
     let granted = session
         .lease
         .lease
         .grants(lean_ctx_protocol::cloud::lease::CloudRight::Runtime);
-    match runtime_step(granted, config.runtime_consent, runtime_deactivated())? {
+    let facts = RuntimeFacts {
+        granted,
+        installed_before: config.runtime_consent,
+        deactivated: runtime_deactivated(),
+        consented: runtime_consented(
+            args,
+            lean_ctx::core::host_env::stdin_is_terminal(),
+            runtime_accepted_before(),
+        ),
+        channel_cloud: channel_cloud(
+            origin,
+            lean_ctx::core::intelligence_runtime::bundles_production_channel(),
+        ),
+    };
+    match runtime_step(facts)? {
         RuntimeStep::KeepOff => Some(IncludedRuntime::KeptOff),
+        RuntimeStep::AwaitConsent => Some(IncludedRuntime::AwaitsConsent),
+        RuntimeStep::OtherCloud => Some(IncludedRuntime::OtherCloud),
         RuntimeStep::Install => Some(IncludedRuntime::Installed(install_included_runtime())),
     }
+}
+
+/// The proprietary runtime accepted in the configuration before (and not
+/// switched off, which [`runtime_deactivated`] answers first).
+fn runtime_accepted_before() -> bool {
+    lean_ctx::core::config::Config::try_load_global()
+        .is_ok_and(|config| config.intelligence_runtime.accept_proprietary)
 }
 
 /// `SetupRuntime::deactivated()` from the configuration, the same as every
@@ -1120,6 +1200,12 @@ fn runtime_deactivated() -> bool {
 
 /// Said when connect leaves a switched-off runtime off.
 const RUNTIME_KEPT_OFF: &str = "Runtime switched off on this computer; left off. Switch it on with: lean-ctx setup runtime install";
+
+/// Said when an unattended connect installs nothing without consent.
+const RUNTIME_AWAITS_CONSENT: &str = "Runtime not installed: no terminal to agree to its licence. Install it with: lean-ctx setup runtime install (or connect with --accept-runtime)";
+
+/// Said when the Cloud is not the one the runtime channel belongs to.
+const RUNTIME_OTHER_CLOUD: &str = "Runtime not installed: this Cloud is not the hosted LeanCTX Cloud its channel belongs to; runtime settings left unchanged. Install it with: lean-ctx setup runtime install";
 
 /// Install through the signed channel; recorded only once it worked, so
 /// the next connect tries again after a failure.
@@ -1142,6 +1228,8 @@ fn runtime_line(runtime: &IncludedRuntime) -> String {
     use lean_ctx::core::intelligence_runtime::InstallError;
     let installed = match runtime {
         IncludedRuntime::KeptOff => return RUNTIME_KEPT_OFF.into(),
+        IncludedRuntime::AwaitsConsent => return RUNTIME_AWAITS_CONSENT.into(),
+        IncludedRuntime::OtherCloud => return RUNTIME_OTHER_CLOUD.into(),
         IncludedRuntime::Installed(installed) => installed,
     };
     match installed {
@@ -1161,6 +1249,12 @@ fn runtime_member(runtime: &IncludedRuntime) -> Value {
     let installed = match runtime {
         IncludedRuntime::KeptOff => {
             return json!({ "state": "switched_off", "message": RUNTIME_KEPT_OFF });
+        }
+        IncludedRuntime::AwaitsConsent => {
+            return json!({ "state": "consent_required", "message": RUNTIME_AWAITS_CONSENT });
+        }
+        IncludedRuntime::OtherCloud => {
+            return json!({ "state": "other_cloud", "message": RUNTIME_OTHER_CLOUD });
         }
         IncludedRuntime::Installed(installed) => installed,
     };
@@ -1307,7 +1401,8 @@ fn run_json(
     announce_and_pull(&session);
     // Default on, as in the terminal; the outcome is not an event.
     let _ = confirm_metrics(config, &session, &instance);
-    let runtime = included_runtime(config, &session).map(|runtime| runtime_member(&runtime));
+    let runtime = included_runtime(config, &session, &instance.url, args)
+        .map(|runtime| runtime_member(&runtime));
     emit(&connected_event(&session.lease.lease, runtime));
     if wants_share(args) {
         share_json(&session)?;
@@ -2929,8 +3024,15 @@ mod tests {
         use lean_ctx::core::config::IntelligenceRuntimeConfig;
         let mut declined = IntelligenceRuntimeConfig::default();
         declined.switch_off();
+        let facts = |granted, installed_before, deactivated| RuntimeFacts {
+            granted,
+            installed_before,
+            deactivated,
+            consented: true,
+            channel_cloud: true,
+        };
         assert_eq!(
-            runtime_step(true, false, declined.deactivated()),
+            runtime_step(facts(true, false, declined.deactivated())),
             Some(RuntimeStep::KeepOff)
         );
         let after_deactivate = IntelligenceRuntimeConfig {
@@ -2938,12 +3040,15 @@ mod tests {
             ..IntelligenceRuntimeConfig::default()
         };
         assert_eq!(
-            runtime_step(true, false, after_deactivate.deactivated()),
+            runtime_step(facts(true, false, after_deactivate.deactivated())),
             Some(RuntimeStep::KeepOff)
         );
-        assert_eq!(runtime_step(true, false, false), Some(RuntimeStep::Install));
-        assert_eq!(runtime_step(false, false, false), None);
-        assert_eq!(runtime_step(true, true, true), None);
+        assert_eq!(
+            runtime_step(facts(true, false, false)),
+            Some(RuntimeStep::Install)
+        );
+        assert_eq!(runtime_step(facts(false, false, false)), None);
+        assert_eq!(runtime_step(facts(true, true, true)), None);
         let line = runtime_line(&IncludedRuntime::KeptOff);
         assert_eq!(line.lines().count(), 1);
         assert!(line.contains("lean-ctx setup runtime install"), "{line}");
@@ -2953,6 +3058,77 @@ mod tests {
         );
         assert_eq!(event["runtime"]["state"], "switched_off");
         assert_eq!(event["runtime"]["message"], line);
+    }
+
+    /// Launch 09.12.2026 (W3 finding 2): an unattended connect never
+    /// grants the runtime consent by itself, and a client of another Cloud
+    /// never has its runtime pointed at the production channel.
+    #[test]
+    fn unattended_connect_never_consents_to_the_runtime() {
+        let args = |a: &[&str]| a.iter().map(ToString::to_string).collect::<Vec<_>>();
+        // No terminal, no flag, nothing accepted before: no consent.
+        assert!(!runtime_consented(&args(&["--no-browser"]), false, false));
+        // `--yes` confirms sharing only, never the runtime licence.
+        assert!(!runtime_consented(&args(&["--yes"]), false, false));
+        // `--json` (launchers) is unattended even with a terminal.
+        assert!(!runtime_consented(&args(&["--json"]), true, false));
+        // Explicit: the flag, an earlier acceptance, or a person at a terminal.
+        assert!(runtime_consented(&args(&[ACCEPT_RUNTIME]), false, false));
+        assert!(runtime_consented(
+            &args(&["--json", ACCEPT_RUNTIME]),
+            false,
+            false
+        ));
+        assert!(runtime_consented(&args(&[]), false, true));
+        assert!(runtime_consented(&args(&[]), true, false));
+        // The flag is a known switch, so it never trips the typo guard.
+        assert_eq!(
+            unknown_argument(&args(&[ACCEPT_RUNTIME, "--no-browser"])),
+            None
+        );
+        let base = RuntimeFacts {
+            granted: true,
+            installed_before: false,
+            deactivated: false,
+            consented: false,
+            channel_cloud: true,
+        };
+        assert_eq!(runtime_step(base), Some(RuntimeStep::AwaitConsent));
+        assert_eq!(
+            runtime_step(RuntimeFacts {
+                consented: true,
+                ..base
+            }),
+            Some(RuntimeStep::Install)
+        );
+        // Another Cloud: left untouched, even with consent.
+        assert_eq!(
+            runtime_step(RuntimeFacts {
+                consented: true,
+                channel_cloud: false,
+                ..base
+            }),
+            Some(RuntimeStep::OtherCloud)
+        );
+        // The production channel belongs to the hosted Cloud only.
+        assert!(channel_cloud("https://cloud.leanctx.com", true));
+        assert!(channel_cloud("https://cloud.leanctx.com/", true));
+        assert!(!channel_cloud("https://staging.cloud.leanctx.com", true));
+        assert!(!channel_cloud("https://cloud.example.test", true));
+        assert!(channel_cloud("https://staging.cloud.leanctx.com", false));
+        // Both outcomes say how to install, in one line and as JSON.
+        for (runtime, state) in [
+            (IncludedRuntime::AwaitsConsent, "consent_required"),
+            (IncludedRuntime::OtherCloud, "other_cloud"),
+        ] {
+            let line = runtime_line(&runtime);
+            assert_eq!(line.lines().count(), 1);
+            assert!(line.contains("lean-ctx setup runtime install"), "{line}");
+            let member = runtime_member(&runtime);
+            assert_eq!(member["state"], state);
+            assert_eq!(member["message"], line);
+        }
+        assert!(runtime_line(&IncludedRuntime::AwaitsConsent).contains(ACCEPT_RUNTIME));
     }
 
     /// MR !569 review: connect confirms only the unset plan default. An

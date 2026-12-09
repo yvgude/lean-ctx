@@ -2,6 +2,17 @@
 use super::options::SetupOptions;
 use super::with_options::run_setup_with_options;
 
+/// An ANSI style for stdout, or nothing when stdout is no terminal (the
+/// installer's log, a pipe) or NO_COLOR / TERM=dumb asks for plain text
+/// (launch 09.12.2026, W3 finding 8).
+fn style(code: &'static str) -> &'static str {
+    if lean_ctx::core::theme::styles_output(std::io::IsTerminal::is_terminal(&std::io::stdout())) {
+        code
+    } else {
+        ""
+    }
+}
+
 /// Friendly, non-interactive "golden path" onboarding.
 ///
 /// Unlike `run_setup` (the full 12-step interactive wizard), `onboard` makes
@@ -58,12 +69,12 @@ fn decide(request: &OnboardAgents, has_saved: bool, interactive: bool) -> Decisi
 pub fn run_onboard_with(request: &OnboardAgents, dry_run: bool, no_prompt: bool) {
     use lean_ctx::terminal_ui;
 
-    let dim = "\x1b[2m";
-    let bold = "\x1b[1m";
-    let cyan = "\x1b[36m";
-    let green = "\x1b[1;32m";
-    let yellow = "\x1b[33m";
-    let rst = "\x1b[0m";
+    let dim = style("\x1b[2m");
+    let bold = style("\x1b[1m");
+    let cyan = style("\x1b[36m");
+    let green = style("\x1b[1;32m");
+    let yellow = style("\x1b[33m");
+    let rst = style("\x1b[0m");
 
     let has_saved = lean_ctx::core::config::Config::load_global()
         .setup
@@ -187,9 +198,9 @@ fn all_detected_keys() -> std::collections::BTreeSet<String> {
 
 /// Shown when onboard ran without a terminal and without a choice.
 fn print_choose_hint() {
-    let dim = "\x1b[2m";
-    let bold = "\x1b[1m";
-    let rst = "\x1b[0m";
+    let dim = style("\x1b[2m");
+    let bold = style("\x1b[1m");
+    let rst = style("\x1b[0m");
     eprintln!("  No agent choice recorded and no terminal: only AI tools that already use");
     eprintln!("  lean-ctx were refreshed; no other tool was configured.");
     eprintln!("  Choose tools: {bold}lean-ctx setup{rst}");
