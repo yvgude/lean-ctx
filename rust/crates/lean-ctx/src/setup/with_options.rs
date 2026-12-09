@@ -74,7 +74,7 @@ pub fn run_setup_with_options(opts: &SetupOptions) -> Result<SetupReport, String
         .extend(deselected_items(&deselected, &home_str));
     let mut steps = vec![
         build_shell_hook_step(opts, &binary),
-        build_daemon_step(),
+        build_daemon_step(opts),
         editor_step,
         build_rules_step(opts, &home, should_inject, &allows),
     ];
@@ -183,8 +183,42 @@ fn build_selection_step(keys: &std::collections::BTreeSet<String>) -> SetupStepR
     step
 }
 
+/// What the update's setup refresh does with an integration: an update
+/// replaces the binary and refreshes what the user installed, and never adds
+/// a shell hook, agent aliases or an autostart unit (launch 09.12.2026).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RefreshScope {
+    /// Not a refresh (`setup`, `init`): install as asked.
+    Install,
+    /// A refresh of an installed integration.
+    Refresh,
+    /// A refresh, but the integration is not installed: left alone.
+    LeaveAlone,
+}
+
+pub(super) fn refresh_scope(refresh_only: bool, installed: bool) -> RefreshScope {
+    match (refresh_only, installed) {
+        (false, _) => RefreshScope::Install,
+        (true, true) => RefreshScope::Refresh,
+        (true, false) => RefreshScope::LeaveAlone,
+    }
+}
+
 fn build_shell_hook_step(opts: &SetupOptions, _binary: &str) -> SetupStepReport {
     let mut shell_step = setup_step("shell_hook");
+    if refresh_scope(opts.refresh_only, lean_ctx::shell_hook::is_installed())
+        == RefreshScope::LeaveAlone
+    {
+        shell_step.items.push(SetupItem {
+            name: "universal_shell_hook".to_string(),
+            status: "skipped".to_string(),
+            path: None,
+            note: Some(
+                "not installed; an update adds none. Install: lean-ctx init --global".to_string(),
+            ),
+        });
+        return shell_step;
+    }
     if !opts.non_interactive || opts.yes {
         if opts.json {
             crate::cli::cmd_init_quiet(&["--global".to_string()]);
@@ -244,9 +278,23 @@ fn build_shell_hook_step(opts: &SetupOptions, _binary: &str) -> SetupStepReport 
     shell_step
 }
 
-fn build_daemon_step() -> SetupStepReport {
+fn build_daemon_step(opts: &SetupOptions) -> SetupStepReport {
     use lean_ctx::daemon_autostart::{self as autostart, Supervision};
     let mut daemon_step = setup_step("daemon");
+    // The updater restarts a running daemon on the new binary itself; a
+    // refresh never installs an autostart unit nor starts a daemon.
+    if refresh_scope(opts.refresh_only, autostart::is_installed()) == RefreshScope::LeaveAlone {
+        daemon_step.items.push(SetupItem {
+            name: "serve --daemon".to_string(),
+            status: "skipped".to_string(),
+            path: None,
+            note: Some(
+                "no autostart unit; an update adds none. Enable: lean-ctx daemon enable"
+                    .to_string(),
+            ),
+        });
+        return daemon_step;
+    }
     // Supervised where the platform has a supervisor: the daemon starts at
     // login and restarts after a crash, so Cloud's background sync never
     // depends on a daemon started by hand. A supervised daemon is
@@ -1059,5 +1107,39 @@ mod rule_steering_policy_tests {
             &SetupOptions::default(),
             &explicit_true
         ));
+    }
+}
+
+#[cfg(test)]
+mod update_refresh_scope_tests {
+    use super::*;
+
+    /// Launch 09.12.2026 (W3 finding 1): `update` refreshes only what the
+    /// user installed; on a bare-binary install it adds no shell hook,
+    /// aliases or autostart unit.
+    #[test]
+    fn update_refresh_never_installs_new_integrations() {
+        assert_eq!(refresh_scope(true, false), RefreshScope::LeaveAlone);
+        assert_eq!(refresh_scope(true, true), RefreshScope::Refresh);
+        // `setup` / `init` still install on request.
+        assert_eq!(refresh_scope(false, false), RefreshScope::Install);
+        assert_eq!(refresh_scope(false, true), RefreshScope::Install);
+    }
+
+    /// The refresh's options are the update's; the shell hook step leaves a
+    /// home without a hook alone before touching any rc file.
+    #[test]
+    fn refresh_options_mark_the_update() {
+        let source = include_str!("update_refresh.rs");
+        assert!(source.contains("refresh_only: true"));
+        let own = include_str!("with_options.rs").replace("\r\n", "\n");
+        let hook = &own[own.find("fn build_shell_hook_step").unwrap()..];
+        let leave = hook.find("RefreshScope::LeaveAlone").unwrap();
+        assert!(leave < hook.find("install_all(").unwrap());
+        assert!(leave < hook.find("cmd_init(").unwrap());
+        let daemon = &own[own.find("fn build_daemon_step").unwrap()..];
+        let leave = daemon.find("RefreshScope::LeaveAlone").unwrap();
+        assert!(leave < daemon.find("ensure_supervised(").unwrap());
+        assert!(leave < daemon.find("start_daemon(").unwrap());
     }
 }

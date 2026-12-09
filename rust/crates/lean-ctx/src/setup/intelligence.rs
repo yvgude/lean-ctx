@@ -341,10 +341,11 @@ mod tests {
         // `cloud connect` decides from the same configuration
         // (`runtime_step` is tested in cloud_connect_cmd.rs).
         let connect = include_str!("../cli/cloud_connect_cmd.rs").replace("\r\n", "\n");
-        assert!(
-            connect
-                .contains("runtime_step(granted, config.runtime_consent, runtime_deactivated())")
-        );
+        let facts: String = connect.split_whitespace().collect();
+        assert!(facts.contains(
+            "installed_before:config.runtime_consent,deactivated:runtime_deactivated(),"
+        ));
+        assert!(connect.contains("match runtime_step(facts)?"));
         // The decline recorded next to config.toml counts there too.
         let compact: String = connect.split_whitespace().collect();
         assert!(compact.contains(".intelligence_runtime.with_recorded_decline().deactivated()"));

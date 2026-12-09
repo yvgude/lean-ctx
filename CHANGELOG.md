@@ -6,6 +6,31 @@ Current positioning: [LeanCTX Engine — Context Gateway for AI Systems](docs/PO
 
 ## [Unreleased]
 
+## [3.12.17] — 2026-12-09
+
+### Fixed
+
+- **`cloud connect` without a terminal no longer accepts the runtime licence
+  for you.** An unattended or `--json` connect installs the proprietary
+  runtime only with `--accept-runtime` or an earlier acceptance; otherwise it
+  reports that the runtime awaits consent. A self-hosted or staging Cloud never
+  gets the production runtime channel.
+- **`update` refreshes only what is installed.** It renews an existing shell
+  hook or autostart unit and no longer installs new integrations on a
+  bare-binary install.
+- **The "not shared yet" hint works without an `origin` remote.** It now names
+  `lean-ctx cloud link <workspace>/<vault>`.
+- **`remember --ref` keeps its references.** The references reach the call and
+  the result is reported once.
+- **`init --agent pi` only claims what it wrote.** It uses the shared
+  project-rules guard and says "Created" only for a file it really wrote.
+- **Plain output when not a terminal.** `update`, onboarding and Docker hints no
+  longer print ANSI styling into pipes and logs.
+
+### Dependencies
+
+- serde 1.0.229 (yanked) → 1.0.230.
+
 ## [3.12.16] — 2026-12-08
 
 ### Fixed

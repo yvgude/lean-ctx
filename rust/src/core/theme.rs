@@ -103,6 +103,23 @@ pub fn no_color() -> bool {
         || !std::io::stdout().is_terminal()
 }
 
+/// Whether output to a stream carries ANSI styles: only a terminal
+/// (`tty`), and neither `NO_COLOR` nor `TERM=dumb` asks for plain text.
+pub fn styles_output(tty: bool) -> bool {
+    tty && std::env::var_os("NO_COLOR").is_none()
+        && !std::env::var("TERM").is_ok_and(|term| term == "dumb")
+}
+
+/// `text` as written, or without ANSI escapes when it does not go to a
+/// terminal (`tty` false), under `NO_COLOR` or `TERM=dumb`.
+pub fn plain_unless_tty(text: String, tty: bool) -> String {
+    if styles_output(tty) {
+        text
+    } else {
+        lean_ctx_patterns::ansi::strip_ansi(&text)
+    }
+}
+
 pub const RST: &str = "\x1b[0m";
 pub const BOLD: &str = "\x1b[1m";
 pub const DIM: &str = "\x1b[2m";
@@ -734,6 +751,16 @@ fn format_big_animated(n: u64) -> String {
 #[cfg(test)]
 pub mod tests {
     use super::*;
+
+    /// Launch 09.12.2026: no ANSI escapes in output that is no terminal.
+    #[test]
+    fn output_to_a_pipe_is_plain() {
+        assert!(!styles_output(false));
+        assert_eq!(
+            plain_unless_tty("\x1b[1mlean-ctx\x1b[0m done".into(), false),
+            "lean-ctx done"
+        );
+    }
 
     #[test]
     fn hex_to_rgb() {

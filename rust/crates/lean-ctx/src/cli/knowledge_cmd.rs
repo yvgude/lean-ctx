@@ -76,15 +76,60 @@ fn knowledge_call(
     arguments: &serde_json::Value,
     local: impl FnOnce() -> String,
 ) -> String {
+    knowledge_call_routed(project_root, arguments, local).0
+}
+
+/// [`knowledge_call`], and whether the daemon answered: its `ctx_knowledge`
+/// tool already records the capture fields and adds the `cloud:` line, so
+/// the CLI must not repeat them (W3 finding 4, launch 09.12.2026).
+fn knowledge_call_routed(
+    project_root: &str,
+    arguments: &serde_json::Value,
+    local: impl FnOnce() -> String,
+) -> (String, bool) {
     #[cfg(unix)]
     if let Some(out) = lean_ctx::daemon_client::try_daemon_tool_call_blocking_text(
         "ctx_knowledge",
         Some(arguments.clone()),
     ) {
-        return out;
+        return (out, true);
     }
-    super::common::CliToolRun::new("ctx_knowledge", project_root, arguments.as_object())
-        .deliver_text(local)
+    let out = super::common::CliToolRun::new("ctx_knowledge", project_root, arguments.as_object())
+        .deliver_text(local);
+    (out, false)
+}
+
+/// The references a `remember` names (`--ref`, repeated).
+fn remember_refs(args: &[String]) -> Vec<String> {
+    args.windows(2)
+        .filter(|w| w[0] == "--ref")
+        .map(|w| w[1].clone())
+        .collect()
+}
+
+/// The `ctx_knowledge` arguments of a `remember`: the references go with
+/// the fact, so the answer judges it with them (no "local only:
+/// no_reference" for a fact that names one).
+fn remember_arguments(
+    project_root: &str,
+    category: Option<&str>,
+    key: Option<&str>,
+    value: Option<&str>,
+    confidence: Option<f32>,
+    refs: &[String],
+) -> serde_json::Value {
+    let mut arguments = serde_json::json!({
+        "action": "remember",
+        "project_root": project_root,
+        "category": category,
+        "key": key,
+        "value": value,
+        "confidence": confidence,
+    });
+    if !refs.is_empty() {
+        arguments["refs"] = serde_json::json!(refs);
+    }
+    arguments
 }
 
 /// [`knowledge_call`] for an action with a typed outcome (`recall`,
@@ -213,15 +258,16 @@ fn cmd_remember(args: &[String], project_root: &str) {
         return;
     }
 
-    let arguments = serde_json::json!({
-        "action": "remember",
-        "project_root": project_root,
-        "category": category,
-        "key": key,
-        "value": value,
-        "confidence": confidence,
-    });
-    let out = knowledge_call(project_root, &arguments, || {
+    let refs = remember_refs(args);
+    let arguments = remember_arguments(
+        project_root,
+        category.as_deref(),
+        key.as_deref(),
+        value.as_deref(),
+        confidence,
+        &refs,
+    );
+    let (out, by_daemon) = knowledge_call_routed(project_root, &arguments, || {
         ctx_knowledge::handle(
             project_root,
             "remember",
@@ -238,12 +284,15 @@ fn cmd_remember(args: &[String], project_root: &str) {
         )
     });
     super::common::print_released(&out);
+    // The daemon's tool recorded the references and said where the fact
+    // goes; only a local run adds both here, once.
+    if by_daemon {
+        return;
+    }
     // Cloud capture gate: the references the fact rests on (`--ref`, repeated).
-    let refs: Vec<String> = args
-        .windows(2)
-        .filter(|w| w[0] == "--ref")
-        .map(|w| w[1].clone())
-        .collect();
+    // Only references actually recorded count: a rejected `--ref` leaves
+    // the fact without a source, and the note says so.
+    let mut has_ref = false;
     if let (false, Some(category), Some(value)) = (refs.is_empty(), &category, &value) {
         let fields = lean_ctx::core::knowledge::FactCapture {
             refs,
@@ -256,12 +305,15 @@ fn cmd_remember(args: &[String], project_root: &str) {
             value,
             fields,
         ) {
-            Ok(()) => println!("capture: recorded"),
+            Ok(()) => {
+                has_ref = true;
+                println!("capture: recorded");
+            }
             Err(reason) => eprintln!("capture: not recorded ({reason})"),
         }
     }
     if let Some(value) = &value {
-        sharing_note(project_root, value, args.iter().any(|a| a == "--ref"));
+        sharing_note(project_root, value, has_ref);
     }
 }
 
@@ -1150,6 +1202,54 @@ mod tests {
     };
     use lean_ctx::core::knowledge::ProjectKnowledge;
     use lean_ctx::core::memory_policy::MemoryPolicy;
+
+    /// Launch 09.12.2026 (W3 finding 4): `remember --ref` hands its
+    /// references to the remember call, so its `cloud:` line judges the
+    /// fact with them, and a daemon answer is not followed by a second
+    /// capture and a second, contradicting note.
+    #[test]
+    fn remember_ref_reaches_the_call_and_is_said_once() {
+        let args: Vec<String> = [
+            "remember",
+            "Uses JWT for auth",
+            "--category",
+            "auth",
+            "--key",
+            "token",
+            "--ref",
+            "file:src/auth.rs",
+            "--ref",
+            "commit:abc1234",
+        ]
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+        let refs = remember_refs(&args);
+        assert_eq!(refs, ["file:src/auth.rs", "commit:abc1234"]);
+        let arguments = remember_arguments(
+            "/p",
+            Some("auth"),
+            Some("token"),
+            Some("Uses JWT for auth"),
+            None,
+            &refs,
+        );
+        assert_eq!(arguments["action"], "remember");
+        assert_eq!(
+            arguments["refs"],
+            serde_json::json!(["file:src/auth.rs", "commit:abc1234"])
+        );
+        // No `--ref`: no `refs` member at all.
+        let plain = remember_arguments("/p", Some("a"), Some("k"), Some("v"), None, &[]);
+        assert!(plain.get("refs").is_none());
+        // The daemon's answer ends the command before the local capture.
+        let source = include_str!("knowledge_cmd.rs").replace("\r\n", "\n");
+        let remember = &source[source.find("fn cmd_remember(").unwrap()..];
+        let remember = &remember[..remember.find("\nfn sharing_note").unwrap()];
+        let stop = remember.find("if by_daemon {").unwrap();
+        assert!(stop < remember.find("capture_remembered(").unwrap());
+        assert!(stop < remember.find("sharing_note(").unwrap());
+    }
 
     /// A store with two facts, and what keeps it valid while a test reads it.
     ///

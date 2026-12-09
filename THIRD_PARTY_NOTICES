@@ -2,16 +2,16 @@
 Schema: leanctx.third-party-notices/v1
 Status: GENERATED AND APPROVED
 Content-Digest-Scope: SHA-256 of this file with the Content-Digest value zeroed
-Content-Digest: sha256:7bc4dc26d7ae71ccbec0b3ffae4373f96d4e70a4c8aaed464c2c8861276e9b83
+Content-Digest: sha256:a1376ba802252f9c1e379d9117af36255531ea432ad51befc714e505b0bce66d
 Source inventory: rust/Cargo.lock + cargo metadata --locked --offline --all-features + SBOM.cdx.json + legal/third-party-assets.toml + packages/pi-lean-ctx/package-lock.json
 Generation command: cargo metadata --locked --offline --all-features --manifest-path rust/Cargo.toml --format-version 1
 Approval contract: legal/third-party-notices-approval.toml binds approved_content_sha256 to this file's exact SHA-256
-Cargo.lock SHA-256: 89197391a78ee7000d07aac797fbacbb70d5c00c71728e2e99ab22706b365b46
-Cargo metadata inventory SHA-256: 29a555816b0d88482f03c0991002f33bf83808491170bf71aa16fad025ea2b55
-SBOM.cdx.json SHA-256: d7e799b3f2f6630e30cc264bb7bcb563404ea489636369b3f8eac38f8c9f3cc0
+Cargo.lock SHA-256: 92cec6351441befdaaf7abab3767c6454afbcc1a873f271d69528b0324d7b0b3
+Cargo metadata inventory SHA-256: 86b25e7caf06a051769e30b1e05a44294086c018ff42cb78ceea93f4d5087ee6
+SBOM.cdx.json SHA-256: 301072136b1702adcb16378b450e7c974bd9b77ae72f1ab441e6ab6bcfd32297
 SBOM components: 561
-Asset manifest SHA-256: d2d77748402a5987b83bd7d36a044e616e679d2b74bb9be21b17a9a71bda13a8
-npm package-lock.json SHA-256: d26a86d20914c58f004f12ace7939a1bf19bf7a23c77c28fb543921a69ff1da1
+Asset manifest SHA-256: 44c98c1e6b02ba5d7b27f77ddbe911ef38bbc8cb5e2ea064f854506069defb9a
+npm package-lock.json SHA-256: e7b7c90898d3eecb8a747bf928066c500310b5af41777f7aa96286934af9392c
 Bundled MCP SDK: @modelcontextprotocol/sdk 1.32.1 (sha512-2DdE+SJDtzLEEWzY1ZjY7Q+VcPhcV1KisD3zI4u0XZyktsjHum1mwbMI+JaulUBi2OZk+KJAi2uPXzxichPkdw==)
 Cargo graph packages: 628
 Third-party Cargo packages: 601
@@ -2977,7 +2977,7 @@ Targets: parse[bench], semver[lib], test_autotrait[test], test_identifier[test],
 Features: default, serde, std
 Dependencies: (none)
 
-### serde 1.0.229
+### serde 1.0.230
 Source: registry+https://github.com/rust-lang/crates.io-index
 Package source: https://github.com/serde-rs/serde
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -2985,7 +2985,7 @@ Targets: build-script-build[custom-build], serde[lib]
 Features: alloc, default, derive, rc, serde_derive, std, unstable
 Dependencies: serde_core, serde_derive
 
-### serde_core 1.0.229
+### serde_core 1.0.230
 Source: registry+https://github.com/rust-lang/crates.io-index
 Package source: https://github.com/serde-rs/serde
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -2993,7 +2993,7 @@ Targets: build-script-build[custom-build], serde_core[lib]
 Features: alloc, default, rc, result, std, unstable
 Dependencies: serde_derive
 
-### serde_derive 1.0.229
+### serde_derive 1.0.230
 Source: registry+https://github.com/rust-lang/crates.io-index
 Package source: https://github.com/serde-rs/serde
 SPDX-License-Identifier: MIT OR Apache-2.0

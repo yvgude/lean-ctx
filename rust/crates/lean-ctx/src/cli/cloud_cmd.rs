@@ -15,7 +15,11 @@ START HERE:
   lean-ctx cloud connect      Connect this machine and this project: sign in in the
                               browser, choose the workspace, approve. Run it again
                               in any other project. [--label <name>] [--no-browser]
-                              [--url <origin>]
+                              [--url <origin>] [--accept-runtime]
+                              Without a terminal, the Intelligence runtime the
+                              plan includes is installed only with
+                              --accept-runtime (its licence); otherwise later
+                              with `lean-ctx setup runtime install`.
                               --url connects to another cloud server than the
                               hosted one. It needs that server's root public key:
                               ask its admin, then add `root_key = \"<key>\"` under
