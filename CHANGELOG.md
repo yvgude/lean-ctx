@@ -6,6 +6,25 @@ Current positioning: [LeanCTX Engine — Context Gateway for AI Systems](docs/PO
 
 ## [Unreleased]
 
+## [3.12.18] — 2026-12-11
+
+### Fixed
+
+- **Loops wrapped by an agent shell get the long timeout (#2316).** Claude
+  Code and other agent wrappers put each command inside `{ … } && pwd …`; a
+  `while`, `until` or `for … in` loop, or a build/test, behind that wrapper (or
+  after `cd …;`) is now classified by its own command and no longer killed at
+  the 120 s default.
+- **An honest notice when a command is stopped (#2317).** A command killed by
+  the wall-clock limit now reports `killed after Ns wall-clock limit` instead
+  of claiming its output was truncated; the byte limit keeps its own message.
+- **Format strings after secret-looking keys stay readable (#2321).** Values
+  such as `%s`, `%(name)s`, `%-10.3f` or `{0:>8}` are recognised as format
+  directives and are no longer redacted as credentials.
+- **`ctx_url_read` failures are filed as network or timeout errors** in
+  telemetry instead of as internal errors.
+- **The other-Cloud runtime notice says "the hosted Cloud".**
+
 ## [3.12.17] — 2026-12-09
 
 ### Fixed

@@ -1,6 +1,6 @@
 [package]
 name = "lean-ctx-protocol"
-version = "0.10.1"
+version = "0.10.2"
 edition = "2024"
 rust-version = "1.87"
 license = "Apache-2.0"

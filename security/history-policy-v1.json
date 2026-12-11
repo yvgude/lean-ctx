@@ -129,7 +129,7 @@
     "tests/security/test_security_check_workflow.py": "2d0c9b9a6ceb61c97379290d549bbdcf7812ce17db9794b5d1b067e2202c2844",
     "rust/crates/lean-ctx-proxy/src/anthropic.rs": "f84baec6112fbfe093c68822d7f20a979e9ae5d258fe5b652eedbb2387657605",
     "rust/crates/lean-ctx-proxy/src/anthropic_tests.rs": "e81cda4291aca061912da0180e7e7a95e6dfdb2ee2fe824c18c60b589909f9cc",
-    "rust/crates/lean-ctx-protocol/src/credential_redaction.rs": "0adf3ddc9fe1416cf913518cb83649eea9bf4ad23c9cdc6c2e7c5c733e006ce5",
+    "rust/crates/lean-ctx-protocol/src/credential_redaction.rs": "57d398742b02c4ef2696ceb477972710a9fed7422c542553daa9757c5d90f408",
     "rust/crates/lean-ctx-protocol/src/context_checkpoint.rs": "698433cd958541d830f5dde38598625dc323d28d5724c072cb4532c322d8c102",
     "rust/crates/lean-ctx-protocol/src/context_checkpoint/tests_core.rs": "2aa83f250907035c82ea5ae56078d0077d539a5799b51b4ab2139940ea7630d0",
     "rust/src/core/execution_ledger/host/checkpoint_transfer/content.rs": "5ecda30a661986ded5651f0a33804f56b81c8c8687ed7e87b43c3784043d0031",
@@ -138,6 +138,6 @@
   "baseline": {
     "commit": "b37ee3be11f2525cd785348d3e43ccdbb590fe94",
     "report": "security/evidence/full-history-baseline-v1.json",
-    "report_sha256": "68422ad4c4c6e7a830bc0de6373d4e347b0d0ec71162a15df3a91e877bb5b17c"
+    "report_sha256": "5b409bc7dc1a183fbb2faa1d84abc86e31e34e61d22794c1e71cce0980ff58e9"
   }
 }

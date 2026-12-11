@@ -126,6 +126,9 @@ fn is_placeholder_value(value: &str) -> bool {
     if value.starts_with('<') && value.ends_with('>') {
         return true;
     }
+    if is_format_directive(&value) {
+        return true;
+    }
     const MARKERS: &[&str] = &[
         "change_me",
         "change-me",
@@ -143,6 +146,18 @@ fn is_placeholder_value(value: &str) -> bool {
         "replace-me",
     ];
     MARKERS.iter().any(|marker| value.contains(marker))
+}
+
+/// A format directive standing where a value will be filled in: printf verbs
+/// (`%v`, `%d`, `%-8s`, `%[1]q`, `%lld`), Python's `%(name)s` and brace
+/// placeholders (`{}`, `{0}`, `{:?}`, `{name}`). `Printf("token: %v", err)`
+/// names no secret (GH #2321). Compared lowercase, without quotes.
+#[must_use]
+pub fn is_format_directive(v: &str) -> bool {
+    static_regex!(
+        r"^(?:%(?:\([a-z_][a-z0-9_]*\))?(?:\[[0-9]+\])?[-+ #0]*(?:[0-9]+|\*)?(?:\.(?:[0-9]+|\*))?(?:hh|h|ll|l|j|z|t|q)?[a-z]|\{[a-z0-9_]*(?::[^{}]*)?\})(?:\\[nrt])*$"
+    )
+    .is_match(v)
 }
 
 /// #1302: whether a value holding bracket or union syntax reads as code (a

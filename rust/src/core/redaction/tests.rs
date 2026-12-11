@@ -647,3 +647,28 @@ fn a_value_before_a_closing_bracket_is_judged_without_it() {
         assert_eq!(redact_text(kept), kept);
     }
 }
+
+/// GH #2321: a format directive after `token:`/`apikey:` is where a value
+/// will be filled in, not a secret; real values next to it stay redacted.
+#[test]
+fn keeps_format_directives_after_secret_keys() {
+    for s in [
+        r#"Printf("token: %v", err)"#,
+        r#"Printf("token: %d", n)"#,
+        r#"Printf("apikey: %v", x)"#,
+        r#"log.Printf("error saving token: %v\n", err)"#,
+        r#"printf("password=%-8s", p)"#,
+        r#"fmt.Sprintf("api_key=%[1]q", k)"#,
+        r#"print("secret: %(name)s" % d)"#,
+        r#"println!("token: {}", t)"#,
+        r#"println!("token: {:?}", t)"#,
+        r#"format!("api_key={key}")"#,
+    ] {
+        assert_eq!(redact_text(s), s, "format directive redacted");
+    }
+    let out = redact_text("token: %vQ7mK2pZx9Lw4Rt8Yb3Nc");
+    assert!(
+        out.contains("[REDACTED"),
+        "secret starting with % kept: {out}"
+    );
+}
