@@ -146,6 +146,9 @@ fn is_placeholder_value(value: &str) -> bool {
     if !v.is_empty() && v.chars().all(|c| c == '*') {
         return true;
     }
+    if lean_ctx_protocol::credential_redaction::is_format_directive(&v) {
+        return true;
+    }
     const MARKERS: &[&str] = &[
         "change_me",
         "change-me",

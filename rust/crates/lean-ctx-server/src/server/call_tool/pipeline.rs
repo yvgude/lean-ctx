@@ -185,7 +185,7 @@ pub(in crate::server) async fn dispatch_primitive(
             // respawn the server. Return a soft tool error so the agent
             // sees the validation message and can fix parameter names.
             if e.code == rmcp::model::ErrorCode::INVALID_PARAMS {
-                record_error_category(mcp_error_category(e.code));
+                record_error_category(mcp_error_category(&e));
                 if lean_ctx::core::policy::runtime::is_active() {
                     tracing::debug!("converting protected INVALID_PARAMS to soft tool error");
                 } else {
@@ -198,7 +198,7 @@ pub(in crate::server) async fn dispatch_primitive(
                 return Ok(McpPrimitive::Terminal(result, "invalid params"));
             }
 
-            record_error_category(mcp_error_category(e.code));
+            record_error_category(mcp_error_category(&e));
             return Err(e);
         }
     };

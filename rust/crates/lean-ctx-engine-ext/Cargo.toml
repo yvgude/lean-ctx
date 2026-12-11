@@ -7,7 +7,7 @@
 # Published in lockstep with the Engine.
 [package]
 name = "lean-ctx-engine-ext"
-version = "3.12.17"
+version = "3.12.18"
 edition = "2024"
 license = "Apache-2.0"
 description = "LeanCTX | Engine extensions: the engine modules above the core (setup, reports, graph analysis, knowledge routing, sandboxing)."
@@ -35,8 +35,8 @@ no-jail = ["lean-ctx-engine/no-jail"]
 test-support = ["lean-ctx-engine/test-support"]
 
 [dependencies]
-lean-ctx-engine = { path = "../..", version = "=3.12.17", default-features = false }
-lean-ctx-protocol = { path = "../lean-ctx-protocol", version = "0.10.1" }
+lean-ctx-engine = { path = "../..", version = "=3.12.18", default-features = false }
+lean-ctx-protocol = { path = "../lean-ctx-protocol", version = "0.10.2" }
 lean-ctx-time = { path = "../lean-ctx-time", version = "0.1.0" }
 anyhow = "1.0"
 blake3 = "1.8"
@@ -79,7 +79,7 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globali
 [dev-dependencies]
 # The Engine's test helpers (test_env, the data sandbox; see core::data_dir
 # UNIT_TEST_HARNESSES) for the moved unit tests.
-lean-ctx-engine = { path = "../..", version = "=3.12.17", default-features = false, features = ["test-support"] }
+lean-ctx-engine = { path = "../..", version = "=3.12.18", default-features = false, features = ["test-support"] }
 serial_test = "3.5"
 
 [lints]

@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::{
-    apply_task_triage_filter, compression_tracker_tokens, mcp_error_category, shell_error_category,
-    tool_execution_error_category, triage_bypass_requested, verbatim_requested,
+    apply_task_triage_filter, compression_tracker_tokens, error_failure, mcp_error_category,
+    shell_error_category, tool_execution_error_category, triage_bypass_requested,
+    verbatim_requested,
 };
 
 #[test]
@@ -178,13 +179,56 @@ fn mcp_error_categories_use_protocol_codes() {
     use lean_ctx::core::telemetry_v2::ErrorCategory;
 
     assert_eq!(
-        mcp_error_category(rmcp::model::ErrorCode::INVALID_PARAMS),
+        mcp_error_category(&rmcp::ErrorData::invalid_params("bad", None)),
         ErrorCategory::Validation
     );
     assert_eq!(
-        mcp_error_category(rmcp::model::ErrorCode::INTERNAL_ERROR),
+        mcp_error_category(&rmcp::ErrorData::internal_error("boom", None)),
         ErrorCategory::Internal
     );
+}
+
+/// A failure the tool names as outside LeanCTX (a remote server's status, a
+/// dropped connection, a timeout) is `Network`/`Timeout`, not `Validation`;
+/// the agent still gets a plain soft error. An unknown value is ignored.
+#[test]
+fn upstream_failures_keep_their_own_category() {
+    use crate::server::tool_trait::{UPSTREAM_CATEGORY_KEY, UpstreamFailure, upstream_error};
+    use lean_ctx::core::telemetry_v2::ErrorCategory;
+
+    let network = upstream_error("HTTP 404 from x".into(), UpstreamFailure::Network);
+    assert_eq!(network.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+    assert_eq!(mcp_error_category(&network), ErrorCategory::Network);
+    assert_eq!(
+        mcp_error_category(&upstream_error("t".into(), UpstreamFailure::Timeout)),
+        ErrorCategory::Timeout
+    );
+    let unknown = rmcp::ErrorData::invalid_params(
+        "bad",
+        Some(serde_json::json!({ UPSTREAM_CATEGORY_KEY: "internal" })),
+    );
+    assert_eq!(mcp_error_category(&unknown), ErrorCategory::Validation);
+}
+
+/// The failure class of an upstream error follows its category, so the
+/// tools table does not file a remote 404 as the caller's bad input.
+#[test]
+fn upstream_failures_keep_their_failure_class() {
+    use crate::server::tool_trait::{UpstreamFailure, upstream_error};
+    use lean_ctx::core::telemetry_failure::FailureKind;
+
+    let network = upstream_error(
+        "ctx_url_read failed: HTTP 404 from x".into(),
+        UpstreamFailure::Network,
+    );
+    assert_eq!(error_failure(&network).kind, FailureKind::Unavailable);
+    let timeout = upstream_error(
+        "ctx_url_read failed: request failed: timeout".into(),
+        UpstreamFailure::Timeout,
+    );
+    assert_eq!(error_failure(&timeout).kind, FailureKind::Timeout);
+    let invalid = rmcp::ErrorData::invalid_params("missing url", None);
+    assert_eq!(error_failure(&invalid).kind, FailureKind::InvalidInput);
 }
 
 /// A tool's refusal (`TOOL_EXECUTION_ERROR`) is classified by its failure

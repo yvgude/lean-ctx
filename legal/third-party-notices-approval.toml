@@ -1,5 +1,5 @@
 schema = "leanctx.third-party-notices-approval/v1"
-approved_content_sha256 = "a65ba2d51d96151edf226d25d1a2340dd050ef7e7ac29be0898665eb478a3540"
+approved_content_sha256 = "2042b3e64f12c8b39705be17dfd2f6968d4d0db2ff156d15fae7a1599cd5f3a2"
 approving_owner = "Yves Gugger"
-approval_evidence = "Copyright owner approval of the generated THIRD_PARTY_NOTICES (GENERATED AND APPROVED variant of scripts/generate-third-party-notices.py) for release 3.12.17 after the 3.12.17 version bump (Cargo.lock, SBOM, asset-manifest and npm package-lock digests; serde/serde_core/serde_derive 1.0.229 -> 1.0.230, same license; no new crate, no license change), given in the Claude Code session on 2026-12-09."
-approved_at = "2026-12-09"
+approval_evidence = "Copyright owner approval of the generated THIRD_PARTY_NOTICES (GENERATED AND APPROVED variant of scripts/generate-third-party-notices.py) for release 3.12.18 after the 3.12.18 version bump (Cargo.lock, SBOM, asset-manifest and npm package-lock digests only; no new crate, no license change), given in the Claude Code session on 2026-12-11."
+approved_at = "2026-12-11"

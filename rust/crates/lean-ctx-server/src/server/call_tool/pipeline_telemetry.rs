@@ -70,13 +70,23 @@ pub(in crate::server) fn result_failure(
     })
 }
 
-/// Failure of a protocol error that ended the call.
+/// Failure of a protocol error that ended the call. A failure the tool
+/// reported as outside LeanCTX keeps that class (`unavailable`, `timeout`)
+/// instead of reading as the caller's bad input.
 pub(in crate::server) fn error_failure(
     error: &rmcp::model::ErrorData,
 ) -> lean_ctx::core::telemetry_failure::Failure {
+    use crate::server::tool_trait::UpstreamFailure;
+    use lean_ctx::core::telemetry_failure::FailureKind;
+
     let mut failure = lean_ctx::core::telemetry_failure::Failure::from_message(&error.message);
-    if error.code == rmcp::model::ErrorCode::INVALID_PARAMS {
-        failure.kind = lean_ctx::core::telemetry_failure::FailureKind::InvalidInput;
+    match UpstreamFailure::of(error) {
+        Some(UpstreamFailure::Network) => failure.kind = FailureKind::Unavailable,
+        Some(UpstreamFailure::Timeout) => failure.kind = FailureKind::Timeout,
+        None if error.code == rmcp::model::ErrorCode::INVALID_PARAMS => {
+            failure.kind = FailureKind::InvalidInput;
+        }
+        None => {}
     }
     failure
 }
@@ -105,12 +115,20 @@ pub(super) fn tool_execution_error_category(
     }
 }
 
+/// Category of a protocol error. A failure the tool reported as outside
+/// LeanCTX (a remote server's status, a dropped connection, a timeout) is
+/// `Network` or `Timeout`, so Ops does not read it as a rejected request
+/// (`Validation`) or a LeanCTX fault (`Internal`).
 pub(super) fn mcp_error_category(
-    code: rmcp::model::ErrorCode,
+    error: &rmcp::model::ErrorData,
 ) -> lean_ctx::core::telemetry_v2::ErrorCategory {
-    if code == rmcp::model::ErrorCode::INVALID_PARAMS {
-        lean_ctx::core::telemetry_v2::ErrorCategory::Validation
-    } else {
-        lean_ctx::core::telemetry_v2::ErrorCategory::Internal
+    use crate::server::tool_trait::UpstreamFailure;
+    use lean_ctx::core::telemetry_v2::ErrorCategory;
+
+    match UpstreamFailure::of(error) {
+        Some(UpstreamFailure::Network) => ErrorCategory::Network,
+        Some(UpstreamFailure::Timeout) => ErrorCategory::Timeout,
+        None if error.code == rmcp::model::ErrorCode::INVALID_PARAMS => ErrorCategory::Validation,
+        None => ErrorCategory::Internal,
     }
 }
