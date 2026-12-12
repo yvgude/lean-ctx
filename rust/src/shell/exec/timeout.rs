@@ -106,6 +106,29 @@ fn strip_env_prefix(cmd: &str) -> &str {
     }
 }
 
+/// #2324: reduce the program word to its bare name so an interpreter called by
+/// path (`.venv/bin/python`, `/opt/python/3.13/bin/python3.13`) matches the same
+/// prefixes as `python`/`python3`. Drops the directory and a trailing `.N`
+/// version (`python3.13` → `python3`). Returns `None` when nothing changes.
+fn strip_program_path(cmd: &str) -> Option<String> {
+    let (program, args) = cmd.split_once(' ').unwrap_or((cmd, ""));
+    let mut name = program.rsplit_once('/').map_or(program, |(_, base)| base);
+    while let Some((head, version)) = name.rsplit_once('.') {
+        if head.is_empty() || version.is_empty() || !version.bytes().all(|b| b.is_ascii_digit()) {
+            break;
+        }
+        name = head;
+    }
+    if name.is_empty() || name == program {
+        return None;
+    }
+    Some(if args.is_empty() {
+        name.to_string()
+    } else {
+        format!("{name} {args}")
+    })
+}
+
 fn is_heavy_command(command: &str) -> bool {
     let cmd = command.trim();
     let lower = cmd.to_lowercase();
@@ -181,10 +204,12 @@ fn is_heavy_command(command: &str) -> bool {
     ];
 
     let cfg_prefixes = config::Config::load().shell_heavy_prefixes;
-    let matches_heavy = |s: &str| {
+    let matches_prefix = |s: &str| {
         HEAVY_PREFIXES.iter().any(|p| s.starts_with(p))
             || cfg_prefixes.iter().any(|p| s.starts_with(p.as_str()))
     };
+    let matches_heavy =
+        |s: &str| matches_prefix(s) || strip_program_path(s).is_some_and(|s| matches_prefix(&s));
 
     if matches_heavy(&lower) {
         return true;
@@ -273,6 +298,25 @@ mod tests {
                 "expected heavy command: {cmd}"
             );
         }
+    }
+
+    #[test]
+    fn interpreter_called_by_path_is_heavy() {
+        for cmd in [
+            ".venv/bin/python job.py",
+            "/path/to/venv/bin/python job.py",
+            "/opt/python/3.13/bin/python3.13 job.py",
+            "cd /tmp && venv-test/bin/python -c 'pass'",
+            "FOO=1 /usr/bin/python3 job.py",
+            "python3.13 job.py",
+        ] {
+            assert!(
+                super::is_heavy_command(cmd),
+                "expected heavy command: {cmd}"
+            );
+        }
+        assert!(!super::is_heavy_command("/usr/bin/ls -la"));
+        assert!(!super::is_heavy_command("/opt/pythonista/bin/tool run"));
     }
 
     #[test]
