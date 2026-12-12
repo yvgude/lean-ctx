@@ -6,7 +6,7 @@ Current positioning: [LeanCTX Engine — Context Gateway for AI Systems](docs/PO
 
 ## [Unreleased]
 
-## [3.12.18] — 2026-12-11
+## [3.12.18] — 2026-12-12
 
 ### Fixed
 
@@ -21,6 +21,22 @@ Current positioning: [LeanCTX Engine — Context Gateway for AI Systems](docs/PO
 - **Format strings after secret-looking keys stay readable (#2321).** Values
   such as `%s`, `%(name)s`, `%-10.3f` or `{0:>8}` are recognised as format
   directives and are no longer redacted as credentials.
+- **Interpreters called by path get the long timeout (#2324).** Commands such
+  as `.venv/bin/python job.py`, `/opt/homebrew/bin/python3.13 audit.py` or
+  `/usr/local/bin/cargo test` are classified like `python …` or `cargo …`
+  instead of falling back to the 120 s default.
+- **Re-reading a recovery copy returns it whole (#2323).** A native `cat` of
+  the tee copy a truncation marker names, shaped through `ctx_shape` (the
+  `lean-ctx-jobs` path), is no longer cut again behind another marker.
+- **Files without symbols are indexed in full (#2326).** Prose, configs and
+  other symbol-less files were cut into at most 50 windows, so search missed
+  everything past them. Every byte is now indexed; existing indexes are
+  rebuilt once after the update.
+- **Pi: subagents keep their read tools (#2327).** In replace mode the Pi
+  extension removes a native `read`, `bash`, `ls`, `find` or `grep` only when
+  its `ctx_*` replacement is active in the same session, so a subagent without
+  lean-ctx tools can still read before it edits.
+- **`ecdsa` 0.17.1** replaces the yanked 0.17.0.
 - **`ctx_url_read` failures are filed as network or timeout errors** in
   telemetry instead of as internal errors.
 - **The other-Cloud runtime notice says "the hosted Cloud".**

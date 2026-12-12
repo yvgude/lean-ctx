@@ -132,6 +132,35 @@ fn strip_env_prefix(cmd: &str) -> &str {
     }
 }
 
+/// The command with its program reduced to the bare name: the directory part
+/// of a path is dropped (`.venv/bin/python x` → `python x`) and a versioned
+/// interpreter loses its version suffix (`python3.13` → `python3`), so the
+/// heavy prefixes match however the program was invoked (#2324). A program
+/// without `/` and without a version suffix comes back unchanged.
+fn program_by_name(cmd: &str) -> String {
+    let (program, rest) = cmd.split_once(' ').unwrap_or((cmd, ""));
+    let mut name = program.rsplit('/').next().unwrap_or(program);
+    if name.is_empty() {
+        return cmd.to_string();
+    }
+    for interpreter in ["python3", "python", "pypy3", "node", "ruby", "perl"] {
+        if let Some(version) = name
+            .strip_prefix(interpreter)
+            .and_then(|v| v.strip_prefix('.'))
+            && !version.is_empty()
+            && version.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+        {
+            name = interpreter;
+            break;
+        }
+    }
+    if rest.is_empty() {
+        name.to_string()
+    } else {
+        format!("{name} {rest}")
+    }
+}
+
 fn is_heavy_command(command: &str) -> bool {
     let cmd = classification_view(command).trim();
     let lower = cmd.to_lowercase();
@@ -208,8 +237,17 @@ fn is_heavy_command(command: &str) -> bool {
 
     let cfg_prefixes = config::Config::load().shell_heavy_prefixes;
     let matches_heavy = |s: &str| {
-        HEAVY_PREFIXES.iter().any(|p| s.starts_with(p))
-            || cfg_prefixes.iter().any(|p| s.starts_with(p.as_str()))
+        let matches = |s: &str| {
+            HEAVY_PREFIXES.iter().any(|p| s.starts_with(p))
+                || cfg_prefixes.iter().any(|p| s.starts_with(p.as_str()))
+        };
+        if matches(s) {
+            return true;
+        }
+        // #2324: an interpreter or tool called by its path (`.venv/bin/python`,
+        // `/opt/homebrew/bin/python3.13`) is the same program as its bare name.
+        let program = program_by_name(s);
+        program != s && matches(&program)
     };
 
     if matches_heavy(&lower) {
@@ -523,6 +561,30 @@ mod tests {
     /// GH #2316: the agent-wrapper rebuild puts the real command in a brace
     /// group with a cwd-tracking tail. Loops and heavy commands inside it get
     /// the heavy ceiling; ordinary commands inside it stay on the default.
+    #[test]
+    fn interpreters_called_by_path_are_heavy() {
+        for cmd in [
+            ".venv/bin/python job.py",
+            "/opt/homebrew/bin/python3.13 scripts/audit.py",
+            "/usr/bin/python3 -m pytest",
+            "cd /repo && .venv/bin/python -m pytest -q",
+            "{ ./.venv/bin/python3.12 train.py\n} && pwd -P >| /tmp/claude-1-cwd",
+            "RUST_LOG=debug /usr/local/bin/cargo test --lib",
+        ] {
+            assert!(super::is_heavy_command(cmd), "expected heavy: {cmd:?}");
+        }
+        for cmd in [
+            "/bin/ls -la",
+            "/usr/bin/git status",
+            ".venv/bin/pythonista x",
+        ] {
+            assert!(!super::is_heavy_command(cmd), "expected default: {cmd:?}");
+        }
+        assert_eq!(super::program_by_name("python3.13 x.py"), "python3 x.py");
+        assert_eq!(super::program_by_name("/a/b/node"), "node");
+        assert_eq!(super::program_by_name("git status"), "git status");
+    }
+
     #[test]
     fn wrapped_commands_classify_by_their_inner_command() {
         for cmd in [

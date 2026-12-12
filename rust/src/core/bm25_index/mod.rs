@@ -165,6 +165,12 @@ pub struct BM25Index {
     /// rebuilt in full, never reused (G5, E3).
     #[serde(default)]
     pub admission_policy: Option<String>,
+    /// [`CHUNKER_VERSION`] the chunks were cut with. An index cut by an older
+    /// chunker (an older postcard layout lacks this field and no longer loads)
+    /// is rebuilt in full, so no file keeps chunks the current chunker would
+    /// cut differently (#2326: symbol-less files were once cut short).
+    #[serde(default)]
+    pub chunker_version: u32,
     /// True once `shrink_resident_content_to_snippet` has trimmed each chunk's
     /// `content` down to the snippet lines. Resident-only RAM-saving state: never
     /// persisted (`skip`) so the on-disk index keeps full content, and a reload
@@ -198,6 +204,11 @@ pub struct BM25Index {
 /// that many files; one without it (a build stopped at file 0, or saved before
 /// this key existed) is checked against the corpus walk.
 pub(crate) const WALK_COMPLETE_KEY: &str = "\0walk-complete";
+
+/// Version of the chunking rules (`chunking.rs`). Bump it whenever the chunks
+/// cut from unchanged content change, so incremental rebuilds re-cut every
+/// file instead of reusing chunks of the previous rules.
+pub const CHUNKER_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SearchResult {
@@ -327,6 +338,7 @@ impl BM25Index {
             files: HashMap::new(),
             dirs: HashMap::new(),
             admission_policy: None,
+            chunker_version: CHUNKER_VERSION,
             content_truncated: false,
             source_root: None,
             provider_origins: std::sync::Arc::default(),
@@ -634,7 +646,9 @@ impl BM25Index {
     pub fn rebuild_incremental(root: &Path, prev: &BM25Index) -> Self {
         // Reused chunks must have been admitted under the current policy.
         let admission = crate::core::context_admission::stores::StoreAdmission::current();
-        if prev.admission_policy.as_deref() != Some(admission.digest()) {
+        if prev.admission_policy.as_deref() != Some(admission.digest())
+            || prev.chunker_version != CHUNKER_VERSION
+        {
             return Self::build_from_directory(root);
         }
         let old_by_file = Self::group_prev_chunks_by_file(prev);
@@ -982,6 +996,7 @@ impl BM25Index {
         }
         Self::load_persisted(root)
             .filter(|idx| idx.admission_policy.as_deref() == Some(admission.digest()))
+            .filter(|idx| idx.chunker_version == CHUNKER_VERSION)
             .map(|idx| idx.rooted_at(root).with_provider_origins(&index_dir(root)))
     }
 

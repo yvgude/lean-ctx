@@ -374,7 +374,11 @@ pub(in crate::server) async fn reversible_post_process(
     // Digesting it, or holding it to the 4096-token turn budget, cut almost
     // every copy a second time and pointed at yet another archive; it passes
     // like dataset output, up to the verbatim cap, as `ctx_expand` does.
-    let reads_recovery_copy = delivery_name == "ctx_shell"
+    // #2323: the same `cat` run as native Bash and shaped through `ctx_shape`
+    // (the `lean-ctx-jobs` plugin's path) is the same recovery.
+    let reads_recovery_copy = (delivery_name == "ctx_shell"
+        || (delivery_name == "ctx_shape"
+            && helpers::get_str(delivery_args, "tool").as_deref() == Some("Bash")))
         && helpers::get_str(delivery_args, "command")
             .is_some_and(|command| lean_ctx::core::recovery::reads_recovery_copy(&command));
     let is_raw_shell = explicit_verbatim_shell

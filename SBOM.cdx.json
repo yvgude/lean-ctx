@@ -3511,7 +3511,7 @@
     },
     {
       "author": "RustCrypto Developers",
-      "bom-ref": "registry+https://github.com/rust-lang/crates.io-index#ecdsa@0.17.0",
+      "bom-ref": "registry+https://github.com/rust-lang/crates.io-index#ecdsa@0.17.1",
       "description": "Pure Rust implementation of the Elliptic Curve Digital Signature Algorithm (ECDSA) as specified in FIPS 186-4 (Digital Signature Standard), implemented generically over elliptic curves, providing RFC6979 deterministic signing support as well as randomized signatures and signature verification ",
       "externalReferences": [
         {
@@ -3526,7 +3526,7 @@
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "c0681a4fc24c767085329728d8dfba959af91228aa4610cca4f8ce317ba46ae0"
+          "content": "b31635845eb6b8be1cc614f7362b617641f5cac177e88da15cc759461c832d53"
         }
       ],
       "licenses": [
@@ -3535,10 +3535,10 @@
         }
       ],
       "name": "ecdsa",
-      "purl": "pkg:cargo/ecdsa@0.17.0",
+      "purl": "pkg:cargo/ecdsa@0.17.1",
       "scope": "required",
       "type": "library",
-      "version": "0.17.0"
+      "version": "0.17.1"
     },
     {
       "author": "isis lovecruft <isis@patternsinthevoid.net>, Tony Arcieri <bascule@gmail.com>, Michael Rosenberg <michael@mrosenberg.pub>",
@@ -17914,7 +17914,7 @@
         "registry+https://github.com/rust-lang/crates.io-index#spki@0.8.1",
         "registry+https://github.com/rust-lang/crates.io-index#zeroize@1.9.0"
       ],
-      "ref": "registry+https://github.com/rust-lang/crates.io-index#ecdsa@0.17.0"
+      "ref": "registry+https://github.com/rust-lang/crates.io-index#ecdsa@0.17.1"
     },
     {
       "dependsOn": [
@@ -18879,7 +18879,7 @@
     },
     {
       "dependsOn": [
-        "registry+https://github.com/rust-lang/crates.io-index#ecdsa@0.17.0",
+        "registry+https://github.com/rust-lang/crates.io-index#ecdsa@0.17.1",
         "registry+https://github.com/rust-lang/crates.io-index#elliptic-curve@0.14.3",
         "registry+https://github.com/rust-lang/crates.io-index#primefield@0.14.0",
         "registry+https://github.com/rust-lang/crates.io-index#primeorder@0.14.0",
@@ -20983,7 +20983,7 @@
       },
       {
         "name": "leanctx:cargo-lock-sha256",
-        "value": "03fa23c70b9dceff0ac5104da63f7f94fd06db0b0da5a366d35a7f2d3597150c"
+        "value": "0654274bf7a3f473db096cef0081f4026c0c8d2a194ac8f8830e89aa27a07009"
       }
     ],
     "tools": [

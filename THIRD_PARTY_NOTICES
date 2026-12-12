@@ -2,15 +2,15 @@
 Schema: leanctx.third-party-notices/v1
 Status: GENERATED - PENDING APPROVAL
 Content-Digest-Scope: SHA-256 of this file with the Content-Digest value zeroed
-Content-Digest: sha256:4ce847adaa0fb29715020c48076036c54c18983567c707d198c9397f50a22157
+Content-Digest: sha256:1999ac83a6c181d19f7b1a941ee337af8d6407793e216067d440ced247e98133
 Source inventory: rust/Cargo.lock + cargo metadata --locked --offline --all-features + SBOM.cdx.json + legal/third-party-assets.toml + packages/pi-lean-ctx/package-lock.json
 Generation command: cargo metadata --locked --offline --all-features --manifest-path rust/Cargo.toml --format-version 1
 Approval contract: legal/third-party-notices-approval.toml binds approved_content_sha256 to this file's exact SHA-256
-Cargo.lock SHA-256: 03fa23c70b9dceff0ac5104da63f7f94fd06db0b0da5a366d35a7f2d3597150c
-Cargo metadata inventory SHA-256: 86b25e7caf06a051769e30b1e05a44294086c018ff42cb78ceea93f4d5087ee6
-SBOM.cdx.json SHA-256: 9b835261d50d55fe10241df079c976b7e25ecf1fcf7845cb893587da02d3f3a8
+Cargo.lock SHA-256: 0654274bf7a3f473db096cef0081f4026c0c8d2a194ac8f8830e89aa27a07009
+Cargo metadata inventory SHA-256: 261992e61db006b3b4665f4dcf76ebc3d7dc7b38e16b85422b9dfdcb9b9ab18d
+SBOM.cdx.json SHA-256: b586dff1a71d6a5f101eea8215f4043ea8bae9103e1b322cd14983bd232eee0a
 SBOM components: 561
-Asset manifest SHA-256: a7f2fde3b1329e64ff4a4824deb8d8dc20308cae7fa21caaa0f5e59c178eb6e1
+Asset manifest SHA-256: e5c25c17e0da5dea0baa5231e7f7c07ae79793d9c5c70c16477de4c83cfd97d9
 npm package-lock.json SHA-256: e2b17ebd39897fa13ec150a599c4216012edddc6ac33a694824403c93bddbc3e
 Bundled MCP SDK: @modelcontextprotocol/sdk 1.32.1 (sha512-2DdE+SJDtzLEEWzY1ZjY7Q+VcPhcV1KisD3zI4u0XZyktsjHum1mwbMI+JaulUBi2OZk+KJAi2uPXzxichPkdw==)
 Cargo graph packages: 628
@@ -945,7 +945,7 @@ Targets: aes[test], ecb[lib]
 Features: alloc, block-padding, default, std
 Dependencies: cipher
 
-### ecdsa 0.17.0
+### ecdsa 0.17.1
 Source: registry+https://github.com/rust-lang/crates.io-index
 Package source: https://github.com/RustCrypto/signatures
 SPDX-License-Identifier: Apache-2.0 OR MIT
