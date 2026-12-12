@@ -1,8 +1,8 @@
 # LeanCTX third-party notices
 Schema: leanctx.third-party-notices/v1
-Status: GENERATED - PENDING APPROVAL
+Status: GENERATED AND APPROVED
 Content-Digest-Scope: SHA-256 of this file with the Content-Digest value zeroed
-Content-Digest: sha256:1999ac83a6c181d19f7b1a941ee337af8d6407793e216067d440ced247e98133
+Content-Digest: sha256:5df09610f2965455923b1888525a038a27aeac5b217e4aa79bfbd19810407937
 Source inventory: rust/Cargo.lock + cargo metadata --locked --offline --all-features + SBOM.cdx.json + legal/third-party-assets.toml + packages/pi-lean-ctx/package-lock.json
 Generation command: cargo metadata --locked --offline --all-features --manifest-path rust/Cargo.toml --format-version 1
 Approval contract: legal/third-party-notices-approval.toml binds approved_content_sha256 to this file's exact SHA-256
