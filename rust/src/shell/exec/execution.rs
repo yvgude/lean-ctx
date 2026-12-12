@@ -703,10 +703,10 @@ fn exec_inherit_limited(command: &str, shell: &str, shell_flag: &str, stdout: St
             return 127;
         }
     };
-    let (max_bytes, timeout) = super::exec_limits(command);
+    let (_, timeout) = super::exec_limits(command);
     let (status, timed_out) = super::wait_inherited_with_timeout(child, timeout, isolate);
     if timed_out {
-        eprint!("{}", super::output_limit_notice(max_bytes, timeout));
+        eprint!("{}", super::timeout_notice(timeout));
     }
     crate::core::tool_lifecycle::record_shell_command(0, 0);
     crate::shell::exit_status::exit_code(status)

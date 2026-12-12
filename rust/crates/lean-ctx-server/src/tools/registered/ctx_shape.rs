@@ -96,6 +96,9 @@ impl McpTool for CtxShapeTool {
 /// Pure shaping decision, separated from MCP plumbing for testing. Shapes
 /// with the registered `core::output_shapers`.
 pub fn shape(tool: &str, command: Option<&str>, exit_code: Option<i32>, output: &str) -> String {
+    if recovery_read(tool, command, lean_ctx::core::recovery::reads_recovery_copy) {
+        return super::ctx_shell_background::redact_shell_output_secrets(output);
+    }
     shape_with(
         lean_ctx_ext::core::output_shapers::output_shapers(),
         tool,
@@ -103,6 +106,13 @@ pub fn shape(tool: &str, command: Option<&str>, exit_code: Option<i32>, output: 
         exit_code,
         output,
     )
+}
+
+/// #2323: a native Bash `cat` of the tee copy a marker names is the recovery
+/// itself (the `lean-ctx-jobs` path); shaping it would cut it again behind yet
+/// another marker, so it passes whole (redacted, as every shaped output is).
+fn recovery_read(tool: &str, command: Option<&str>, reads_copy: impl Fn(&str) -> bool) -> bool {
+    tool == "Bash" && command.is_some_and(reads_copy)
 }
 
 /// `shape` with explicit shapers; `None` (nothing registered) hands the
@@ -138,6 +148,23 @@ fn shape_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bash_cat_of_a_tee_copy_is_never_shaped() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("proxy_ab.log"), "x").unwrap();
+        let reads = |c: &str| lean_ctx::core::recovery::reads_file_in(c, dir.path(), None);
+        let copy = format!("cat {}", dir.path().join("proxy_ab.log").display());
+        assert!(recovery_read("Bash", Some(&copy), reads));
+        assert!(!recovery_read("Grep", Some(&copy), reads));
+        assert!(!recovery_read("Bash", Some("cat prose.md"), reads));
+        assert!(!recovery_read(
+            "Bash",
+            Some(&format!("{copy} | head")),
+            reads
+        ));
+        assert!(!recovery_read("Bash", None, reads));
+    }
 
     #[test]
     fn outside_the_size_window_output_is_returned_verbatim() {

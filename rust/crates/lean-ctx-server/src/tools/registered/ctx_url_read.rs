@@ -3,7 +3,9 @@ use rmcp::ErrorData;
 use rmcp::model::Tool;
 use serde_json::{Map, Value, json};
 
-use crate::server::tool_trait::{McpTool, ToolContext, ToolOutput, get_int, get_str};
+use crate::server::tool_trait::{
+    McpTool, ToolContext, ToolOutput, UpstreamFailure, get_int, get_str, upstream_error,
+};
 use lean_ctx::core::context_admission::origin::{InputKind, InputOrigin};
 use lean_ctx::core::protocol::append_savings;
 use lean_ctx::core::tokens::count_tokens;
@@ -87,9 +89,11 @@ impl McpTool for CtxUrlReadTool {
         // An agent that retries a dead URL in a loop gets the answer without
         // another fetch once the same URL failed `breaker::THRESHOLD` times.
         if let Some(refusal) = breaker::open_for(&url, std::time::Instant::now()) {
-            return Err(ErrorData::invalid_params(
+            // Held back because the remote end kept failing: not a LeanCTX
+            // fault and not a bad request, so telemetry counts it as network.
+            return Err(upstream_error(
                 format!("ctx_url_read failed: {refusal}"),
-                None,
+                UpstreamFailure::Network,
             ));
         }
         let result = tokio::task::block_in_place(|| read_noted(&opts));
@@ -98,7 +102,20 @@ impl McpTool for CtxUrlReadTool {
             Err(error) => breaker::record_failure(&url, error, std::time::Instant::now()),
         }
 
-        result.map_err(|e| ErrorData::invalid_params(format!("ctx_url_read failed: {e}"), None))
+        result.map_err(|e| fetch_error(format!("ctx_url_read failed: {e}"), &e))
+    }
+}
+
+/// The protocol error for a failed read. A fetch failure (an error status
+/// from the remote server, a dropped connection, a timeout) carries its
+/// upstream category for telemetry; Ops saw one install file 13055 remote
+/// `HTTP 4xx/5xx` answers in a day as `validation`. Every other refusal
+/// (policy, admission, unsupported content) stays a plain `INVALID_PARAMS`.
+/// The agent gets the same text either way.
+fn fetch_error(message: String, error: &str) -> ErrorData {
+    match breaker::upstream_failure(error) {
+        Some(failure) => upstream_error(message, failure),
+        None => ErrorData::invalid_params(message, None),
     }
 }
 
@@ -124,6 +141,8 @@ mod breaker {
     use std::collections::HashMap;
     use std::sync::{LazyLock, Mutex, PoisonError};
     use std::time::{Duration, Instant};
+
+    use crate::server::tool_trait::UpstreamFailure;
 
     pub(super) const THRESHOLD: u32 = 3;
     pub(super) const PERMANENT_WINDOW: Duration = Duration::from_mins(10);
@@ -178,6 +197,21 @@ mod breaker {
         with(|b| b.record_success(url));
     }
 
+    /// The reason [`classify`] gives a fetch that timed out.
+    const TIMEOUT_REASON: &str = "timeout";
+
+    /// The upstream telemetry category of a fetch failure, or `None` for an
+    /// error that is not one: a timeout is `Timeout`, an error status or a
+    /// failed connection is `Network`.
+    pub(super) fn upstream_failure(error: &str) -> Option<UpstreamFailure> {
+        let (_, reason) = classify(error)?;
+        Some(if reason == TIMEOUT_REASON {
+            UpstreamFailure::Timeout
+        } else {
+            UpstreamFailure::Network
+        })
+    }
+
     /// A fetch failure and its reason, or `None` for an error that is not
     /// one (policy, admission, unsupported content).
     pub(super) fn classify(error: &str) -> Option<(Failure, String)> {
@@ -193,7 +227,7 @@ mod breaker {
         if let Some(rest) = error.strip_prefix("request failed: ") {
             let lower = rest.to_ascii_lowercase();
             let reason = if lower.contains("timed out") || lower.contains("timeout") {
-                "timeout"
+                TIMEOUT_REASON
             } else {
                 "connection failed"
             };
@@ -358,8 +392,9 @@ fn admitted(read: web::ReadResult) -> Result<ToolOutput, String> {
 #[cfg(test)]
 mod breaker_tests {
     use super::breaker::{
-        Breaker, Failure, PERMANENT_WINDOW, THRESHOLD, TRANSIENT_WINDOW, classify,
+        Breaker, Failure, PERMANENT_WINDOW, THRESHOLD, TRANSIENT_WINDOW, classify, upstream_failure,
     };
+    use crate::server::tool_trait::UpstreamFailure;
     use std::time::{Duration, Instant};
 
     const URL: &str = "https://example.com/missing";
@@ -397,6 +432,27 @@ mod breaker_tests {
         );
         assert_eq!(classify("withheld by project policy"), None);
         assert_eq!(classify("unsupported content type image/png"), None);
+    }
+
+    /// Ops 10.12.: one install filed 13055 remote `HTTP 4xx` answers in a
+    /// day as `validation`. A fetch failure is upstream; a refusal is not.
+    #[test]
+    fn fetch_failures_are_upstream_for_telemetry() {
+        assert_eq!(upstream_failure(NOT_FOUND), Some(UpstreamFailure::Network));
+        assert_eq!(
+            upstream_failure("HTTP 503 from x"),
+            Some(UpstreamFailure::Network)
+        );
+        assert_eq!(
+            upstream_failure("request failed: io: Connection reset by peer"),
+            Some(UpstreamFailure::Network)
+        );
+        assert_eq!(
+            upstream_failure("request failed: timeout: global"),
+            Some(UpstreamFailure::Timeout)
+        );
+        assert_eq!(upstream_failure("withheld by project policy"), None);
+        assert_eq!(upstream_failure("unsupported content type image/png"), None);
     }
 
     #[test]

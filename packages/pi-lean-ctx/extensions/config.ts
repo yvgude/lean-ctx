@@ -219,12 +219,89 @@ export const REPLACEABLE_BUILTIN_TOOLS = ["read", "bash", "ls", "find", "grep"] 
  *   additive            → nothing suppressed (fully non-regressive default)
  *
  * Invariant: every suppressed name has a ctx_* replacement (a subset of
- * REPLACEABLE_BUILTIN_TOOLS), so a builtin is never removed without a substitute.
+ * REPLACEABLE_BUILTIN_TOOLS). This is the configured intent only; the per-session
+ * decision (is that replacement actually active here?) is planSessionTools (#2327).
  */
 export function resolveSuppressedBuiltins(mode: PiMode, routeShell: boolean): Set<string> {
   if (mode === "replace") return new Set(REPLACEABLE_BUILTIN_TOOLS);
   if (routeShell) return new Set(["bash"]);
   return new Set<string>();
+}
+
+/**
+ * The ctx_* tool that replaces each suppressible Pi builtin. A builtin may only
+ * leave a session's tool set when this replacement is active in that session.
+ */
+export const BUILTIN_REPLACEMENTS: Readonly<Record<(typeof REPLACEABLE_BUILTIN_TOOLS)[number], string>> = {
+  read: "ctx_read",
+  bash: "ctx_shell",
+  ls: "ctx_ls",
+  find: "ctx_find",
+  grep: "ctx_grep",
+};
+
+/**
+ * Tools that let an agent see file contents or the filesystem. A session that
+ * keeps a mutation tool (edit/write) must keep at least one of these.
+ */
+const READ_CAPABLE_TOOLS = new Set<string>([
+  ...REPLACEABLE_BUILTIN_TOOLS,
+  ...Object.values(BUILTIN_REPLACEMENTS),
+  "ctx_search",
+  "ctx_tree",
+  "ctx_glob",
+  "ctx_compose",
+  "ctx_call",
+]);
+
+export interface SessionToolPlan {
+  /** The tool set to activate for this session. */
+  activeTools: string[];
+  /** Builtins removed because their ctx_* replacement is active in this session. */
+  suppressed: string[];
+  /** Builtins configured for suppression but kept because no replacement is active (#2327). */
+  kept: string[];
+}
+
+/**
+ * Apply the configured suppression to ONE session's active tool set (#2327).
+ *
+ * resolveSuppressedBuiltins says what the user asked for; this decides what is
+ * safe in the concrete session. A builtin is removed only when its ctx_*
+ * replacement is active in the same session. Sessions whose tool allowlist
+ * names only Pi builtins (e.g. subagents spawned by pi-subagents) therefore
+ * keep their natives instead of ending up with edit/write and no way to read.
+ * Final guard: if the result would hold no read-capable tool while the session
+ * had one, nothing is suppressed — never a mutation-only set.
+ */
+export function planSessionTools(
+  activeTools: readonly string[],
+  configuredSuppressed: ReadonlySet<string>,
+): SessionToolPlan {
+  const active = new Set(activeTools);
+  const removable = new Set<string>();
+  const kept: string[] = [];
+  for (const name of configuredSuppressed) {
+    if (!active.has(name)) continue;
+    const replacement = (BUILTIN_REPLACEMENTS as Record<string, string | undefined>)[name];
+    if (replacement !== undefined && active.has(replacement)) {
+      removable.add(name);
+    } else {
+      kept.push(name);
+    }
+  }
+
+  const next = activeTools.filter((name) => !removable.has(name));
+  const hadReadPath = activeTools.some((name) => READ_CAPABLE_TOOLS.has(name));
+  const hasReadPath = next.some((name) => READ_CAPABLE_TOOLS.has(name));
+  if (hadReadPath && !hasReadPath) {
+    return {
+      activeTools: [...activeTools],
+      suppressed: [],
+      kept: activeTools.filter((name) => configuredSuppressed.has(name)),
+    };
+  }
+  return { activeTools: next, suppressed: [...removable], kept };
 }
 
 /** Split a comma/whitespace-separated tool list into trimmed, non-empty names. */

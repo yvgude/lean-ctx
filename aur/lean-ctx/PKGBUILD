@@ -1,6 +1,6 @@
 # Maintainer: Yves Gugger <yves@pounce.ch>
 pkgname=lean-ctx
-pkgver=3.12.16
+pkgver=3.12.17
 pkgrel=1
 pkgdesc="LeanCTX | OSS — open-source Context Gateway for AI Systems. Context selection, supported controls, and evidence through local integration paths."
 arch=('x86_64' 'aarch64')
@@ -12,7 +12,7 @@ makedepends=('cargo' 'gcc')
 # resolver finds it — no manual install, no runtime download.
 depends=('gcc-libs' 'onnxruntime')
 source=("$pkgname-$pkgver.tar.gz::https://github.com/yvgude/lean-ctx/releases/download/v$pkgver/lean-ctx-$pkgver-source.tar.gz")
-sha256sums=('859d2ca46066859d4279bce4d6dfef1d763aa458d4b1d7d78712f8ab2d989ed8')
+sha256sums=('0339221d918c58474a2e96fcff2fc473db5e0dbafc3850e9f1db0243fc14e46d')
 
 prepare() {
   cd "$pkgname-$pkgver/rust"
