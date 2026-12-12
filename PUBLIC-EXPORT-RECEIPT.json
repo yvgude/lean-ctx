@@ -471,11 +471,11 @@
    "size": 32430
   },
   {
-   "blob": "216b5b142c87a50b1b6a3c2dfcf3659d9320950f",
+   "blob": "ecb2e79ca4a4bda6d317a1d4f223f46675f4f2f6",
    "mode": "100644",
    "path": "THIRD_PARTY_NOTICES",
-   "sha256": "6feebc9a5f20bd3697d233a4870e0b9a7f82695231c31e215faf49c0edd83aad",
-   "size": 333778
+   "sha256": "89b1438813061be0614eb34322d3eab0d8b024d51a4b06ba54a9b3547a27ee67",
+   "size": 333772
   },
   {
    "blob": "8b2536b01801c944eefb890ddb709801b6895055",
@@ -4167,10 +4167,10 @@
    "size": 5871
   },
   {
-   "blob": "47dee85b8ceb4346409b0c6f5d371902c60ff4c0",
+   "blob": "88c5bf8025451c982e657e34c4b1d67adda041f2",
    "mode": "100644",
    "path": "legal/third-party-notices-approval.toml",
-   "sha256": "488b4f8d9f62933dd185ef53c0f4c0f2537ab7d5feb5f1d01203342757274bb0",
+   "sha256": "09808c12ef40edfbf6d0e8ae4697c7df6b567083f43489df99964c9235115f26",
    "size": 614
   },
   {
@@ -39662,7 +39662,7 @@
  ],
  "manifest_sha256": "5d64ae6a1601b54e9cdcad26f00f63912995bdeedbed8f5c66f7c9cac30b31d5",
  "schema": 1,
- "source_commit": "ac436c9171adb0f777ffb226a762118cbfdab8e2",
+ "source_commit": "192a3ce049185c05c2331ecbe63d6dd22452a8c3",
  "tool_sha256": "86ea08dc440cce975409b9f805c74bf5beb402284f3200800381def3714c8f3c",
- "tree_sha256": "3b6241e066421d7eb66bc9c4a339c3a15459269404c6ad80f5cad88a61d2dfc7"
+ "tree_sha256": "4f0e80d0df7a2c64aeb01e8fe1e0e972639526b6cde2a31a6d2aa62b300ff631"
 }
