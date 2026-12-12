@@ -36,7 +36,7 @@ import {
   toolSurfaceEnvironment,
   writeMcpSchemaCache,
 } from "./mcp-cache.js";
-import { loadPiConfig, resolvePiShellPath, resolveSuppressedBuiltins } from "./config.js";
+import { loadPiConfig, planSessionTools, resolvePiShellPath, resolveSuppressedBuiltins } from "./config.js";
 import { posixSafeEnv } from "./env.js";
 import { classifySearchExit, innerTimeoutEnv, sanitizeExtraEnv } from "./exec-result.js";
 import { withFooter } from "./footer.js";
@@ -329,10 +329,23 @@ export default async function (pi: ExtensionAPI) {
   //   - "additive" without routeShell → suppress nothing (keep Pi builtins).
   const suppressedBuiltins = resolveSuppressedBuiltins(PI_MODE, PI_CONFIG.routeShell);
 
+  // Per session (#2327): a builtin leaves only when its ctx_* replacement is
+  // active in that same session. A subagent whose allowlist names only Pi
+  // builtins keeps its natives instead of keeping edit/write without any read.
   if (suppressedBuiltins.size > 0) {
-    pi.on("session_start", () => {
-      const activeTools = pi.getActiveTools().filter((name) => !suppressedBuiltins.has(name));
-      pi.setActiveTools(activeTools);
+    pi.on("session_start", (_event, ctx) => {
+      const plan = planSessionTools(pi.getActiveTools(), suppressedBuiltins);
+      if (plan.suppressed.length > 0) pi.setActiveTools(plan.activeTools);
+      if (plan.kept.length > 0) {
+        const message =
+          `[pi-lean-ctx] Kept native ${plan.kept.join(", ")}: the ctx_* replacement is not active in this session.`;
+        try {
+          if (ctx.hasUI) ctx.ui.notify(message, "warning");
+          else console.error(message);
+        } catch {
+          console.error(message);
+        }
+      }
     });
   }
 

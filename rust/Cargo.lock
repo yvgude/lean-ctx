@@ -1099,9 +1099,9 @@ dependencies = [
 
 [[package]]
 name = "ecdsa"
-version = "0.17.0"
+version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c0681a4fc24c767085329728d8dfba959af91228aa4610cca4f8ce317ba46ae0"
+checksum = "b31635845eb6b8be1cc614f7362b617641f5cac177e88da15cc759461c832d53"
 dependencies = [
  "der 0.8.3",
  "digest 0.11.3",
@@ -2175,7 +2175,7 @@ checksum = "bbd2bcb4c963f2ddae06a2efc7e9f3591312473c50c6685e1f298068316e66fe"
 
 [[package]]
 name = "lean-ctx"
-version = "3.12.17"
+version = "3.12.18"
 dependencies = [
  "anyhow",
  "axum",
@@ -2258,7 +2258,7 @@ dependencies = [
 
 [[package]]
 name = "lean-ctx-apps"
-version = "3.12.17"
+version = "3.12.18"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -2278,7 +2278,7 @@ dependencies = [
 
 [[package]]
 name = "lean-ctx-cloud"
-version = "3.12.17"
+version = "3.12.18"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -2361,7 +2361,7 @@ dependencies = [
 
 [[package]]
 name = "lean-ctx-engine"
-version = "3.12.17"
+version = "3.12.18"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2464,7 +2464,7 @@ dependencies = [
 
 [[package]]
 name = "lean-ctx-engine-ext"
-version = "3.12.17"
+version = "3.12.18"
 dependencies = [
  "anyhow",
  "blake3",
@@ -2525,7 +2525,7 @@ dependencies = [
 
 [[package]]
 name = "lean-ctx-hooks"
-version = "3.12.17"
+version = "3.12.18"
 dependencies = [
  "blake3",
  "dirs",
@@ -2575,7 +2575,7 @@ dependencies = [
 
 [[package]]
 name = "lean-ctx-protocol"
-version = "0.10.1"
+version = "0.10.2"
 dependencies = [
  "base64 0.22.1",
  "chacha20poly1305",
@@ -2590,7 +2590,7 @@ dependencies = [
 
 [[package]]
 name = "lean-ctx-proxy"
-version = "3.12.17"
+version = "3.12.18"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2631,7 +2631,7 @@ dependencies = [
 
 [[package]]
 name = "lean-ctx-server"
-version = "3.12.17"
+version = "3.12.18"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2681,7 +2681,7 @@ dependencies = [
 
 [[package]]
 name = "lean-ctx-shell-policy"
-version = "3.12.17"
+version = "3.12.18"
 dependencies = [
  "dirs",
  "lean-ctx-engine",

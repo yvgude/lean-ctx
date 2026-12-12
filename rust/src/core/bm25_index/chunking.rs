@@ -465,70 +465,79 @@ fn extract_chunks_fallback_budgeted(
     }
 
     if chunks.is_empty() && !content.is_empty() {
-        // Fallback: when no symbols are detected, chunk the file into stable, content-defined
-        // segments (rolling-hash) to enable meaningful semantic search over non-code assets.
-        //
-        // Safety note: rabin_karp uses byte offsets; we must slice bytes and decode safely.
-        let bytes = content.as_bytes();
-        let rk_chunks = crate::core::rabin_karp::chunk(content);
-        if !rk_chunks.is_empty() && rk_chunks.len() <= 200 {
-            for (idx, c) in rk_chunks.into_iter().take(50).enumerate() {
-                let end = (c.offset + c.length).min(bytes.len());
-                let slice = &bytes[c.offset..end];
-                let chunk_text = String::from_utf8_lossy(slice);
-                let name = format!("{file_path}#chunk-{idx}");
-                charge_chunk(
-                    file_path,
-                    &name,
-                    chunk_text.len(),
-                    remaining_bytes,
-                    remaining_chunks,
-                )?;
-                let chunk_text = chunk_text.into_owned();
-                let token_count = tokenize(&chunk_text).len();
-                let start_line = 1 + bytecount::count(&bytes[..c.offset], b'\n');
-                let end_line = start_line + bytecount::count(slice, b'\n');
-                chunks.push(CodeChunk {
-                    input_origin: None,
-                    file_path: file_path.to_string(),
-                    symbol_name: name,
-                    kind: ChunkKind::Module,
-                    start_line,
-                    end_line: end_line.max(start_line),
-                    content: chunk_text,
-                    tokens: Vec::new(),
-                    token_count,
-                });
-            }
-        } else {
-            charge_chunk(
-                file_path,
-                file_path,
-                content.len(),
-                remaining_bytes,
-                remaining_chunks,
-            )?;
-            let token_count = tokenize(content).len();
-            let snippet = lines
-                .iter()
-                .take(50)
-                .copied()
-                .collect::<Vec<_>>()
-                .join("\n");
-            chunks.push(CodeChunk {
-                input_origin: None,
-                file_path: file_path.to_string(),
-                symbol_name: file_path.to_string(),
-                kind: ChunkKind::Module,
-                start_line: 1,
-                end_line: lines.len(),
-                content: snippet,
-                tokens: Vec::new(),
-                token_count,
-            });
-        }
+        chunks =
+            extract_content_defined_windows(file_path, content, remaining_bytes, remaining_chunks)?;
     }
 
+    Ok(chunks)
+}
+
+/// Most chunks one symbol-less file contributes. Large prose (notes,
+/// transcripts, books) is split into content-defined Rabin-Karp segments
+/// (~512 B each); past this many, adjacent segments are merged into equal
+/// windows so the whole file is still indexed (#2326). Kept well below the
+/// per-file chunk allowance of a fresh view so one file cannot exhaust it.
+const MAX_FALLBACK_WINDOWS: usize = 1024;
+const _: () = assert!(MAX_FALLBACK_WINDOWS <= super::FILE_CHUNK_COUNT);
+
+/// Chunks covering every byte of `content`, in order: the content-defined
+/// segments, merged in runs of equal length when there are more than
+/// [`MAX_FALLBACK_WINDOWS`]. A deterministic function of the content; each
+/// chunk's `token_count` counts exactly its own `content`.
+fn extract_content_defined_windows(
+    file_path: &str,
+    content: &str,
+    remaining_bytes: &mut usize,
+    remaining_chunks: &mut usize,
+) -> Result<Vec<CodeChunk>, String> {
+    // Segment ends, snapped forward to char boundaries: the rolling hash cuts
+    // on bytes, and a window must be an exact slice of the text.
+    let mut ends: Vec<usize> = Vec::new();
+    for segment in crate::core::rabin_karp::chunk(content) {
+        let mut end = (segment.offset + segment.length).min(content.len());
+        while !content.is_char_boundary(end) {
+            end += 1;
+        }
+        if ends.last().is_none_or(|&last| end > last) {
+            ends.push(end);
+        }
+    }
+    if ends.last() != Some(&content.len()) {
+        ends.push(content.len());
+    }
+
+    let per_window = ends.len().div_ceil(MAX_FALLBACK_WINDOWS).max(1);
+    let mut chunks = Vec::with_capacity(ends.len().div_ceil(per_window));
+    let mut start = 0;
+    let mut start_line = 1;
+    for (idx, group) in ends.chunks(per_window).enumerate() {
+        let end = group[group.len() - 1];
+        let text = &content[start..end];
+        let name = format!("{file_path}#chunk-{idx}");
+        charge_chunk(
+            file_path,
+            &name,
+            text.len(),
+            remaining_bytes,
+            remaining_chunks,
+        )?;
+        let newlines = bytecount::count(text.as_bytes(), b'\n');
+        // A window ending in a line break ends on that line, not the next.
+        let end_line = start_line + newlines - usize::from(text.ends_with('\n') && newlines > 0);
+        chunks.push(CodeChunk {
+            input_origin: None,
+            file_path: file_path.to_string(),
+            symbol_name: name,
+            kind: ChunkKind::Module,
+            start_line,
+            end_line: end_line.max(start_line),
+            content: text.to_string(),
+            tokens: Vec::new(),
+            token_count: tokenize(text).len(),
+        });
+        start = end;
+        start_line += newlines;
+    }
     Ok(chunks)
 }
 
@@ -790,5 +799,109 @@ mod chunking_shape_tests {
             "A".repeat(9_000)
         );
         assert!(!looks_minified(&mostly_normal));
+    }
+}
+
+#[cfg(test)]
+mod fallback_coverage_tests {
+    use super::*;
+
+    /// Symbol-less prose of roughly `bytes` bytes, every line distinct.
+    fn prose(bytes: usize) -> String {
+        let mut text = String::new();
+        let mut line = 0usize;
+        while text.len() < bytes {
+            line += 1;
+            text.push_str(&format!(
+                "Note line {line}: the archive mentions topic{} near river{} — café ünïcode.\n",
+                line * 7 % 101,
+                line * 13 % 97
+            ));
+        }
+        text
+    }
+
+    fn assert_exact_cover(content: &str, chunks: &[CodeChunk]) {
+        let joined: String = chunks.iter().map(|c| c.content.as_str()).collect();
+        assert_eq!(joined, content, "chunks must cover the whole file in order");
+        for chunk in chunks {
+            assert_eq!(
+                chunk.token_count,
+                tokenize(&chunk.content).len(),
+                "{} token_count must count its own content",
+                chunk.symbol_name
+            );
+        }
+    }
+
+    /// The file's last line lies in the trailing chunk(s): a content-defined
+    /// cut may fall inside it, so the line can span the last two chunks.
+    fn assert_last_line_indexed(content: &str, chunks: &[CodeChunk]) {
+        let last_line = content.lines().last().unwrap();
+        let tail = &chunks[chunks.len().saturating_sub(2)..];
+        let joined: String = tail.iter().map(|c| c.content.as_str()).collect();
+        assert!(joined.contains(last_line), "the last line is indexed");
+        assert_eq!(chunks.last().unwrap().end_line, content.lines().count());
+    }
+
+    #[test]
+    fn fallback_indexes_the_middle_of_a_100kb_prose_file() {
+        let content = prose(100 * 1024);
+        let needle = "Note line 700: ";
+        let at = content.find(needle).unwrap();
+        assert!(
+            at > 40 * 1024 && at < content.len() - 20 * 1024,
+            "needle sits mid-file"
+        );
+        let chunks = extract_chunks_fallback("notes/long.md", &content);
+        assert!(chunks.len() > 50, "more than the old 50-chunk cut");
+        assert!(chunks.len() <= MAX_FALLBACK_WINDOWS);
+        let hit = chunks
+            .iter()
+            .find(|c| c.content.contains(needle))
+            .expect("a sentence from the middle is indexed");
+        let line = 1 + content[..at].matches('\n').count();
+        assert!(hit.start_line <= line && line <= hit.end_line);
+        assert_exact_cover(&content, &chunks);
+    }
+
+    #[test]
+    fn fallback_merges_windows_past_the_cap_and_covers_the_last_line() {
+        // Far more content-defined segments than the cap: windows are merged,
+        // never dropped.
+        let content = prose(1536 * 1024);
+        assert!(crate::core::rabin_karp::chunk(&content).len() > MAX_FALLBACK_WINDOWS);
+        let chunks = extract_chunks_fallback("notes/book.md", &content);
+        assert!(chunks.len() > 200 && chunks.len() <= MAX_FALLBACK_WINDOWS);
+        assert_last_line_indexed(&content, &chunks);
+        assert_exact_cover(&content, &chunks);
+    }
+
+    #[test]
+    fn fallback_between_200_segments_and_the_cap_keeps_every_segment() {
+        let content = prose(200 * 1024);
+        let segments = crate::core::rabin_karp::chunk(&content).len();
+        assert!(segments > 200 && segments <= MAX_FALLBACK_WINDOWS);
+        let chunks = extract_chunks_fallback("notes/mid.md", &content);
+        assert!(chunks.len() > 200);
+        assert_last_line_indexed(&content, &chunks);
+        assert_exact_cover(&content, &chunks);
+    }
+
+    #[test]
+    fn fallback_windows_are_deterministic_and_respect_the_budget() {
+        let content = prose(300 * 1024);
+        let a = extract_chunks_fallback("a.md", &content);
+        let b = extract_chunks_fallback("a.md", &content);
+        assert_eq!(
+            a.iter().map(|c| &c.content).collect::<Vec<_>>(),
+            b.iter().map(|c| &c.content).collect::<Vec<_>>()
+        );
+        let mut bytes = usize::MAX;
+        let mut count = 3;
+        assert!(
+            extract_chunks_fallback_budgeted("a.md", &content, &mut bytes, &mut count).is_err(),
+            "an exceeded budget is an error, never a silent truncation"
+        );
     }
 }

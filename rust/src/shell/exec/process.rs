@@ -149,8 +149,10 @@ pub fn wait_with_limits_captured(
         || read_failed.load(Ordering::Relaxed)
         || reader_join_failed;
 
-    if timed_out || stdout_truncated {
-        stdout_buf.extend_from_slice(output_limit_notice(max_bytes, timeout).as_bytes());
+    if timed_out {
+        stdout_buf.extend_from_slice(timeout_notice(timeout).as_bytes());
+    } else if stdout_truncated {
+        stdout_buf.extend_from_slice(byte_limit_notice(max_bytes).as_bytes());
     }
     if stderr_truncated {
         let notice = format!(
@@ -188,12 +190,20 @@ pub fn wait_with_limits_captured(
     }
 }
 
-/// The notice a run that hit its byte or time limit reports.
-pub fn output_limit_notice(max_bytes: usize, timeout: std::time::Duration) -> String {
+/// The notice a run killed at its wall-clock limit reports. It names the
+/// time limit only: such a run may have printed nothing at all (GH #2317).
+pub fn timeout_notice(timeout: std::time::Duration) -> String {
     format!(
-        "\n[lean-ctx: output truncated at {} MB / {}s limit]\n",
-        max_bytes / (1024 * 1024),
+        "\n[lean-ctx: killed after {}s wall-clock limit]\n",
         timeout.as_secs()
+    )
+}
+
+/// The notice a run stopped at its output byte limit reports.
+pub fn byte_limit_notice(max_bytes: usize) -> String {
+    format!(
+        "\n[lean-ctx: output truncated at {} MB limit]\n",
+        max_bytes / (1024 * 1024)
     )
 }
 
@@ -607,8 +617,14 @@ mod tests {
             elapsed < std::time::Duration::from_secs(3),
             "timeout should kill quickly, took {elapsed:?}"
         );
+        // GH #2317: a silent run killed at its wall-clock limit says so; it
+        // must not claim its output was truncated at a byte limit.
         let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(stdout.contains("[lean-ctx: output truncated"));
+        assert!(
+            stdout.contains("[lean-ctx: killed after 0s wall-clock limit]"),
+            "{stdout}"
+        );
+        assert!(!stdout.contains("truncated"), "{stdout}");
     }
 
     /// GH #720: killing only the direct child (a shell) on timeout leaves its

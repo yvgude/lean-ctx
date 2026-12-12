@@ -571,3 +571,35 @@ fn bm25_build_admission_cost() {
         pct(warm)
     );
 }
+
+#[test]
+#[serial_test::serial(cache_telemetry)]
+fn an_index_cut_by_an_older_chunker_is_never_served_or_reused() {
+    use crate::core::bm25_index::CHUNKER_VERSION;
+    let _env = isolated("");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    std::fs::write(root.join("lib.rs"), "fn alpha() {}\n").expect("source");
+
+    let mut index = BM25Index::build_from_directory(root);
+    assert_eq!(index.chunker_version, CHUNKER_VERSION);
+
+    // #2326: chunks cut by the old rules must not survive an upgrade just
+    // because their files are unchanged.
+    index.chunker_version = CHUNKER_VERSION - 1;
+    for chunk in &mut index.chunks {
+        chunk.content = "stale".into();
+    }
+    index.save(root).expect("save");
+    assert!(
+        BM25Index::load(root).is_none(),
+        "an index cut by an older chunker is invalid"
+    );
+    let rebuilt = BM25Index::rebuild_incremental(root, &index);
+    assert_eq!(rebuilt.chunker_version, CHUNKER_VERSION);
+    assert!(
+        rebuilt.chunks.iter().all(|c| c.content != "stale")
+            && rebuilt.chunks.iter().any(|c| c.content.contains("alpha")),
+        "every file is cut again, unchanged ones included"
+    );
+}

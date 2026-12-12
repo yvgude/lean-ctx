@@ -76,12 +76,38 @@ fn env_u64(var: &str) -> Option<u64> {
 
 /// #1113: detect shell loop constructs that are intentionally long-running.
 /// Matches `while true`, `while :`, `while sleep`, `for … in`, and similar
-/// patterns used for poll loops and background monitors.
+/// patterns used for poll loops and background monitors — at any command
+/// position, not only at the start: `cd x && while …` and the brace group the
+/// agent-wrapper rebuild emits (`{ while …\n} && pwd -P >| …`, GH #2316) are
+/// loops too.
 fn is_loop_command(lower: &str) -> bool {
-    let trimmed = lower.trim_start();
-    trimmed.starts_with("while ")
-        || trimmed.starts_with("until ")
-        || (trimmed.starts_with("for ") && trimmed.contains(" in "))
+    static_loop_regex().is_match(lower)
+}
+
+fn static_loop_regex() -> &'static regex::Regex {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    RE.get_or_init(|| {
+        regex::Regex::new(r"(?:^|[;&|({\n]|\bdo|\bthen)\s*(?:while|until)\s|(?:^|[;&|({\n]|\bdo|\bthen)\s*for\s+[a-z_][a-z0-9_]*\s+in\s")
+            .expect("valid loop regex")
+    })
+}
+
+/// The command a timeout tier is chosen for. The agent-wrapper rebuild puts
+/// the real command in a brace group (`{ <cmd>\n} && pwd -P >| …`, #939);
+/// classifying the group itself matched no heavy prefix, so every
+/// hook-wrapped build, test or loop got the 2-minute default (GH #2316).
+fn classification_view(command: &str) -> &str {
+    let mut cmd = command.trim();
+    if let Some(open) = cmd.strip_prefix('{')
+        && let Some(close) = open.rfind("\n}")
+        && open[close + 2..].trim_start().starts_with("&& pwd")
+    {
+        cmd = open[..close].trim();
+    }
+    while let Some(rest) = cmd.strip_prefix('{').or_else(|| cmd.strip_prefix('(')) {
+        cmd = rest.trim_start();
+    }
+    cmd
 }
 
 /// Strip leading `KEY=value` env-var assignments from a command string.
@@ -106,31 +132,37 @@ fn strip_env_prefix(cmd: &str) -> &str {
     }
 }
 
-/// #2324: reduce the program word to its bare name so an interpreter called by
-/// path (`.venv/bin/python`, `/opt/python/3.13/bin/python3.13`) matches the same
-/// prefixes as `python`/`python3`. Drops the directory and a trailing `.N`
-/// version (`python3.13` → `python3`). Returns `None` when nothing changes.
-fn strip_program_path(cmd: &str) -> Option<String> {
-    let (program, args) = cmd.split_once(' ').unwrap_or((cmd, ""));
-    let mut name = program.rsplit_once('/').map_or(program, |(_, base)| base);
-    while let Some((head, version)) = name.rsplit_once('.') {
-        if head.is_empty() || version.is_empty() || !version.bytes().all(|b| b.is_ascii_digit()) {
+/// The command with its program reduced to the bare name: the directory part
+/// of a path is dropped (`.venv/bin/python x` → `python x`) and a versioned
+/// interpreter loses its version suffix (`python3.13` → `python3`), so the
+/// heavy prefixes match however the program was invoked (#2324). A program
+/// without `/` and without a version suffix comes back unchanged.
+fn program_by_name(cmd: &str) -> String {
+    let (program, rest) = cmd.split_once(' ').unwrap_or((cmd, ""));
+    let mut name = program.rsplit('/').next().unwrap_or(program);
+    if name.is_empty() {
+        return cmd.to_string();
+    }
+    for interpreter in ["python3", "python", "pypy3", "node", "ruby", "perl"] {
+        if let Some(version) = name
+            .strip_prefix(interpreter)
+            .and_then(|v| v.strip_prefix('.'))
+            && !version.is_empty()
+            && version.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+        {
+            name = interpreter;
             break;
         }
-        name = head;
     }
-    if name.is_empty() || name == program {
-        return None;
-    }
-    Some(if args.is_empty() {
+    if rest.is_empty() {
         name.to_string()
     } else {
-        format!("{name} {args}")
-    })
+        format!("{name} {rest}")
+    }
 }
 
 fn is_heavy_command(command: &str) -> bool {
-    let cmd = command.trim();
+    let cmd = classification_view(command).trim();
     let lower = cmd.to_lowercase();
     // #1113: shell loops (`while true; do ... done`, `for i in ...`) are
     // intentionally long-running poll/monitor scripts. Killing them at 120s
@@ -204,12 +236,19 @@ fn is_heavy_command(command: &str) -> bool {
     ];
 
     let cfg_prefixes = config::Config::load().shell_heavy_prefixes;
-    let matches_prefix = |s: &str| {
-        HEAVY_PREFIXES.iter().any(|p| s.starts_with(p))
-            || cfg_prefixes.iter().any(|p| s.starts_with(p.as_str()))
+    let matches_heavy = |s: &str| {
+        let matches = |s: &str| {
+            HEAVY_PREFIXES.iter().any(|p| s.starts_with(p))
+                || cfg_prefixes.iter().any(|p| s.starts_with(p.as_str()))
+        };
+        if matches(s) {
+            return true;
+        }
+        // #2324: an interpreter or tool called by its path (`.venv/bin/python`,
+        // `/opt/homebrew/bin/python3.13`) is the same program as its bare name.
+        let program = program_by_name(s);
+        program != s && matches(&program)
     };
-    let matches_heavy =
-        |s: &str| matches_prefix(s) || strip_program_path(s).is_some_and(|s| matches_prefix(&s));
 
     if matches_heavy(&lower) {
         return true;
@@ -535,6 +574,57 @@ mod tests {
         crate::test_env::remove_var("LEAN_CTX_SHELL_TIMEOUT_MS");
         if let Some(v) = saved_ms {
             crate::test_env::set_var("LEAN_CTX_SHELL_TIMEOUT_MS", v);
+        }
+    }
+
+    /// GH #2316: the agent-wrapper rebuild puts the real command in a brace
+    /// group with a cwd-tracking tail. Loops and heavy commands inside it get
+    /// the heavy ceiling; ordinary commands inside it stay on the default.
+    #[test]
+    fn interpreters_called_by_path_are_heavy() {
+        for cmd in [
+            ".venv/bin/python job.py",
+            "/opt/homebrew/bin/python3.13 scripts/audit.py",
+            "/usr/bin/python3 -m pytest",
+            "cd /repo && .venv/bin/python -m pytest -q",
+            "{ ./.venv/bin/python3.12 train.py\n} && pwd -P >| /tmp/claude-1-cwd",
+            "RUST_LOG=debug /usr/local/bin/cargo test --lib",
+        ] {
+            assert!(super::is_heavy_command(cmd), "expected heavy: {cmd:?}");
+        }
+        for cmd in [
+            "/bin/ls -la",
+            "/usr/bin/git status",
+            ".venv/bin/pythonista x",
+        ] {
+            assert!(!super::is_heavy_command(cmd), "expected default: {cmd:?}");
+        }
+        assert_eq!(super::program_by_name("python3.13 x.py"), "python3 x.py");
+        assert_eq!(super::program_by_name("/a/b/node"), "node");
+        assert_eq!(super::program_by_name("git status"), "git status");
+    }
+
+    #[test]
+    fn wrapped_commands_classify_by_their_inner_command() {
+        for cmd in [
+            "{ while [ $SECONDS -lt 150 ]; do sleep 5; done; echo ok\n} && pwd -P >| /tmp/claude-1-cwd",
+            "{ until curl -sf localhost:3000; do sleep 2; done\n} && pwd",
+            "{ for f in *.log; do gzip $f; done\n} && pwd -P >| /tmp/claude-1-cwd",
+            "{ cd /repo && cargo build --release\n} && pwd -P >| /tmp/claude-1-cwd",
+            "{ cargo test --lib\n} && pwd",
+            "cd /repo && while true; do sleep 1; done",
+            "true; while :; do sleep 1; done",
+        ] {
+            assert!(super::is_heavy_command(cmd), "expected heavy: {cmd:?}");
+        }
+        for cmd in [
+            "{ sleep 150; echo ok\n} && pwd -P >| /tmp/claude-1-cwd",
+            "{ git status\n} && pwd",
+            "echo while true",
+            "grep -n 'for x in' src/lib.rs",
+            "{ echo before\n} && pwd -P >| /tmp/claude-1-cwd",
+        ] {
+            assert!(!super::is_heavy_command(cmd), "expected default: {cmd:?}");
         }
     }
 }

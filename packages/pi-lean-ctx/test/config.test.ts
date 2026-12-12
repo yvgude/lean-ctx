@@ -6,6 +6,7 @@ import { join } from "node:path";
 import {
   loadPiConfig,
   piConfigPath,
+  planSessionTools,
   REPLACEABLE_BUILTIN_TOOLS,
   resolvePiShellPath,
   resolveRouteShell,
@@ -148,6 +149,73 @@ describe("resolveSuppressedBuiltins", () => {
         }
       }
     }
+  });
+});
+
+describe("planSessionTools (#2327)", () => {
+  const BUILTINS = ["read", "bash", "edit", "write", "grep", "find", "ls"];
+  const CTX = ["ctx_read", "ctx_shell", "ctx_ls", "ctx_find", "ctx_grep", "ctx_search"];
+  const replace = resolveSuppressedBuiltins("replace", true);
+  const MUTATION = new Set(["edit", "write"]);
+  const READ_PATH = new Set(["read", "bash", "ls", "find", "grep", ...CTX]);
+
+  it("parent session with ctx_* active: replace mode suppresses all five natives", () => {
+    const plan = planSessionTools([...BUILTINS, ...CTX], replace);
+    expect([...plan.suppressed].sort()).toEqual(["bash", "find", "grep", "ls", "read"]);
+    expect(plan.kept).toEqual([]);
+    expect(plan.activeTools.sort()).toEqual(["edit", "write", ...CTX].sort());
+  });
+
+  it("child session whose allowlist holds only builtins keeps every native", () => {
+    // pi-subagents general-purpose: read, bash, edit, write, grep, find, ls.
+    const plan = planSessionTools([...BUILTINS, "ask_parent", "notify_parent"], replace);
+    expect(plan.suppressed).toEqual([]);
+    expect(plan.kept.sort()).toEqual(["bash", "find", "grep", "ls", "read"]);
+    expect(plan.activeTools).toEqual([...BUILTINS, "ask_parent", "notify_parent"]);
+  });
+
+  it("partial replacement set: only builtins whose ctx_* is active are removed", () => {
+    const plan = planSessionTools([...BUILTINS, "ctx_read", "ctx_shell"], replace);
+    expect(plan.suppressed.sort()).toEqual(["bash", "read"]);
+    expect(plan.kept.sort()).toEqual(["find", "grep", "ls"]);
+    expect(plan.activeTools).toContain("ls");
+    expect(plan.activeTools).not.toContain("read");
+  });
+
+  it("additive+routeShell removes bash only when ctx_shell is active", () => {
+    const routeShell = resolveSuppressedBuiltins("additive", true);
+    expect(planSessionTools([...BUILTINS, "ctx_shell"], routeShell).activeTools).not.toContain("bash");
+    expect(planSessionTools(BUILTINS, routeShell).activeTools).toContain("bash");
+  });
+
+  it("never leaves edit/write without a read-capable tool", () => {
+    const sessions: string[][] = [
+      BUILTINS,
+      [...BUILTINS, ...CTX],
+      ["edit", "write", "read"],
+      ["edit", "write", "bash", "ctx_shell"],
+      ["edit", "write", "read", "ctx_shell"],
+      [...BUILTINS, "ctx_read"],
+    ];
+    for (const mode of ["additive", "replace"] as const) {
+      for (const routeShell of [false, true]) {
+        const configured = resolveSuppressedBuiltins(mode, routeShell);
+        for (const session of sessions) {
+          const { activeTools } = planSessionTools(session, configured);
+          const hasMutation = activeTools.some((t) => MUTATION.has(t));
+          const hadRead = session.some((t) => READ_PATH.has(t));
+          if (hasMutation && hadRead) {
+            expect(activeTools.some((t) => READ_PATH.has(t))).toBe(true);
+          }
+        }
+      }
+    }
+  });
+
+  it("does not add tools a session never had", () => {
+    const plan = planSessionTools(["edit", "write"], replace);
+    expect(plan.activeTools).toEqual(["edit", "write"]);
+    expect(plan.kept).toEqual([]);
   });
 });
 

@@ -12,6 +12,62 @@ pub(crate) fn tool_execution_error(message: String) -> ErrorData {
     ErrorData::new(TOOL_EXECUTION_ERROR, message, None)
 }
 
+/// Key in `ErrorData::data` by which a tool names the telemetry category of
+/// a failure that happened outside LeanCTX (a remote server's status, a
+/// dropped connection, a timeout). Dispatch reads it for the error category
+/// only; the agent never sees it, because an `INVALID_PARAMS` error reaches
+/// the agent as a text-only soft error.
+pub const UPSTREAM_CATEGORY_KEY: &str = "upstream_category";
+
+/// The kinds of failure outside LeanCTX a tool may report by
+/// [`UPSTREAM_CATEGORY_KEY`]. Anything else keeps the category of the code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpstreamFailure {
+    /// The remote end answered with an error status or the connection failed.
+    Network,
+    /// The remote end did not answer in time.
+    Timeout,
+}
+
+impl UpstreamFailure {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Network => "network",
+            Self::Timeout => "timeout",
+        }
+    }
+
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "network" => Some(Self::Network),
+            "timeout" => Some(Self::Timeout),
+            _ => None,
+        }
+    }
+
+    /// The failure a tool reported on `error`, if any.
+    #[must_use]
+    pub fn of(error: &ErrorData) -> Option<Self> {
+        error
+            .data
+            .as_ref()?
+            .get(UPSTREAM_CATEGORY_KEY)?
+            .as_str()
+            .and_then(Self::parse)
+    }
+}
+
+/// A refused call whose cause lies outside LeanCTX. The agent gets the same
+/// soft error as for any `INVALID_PARAMS`; telemetry counts it as `failure`.
+pub(crate) fn upstream_error(message: String, failure: UpstreamFailure) -> ErrorData {
+    ErrorData::invalid_params(
+        message,
+        Some(serde_json::json!({ UPSTREAM_CATEGORY_KEY: failure.as_str() })),
+    )
+}
+
 /// Path arguments shared by MCP dispatch and the embedded Engine boundary.
 pub const PATH_LIKE_KEYS: &[&str] = &[
     "path",
