@@ -112,6 +112,12 @@ mod tests_gh2276_followup;
 #[cfg(test)]
 mod tests_gh2310;
 #[cfg(test)]
+mod tests_gh2319;
+#[cfg(test)]
+mod tests_gh2320;
+#[cfg(test)]
+mod tests_gh2329;
+#[cfg(test)]
 mod tests_ghsa_3124;
 #[cfg(test)]
 mod tests_heredoc_quotes;

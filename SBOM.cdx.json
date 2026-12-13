@@ -17038,7 +17038,7 @@
         "registry+https://github.com/rust-lang/crates.io-index#zip@9.0.5",
         "registry+https://github.com/rust-lang/crates.io-index#zstd@0.14.3"
       ],
-      "ref": "path+file://./rust#lean-ctx-engine@3.12.18"
+      "ref": "path+file://./rust#lean-ctx-engine@3.12.19"
     },
     {
       "dependsOn": [
@@ -20944,14 +20944,14 @@
   ],
   "metadata": {
     "component": {
-      "bom-ref": "path+file://./rust#lean-ctx-engine@3.12.18",
+      "bom-ref": "path+file://./rust#lean-ctx-engine@3.12.19",
       "components": [
         {
-          "bom-ref": "path+file://./rust#lean-ctx-engine@3.12.18 bin-target-0",
+          "bom-ref": "path+file://./rust#lean-ctx-engine@3.12.19 bin-target-0",
           "name": "lean_ctx",
-          "purl": "pkg:cargo/lean-ctx-engine@3.12.18?download_url=file://.#src/lib.rs",
+          "purl": "pkg:cargo/lean-ctx-engine@3.12.19?download_url=file://.#src/lib.rs",
           "type": "library",
-          "version": "3.12.18"
+          "version": "3.12.19"
         }
       ],
       "description": "LeanCTX | OSS library: the open-source runtime for the Context Gateway for AI agents behind the lean-ctx CLI, MCP server and proxy integrations.",
@@ -20971,10 +20971,10 @@
         }
       ],
       "name": "lean-ctx-engine",
-      "purl": "pkg:cargo/lean-ctx-engine@3.12.18?download_url=file://.",
+      "purl": "pkg:cargo/lean-ctx-engine@3.12.19?download_url=file://.",
       "scope": "required",
       "type": "library",
-      "version": "3.12.18"
+      "version": "3.12.19"
     },
     "properties": [
       {
@@ -20983,7 +20983,7 @@
       },
       {
         "name": "leanctx:cargo-lock-sha256",
-        "value": "0654274bf7a3f473db096cef0081f4026c0c8d2a194ac8f8830e89aa27a07009"
+        "value": "4f50cc77fba5060eb80fced667970888f4c64aca541799b8b57462ae2ac46d3b"
       }
     ],
     "tools": [

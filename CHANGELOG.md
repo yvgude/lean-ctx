@@ -6,6 +6,28 @@ Current positioning: [LeanCTX Engine — Context Gateway for AI Systems](docs/PO
 
 ## [Unreleased]
 
+## [3.12.19] — 2026-12-13
+
+### Fixed
+
+- **A literal `cd` that opens a `for` body no longer blocks git (#2329).**
+  `for d in a b; do cd /abs/path && git fetch; done` was refused as a lean-ctx
+  state change. A `cd` with one literal absolute path straight after `do`, in
+  a single `for` loop, is now followed like a `cd` outside a loop; `while`,
+  `until`, nested loops, functions and relative or expanded targets stay
+  unknown. When git is refused only because the run directory cannot be told,
+  the refusal now says so and suggests `git -C DIR`.
+- **`${p#*/}` and `${p%/*}` on literal values are worked out (#2320).**
+  `p=a/3; gh pr view ${p#*/} -R o/${p%/*}` was refused as running a program on
+  lean-ctx's own state. Prefix and suffix removals (`#`, `##`, `%`, `%%`) on
+  literal values are now computed per value; a value that cannot be worked out
+  keeps the fail-closed reading, and its refusal names the expansion instead of
+  the state directory.
+- **An unresolvable `$(…)` names the word, not the records directory
+  (#2319).** A command whose path comes from a command substitution was
+  reported as reading `~/.local/share/lean-ctx` agent records; the refusal now
+  names the word that could not be resolved and asks for a literal path.
+
 ## [3.12.18] — 2026-12-12
 
 ### Fixed
