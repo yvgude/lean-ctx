@@ -328,6 +328,9 @@ fn reads_records(cmd: &str) -> Option<String> {
         )],
         &[std::path::PathBuf::from("/home/u")],
     )
+    .map(|hit| match hit {
+        RecordsHit::Named(word) | RecordsHit::Unresolved(word) => word,
+    })
 }
 
 /// §37.4: a word of a single command that names the agent records

@@ -692,7 +692,8 @@ fn is_identifier(word: &str) -> bool {
 
 /// `word` with every expansion of variable `name` (`$name`, `${name}`, and
 /// `${name…}` forms such as `${name%/}`, read as the whole value) replaced
-/// by `value`.
+/// by `value`. A prefix or suffix removal (`${name#pat}`, `${name%%pat}`)
+/// that [`trim_expansion`] can work out on `value` is replaced by its result.
 fn substitute(word: &str, name: &str, value: &str) -> String {
     let mut out = String::with_capacity(word.len());
     let mut rest = word;
@@ -704,7 +705,10 @@ fn substitute(word: &str, name: &str, value: &str) -> String {
             && !tail.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
             && let Some(close) = tail.find('}')
         {
-            out.push_str(value);
+            match trim_expansion(value, &tail[..close]) {
+                Some(trimmed) => out.push_str(&trimmed),
+                None => out.push_str(value),
+            }
             rest = &tail[close + 1..];
             continue;
         }
@@ -720,6 +724,161 @@ fn substitute(word: &str, name: &str, value: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+/// The result of the prefix or suffix removal `op` (`#pat`, `##pat`,
+/// `%pat`, `%%pat`) on the literal `value`, as the shell computes it (#2320);
+/// `None` for any other operator, for a value that is not plain literal
+/// text (a run-time value, a `$`, a quote, a tilde, a glob, a space) and for
+/// a pattern this reading does not follow (quoting, a nested expansion, a
+/// character class, an extended glob).
+fn trim_expansion(value: &str, op: &str) -> Option<String> {
+    let (pattern, suffix, longest) = if let Some(p) = op.strip_prefix("##") {
+        (p, false, true)
+    } else if let Some(p) = op.strip_prefix('#') {
+        (p, false, false)
+    } else if let Some(p) = op.strip_prefix("%%") {
+        (p, true, true)
+    } else {
+        (op.strip_prefix('%')?, true, false)
+    };
+    let plain_value = value
+        .chars()
+        .all(|c| !c.is_whitespace() && !c.is_control() && !"$`'\"\\~*?[]{}()|&;<>".contains(c));
+    if !plain_value || !plain_pattern(pattern) {
+        return None;
+    }
+    let pattern: Vec<char> = pattern.chars().collect();
+    let chars: Vec<char> = value.chars().collect();
+    let n = chars.len();
+    let cut = if longest {
+        // The longest match: the most characters taken away.
+        if suffix {
+            (0..=n).find(|&k| glob_matches(&pattern, &chars[k..]))
+        } else {
+            (0..=n).rev().find(|&k| glob_matches(&pattern, &chars[..k]))
+        }
+    } else if suffix {
+        (0..=n).rev().find(|&k| glob_matches(&pattern, &chars[k..]))
+    } else {
+        (0..=n).find(|&k| glob_matches(&pattern, &chars[..k]))
+    };
+    let kept: String = match cut {
+        Some(k) if suffix => chars[..k].iter().collect(),
+        Some(k) => chars[k..].iter().collect(),
+        None => value.to_string(),
+    };
+    Some(kept)
+}
+
+/// Most `*` a removal pattern may hold for [`trim_expansion`] to work it out.
+const MAX_PATTERN_STARS: usize = 8;
+
+/// Whether [`glob_matches`] reads `pattern` as the shell does: only plain
+/// characters, `*`, `?` and closed bracket expressions without classes.
+fn plain_pattern(pattern: &str) -> bool {
+    if pattern.matches('*').count() > MAX_PATTERN_STARS {
+        return false;
+    }
+    let chars: Vec<char> = pattern.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c.is_whitespace() || c.is_control() || "$`'\"\\{}()|&;<>~#^".contains(c) {
+            return false;
+        }
+        match c {
+            ']' => return false,
+            '[' => match bracket_len(&chars[i + 1..]) {
+                Some(len) => i += len + 1,
+                None => return false,
+            },
+            _ => i += 1,
+        }
+    }
+    true
+}
+
+/// The length of the bracket expression after an opening `[`, its closing
+/// `]` included; `None` when it does not close or holds a class (`[:`,
+/// `[=`, `[.`) or anything [`plain_pattern`] refuses.
+fn bracket_len(rest: &[char]) -> Option<usize> {
+    let skip = usize::from(matches!(rest.first(), Some('!' | '^')));
+    let lead = usize::from(rest.get(skip) == Some(&']'));
+    let mut j = skip + lead;
+    while let Some(&c) = rest.get(j) {
+        match c {
+            ']' => return Some(j + 1),
+            '[' => return None,
+            c if c.is_whitespace() || c.is_control() || "$`'\"\\{}()|&;<>".contains(c) => {
+                return None;
+            }
+            _ => j += 1,
+        }
+    }
+    None
+}
+
+/// Whether `text` matches the shell pattern `pattern`, checked by
+/// [`plain_pattern`] (`*` matches any run of characters, `/` included).
+/// Iterative, with a return to the last `*` on a mismatch, so the time is
+/// bounded by `pattern.len() * text.len()` whatever the stars (#2320).
+fn glob_matches(pattern: &[char], text: &[char]) -> bool {
+    let (mut p, mut t) = (0, 0);
+    // The pattern position after the last `*` and the text position it
+    // was tried at.
+    let mut star: Option<(usize, usize)> = None;
+    while t < text.len() {
+        if pattern.get(p) == Some(&'*') {
+            p += 1;
+            star = Some((p, t));
+            continue;
+        }
+        if let Some(step) = pattern_char_step(&pattern[p..], text[t]) {
+            p += step;
+            t += 1;
+            continue;
+        }
+        match star {
+            Some((after, tried)) => {
+                p = after;
+                t = tried + 1;
+                star = Some((after, tried + 1));
+            }
+            None => return false,
+        }
+    }
+    pattern[p..].iter().all(|&c| c == '*')
+}
+
+/// How many pattern characters the first element of `pattern` takes when it
+/// matches `c`: 1 for a plain character or `?`, the bracket expression's
+/// length for one; `None` when it does not match or `pattern` is empty.
+fn pattern_char_step(pattern: &[char], c: char) -> Option<usize> {
+    match *pattern.first()? {
+        '?' => Some(1),
+        '[' => {
+            let rest = &pattern[1..];
+            let len = bracket_len(rest)?;
+            let body = &rest[..len - 1];
+            let negate = matches!(body.first(), Some('!' | '^'));
+            let members = &body[usize::from(negate)..];
+            let mut hit = false;
+            let mut j = 0;
+            while j < members.len() {
+                if members.get(j + 1) == Some(&'-') && j + 2 < members.len() {
+                    hit |= members[j] <= c && c <= members[j + 2];
+                    j += 3;
+                } else {
+                    hit |= members[j] == c;
+                    j += 1;
+                }
+            }
+            (hit != negate).then_some(len + 1)
+        }
+        '*' => None,
+        first => (first == c).then_some(1),
+    }
 }
 
 /// Whether `word` expands variable `name`.
@@ -979,9 +1138,59 @@ fn opaque_targets(tokens: &[String], i: usize) -> Vec<String> {
     names
 }
 
+/// Whether `tokens[i]` stands where the shell reads a command word: first on
+/// the line, after a separator or after a keyword that opens a command list.
+fn in_command_position(tokens: &[String], i: usize) -> bool {
+    let token = &tokens[i];
+    if token.starts_with(['(', ';', '{']) {
+        return true;
+    }
+    let Some(prev) = i.checked_sub(1).map(|k| tokens[k].as_str()) else {
+        return true;
+    };
+    prev.ends_with([';', '&', '|'])
+        || matches!(
+            prev,
+            "do" | "then" | "else" | "elif" | "if" | "while" | "until" | "!" | "{" | "("
+        )
+}
+
+/// Whether the `cd` at `tokens[i]` is the one directory change this check
+/// follows in a loop body (gh-2329): `cd` with one literal absolute word
+/// (`/…`, `~`, `~/…`; no expansion, glob, quote or option) that opens the
+/// body of the only enclosing loop, a `for NAME [in WORDS]` loop. Every pass
+/// then lands in the same directory before anything else of the body runs,
+/// so the body runs where it runs after one pass, and a later command where
+/// it may run after the loop: where the line started or there. A relative or
+/// expanded word may land elsewhere on each pass; a `while`/`until`
+/// condition, a C-style `for`'s expressions and an outer body run again
+/// after the `cd`.
+fn loop_cd_is_literal(tokens: &[String], i: usize, loops: &[bool]) -> bool {
+    if tokens[i] != "cd" || i == 0 || tokens[i - 1] != "do" || loops != [true] {
+        return false;
+    }
+    let Some(word) = tokens.get(i + 1) else {
+        return false;
+    };
+    let word = word.trim_end_matches(';');
+    let plain = |text: &str| {
+        !text.contains("..")
+            && text.chars().all(|c| {
+                c.is_alphanumeric() || matches!(c, '/' | '.' | '_' | '-' | '+' | '@' | ':' | ',')
+            })
+    };
+    let shaped = word.starts_with('/') || word == "~" || word.starts_with("~/");
+    let separated = tokens.get(i + 2).is_none_or(|next| {
+        tokens[i + 1].ends_with(';') || matches!(next.as_str(), "&&" | "||" | ";" | "done")
+    });
+    shaped && plain(word.strip_prefix('~').unwrap_or(word)) && separated
+}
+
 /// Records [`LINE_CD_HAZARD`] for `tokens`: a `cd`, `pushd` or `popd` in a
 /// loop or function body or a trap (it runs an unknown number of times), or
 /// a line that sets `CDPATH`, `HOME` or `OLDPWD` (which move `cd`'s target).
+/// A literal absolute `cd` that opens a `for` body is no hazard
+/// ([`loop_cd_is_literal`]).
 fn record_cd_hazard(tokens: &[String]) {
     let is_cd = |w: &str| {
         let w = w.trim_start_matches(['(', '{', ';']);
@@ -993,6 +1202,11 @@ fn record_cd_hazard(tokens: &[String]) {
     let mut hazard = None;
     let mut stack: Vec<u8> = Vec::new();
     let mut function_pending = false;
+    // The loop keywords whose `do` is still to come: `true` for a
+    // `for NAME` in command position, `false` for any other.
+    let mut loop_heads: Vec<bool> = Vec::new();
+    // For each open `do` body, whether it belongs to such a `for` loop.
+    let mut loops: Vec<bool> = Vec::new();
     for (i, token) in tokens.iter().enumerate() {
         let word = token.trim_start_matches(['(', ';']).trim_end_matches(';');
         if let Some((name, _)) = token.split_once('=')
@@ -1011,15 +1225,31 @@ fn record_cd_hazard(tokens: &[String]) {
         if token.ends_with("()") || token == "()" || word == "function" {
             function_pending = true;
         }
+        match word {
+            "for" => loop_heads.push(
+                in_command_position(tokens, i)
+                    && tokens
+                        .get(i + 1)
+                        .is_some_and(|name| is_identifier(name.trim_end_matches(';'))),
+            ),
+            "while" | "until" | "select" => loop_heads.push(false),
+            _ => {}
+        }
         if word == "do" {
             stack.push(b'd');
+            loops.push(loop_heads.pop().unwrap_or(false));
         } else if word == "done" || word == "}" {
-            stack.pop();
+            if stack.pop() == Some(b'd') {
+                loops.pop();
+            }
         } else if word.starts_with('{') {
             stack.push(if function_pending { b'f' } else { b'b' });
             function_pending = false;
         }
-        if stack.iter().any(|&k| k != b'b') && is_cd(token) {
+        if stack.iter().any(|&k| k != b'b')
+            && is_cd(token)
+            && !(stack.iter().all(|&k| k != b'f') && loop_cd_is_literal(tokens, i, &loops))
+        {
             hazard = Some("the `cd` in a loop or function body".to_string());
             break;
         }
@@ -1546,7 +1776,17 @@ fn opaque_expansions(token: &str, bound: &[(String, Vec<String>)], opaque: &str)
         } else if op.is_empty() || op.starts_with('[') {
             vec![rest[at..=at + 2 + close].to_string()]
         } else if bound.iter().any(|(n, _)| n == name) {
-            vec![opaque.to_string()]
+            // #2320: a prefix or suffix removal on literal values is worked
+            // out per value by [`substitute`]; any other operator is not.
+            let trimmable = bound
+                .iter()
+                .filter(|(n, _)| n == name)
+                .all(|(_, values)| values.iter().all(|v| trim_expansion(v, op).is_some()));
+            if trimmable {
+                vec![rest[at..=at + 2 + close].to_string()]
+            } else {
+                vec![opaque.to_string()]
+            }
         } else if let Some(word) = [":-", ":=", "-", "="]
             .iter()
             .find_map(|p| op.strip_prefix(p))
@@ -2202,6 +2442,14 @@ struct Tampering {
     /// The built-in rule that fired, when one narrower than "writes the
     /// state" explains the refusal (gh-2276).
     rule: Option<&'static str>,
+    /// Set when git is refused only because the directory it runs in could
+    /// not be followed: why (``the `cd` in a loop or function body``), so
+    /// the refusal names that instead of a state change (gh-2329).
+    run_dir_unknown: Option<String>,
+    /// Set when the words judged hold a run-time value this check stands in
+    /// for with lean-ctx's state (#2320): the refusal names that value as
+    /// the reason, not the state.
+    runtime: bool,
 }
 
 impl Tampering {
@@ -2211,6 +2459,8 @@ impl Tampering {
             writes,
             unplaced: None,
             rule: None,
+            run_dir_unknown: None,
+            runtime: false,
         }
     }
 }
@@ -2834,10 +3084,11 @@ fn git_option_runs_program(arg: &str) -> bool {
 }
 
 /// The rule a refused `git` broke, for the refusal (gh-2276).
-const GIT_STATE_RULE: &str = "git in a repository at or above lean-ctx's state (through `-C`, \
-     `--git-dir`, `--work-tree` or the run directory) may only read; above it, `fetch`, \
-     `commit`, `push`, `branch`, `tag`, `remote` and `worktree` also run, and no git command \
-     may name a path inside it";
+const GIT_STATE_RULE: &str = "git in a repository inside lean-ctx's state or above it (through \
+     `-C`, `--git-dir`, `--work-tree` or the run directory) may only read; in a repository \
+     above it, `fetch`, `commit`, `push`, `branch`, `tag`, `remote` and `worktree` also run, \
+     and a git command that does more than read may not name a path inside the state or above \
+     it";
 
 /// How a directory lies to lean-ctx's state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -2860,6 +3111,9 @@ struct GitPlace<'a> {
     show: &'a dyn Fn(&str) -> String,
     /// The run directory that reaches the state the most, if any does.
     cwd: Option<(StateReach, String)>,
+    /// Why the run directory is unknown, when it is ([`unknown_cwd_cause`]):
+    /// `cwd` then stands for lean-ctx's state.
+    cwd_unknown: Option<String>,
     /// Git's location variables that may be set for this command
     /// ([`segment_git_environment`]).
     env: Vec<(String, String)>,
@@ -2914,6 +3168,15 @@ fn git_word_is_absolute(word: &str) -> bool {
         && (word.starts_with(['/', '~']) || std::path::Path::new(word).is_absolute())
 }
 
+/// A `git` command [`git_effect`] refuses.
+struct GitRefusal {
+    /// The command and the place that refused it, for the refusal.
+    what: String,
+    /// Set when the refusal rests only on a run directory this check could
+    /// not follow: why it is unknown ([`unknown_cwd_cause`]).
+    unknown_run_dir: Option<String>,
+}
+
 /// `git` at or above lean-ctx's state — through `-C`/`--git-dir`/
 /// `--work-tree` or the directory it runs in — may only read: a dotfiles
 /// checkout there rewrites the config. A read that pages (`-p`,
@@ -2925,7 +3188,7 @@ fn git_word_is_absolute(word: &str) -> bool {
 /// directory then does not count. Whatever the repository, a writing
 /// subcommand may not name a path at or above the state (`worktree add`,
 /// `clone`, `push` into it). The refusal's words when refused.
-fn git_effect(tokens: &[String], place: &GitPlace<'_>) -> Option<String> {
+fn git_effect(tokens: &[String], place: &GitPlace<'_>) -> Option<GitRefusal> {
     let mut repo: Vec<String> = Vec::new();
     // The directory `-C` moved git to, as a word, and whether it is absolute.
     let mut anchor: Option<String> = None;
@@ -3101,12 +3364,15 @@ fn git_effect(tokens: &[String], place: &GitPlace<'_>) -> Option<String> {
         .filter(|(reach, _)| *reach != StateReach::Apart)
         .chain(unresolved)
         .max_by_key(|(reach, _)| *reach);
+    // Whether the unknown run directory is what places git in the state.
+    let mut by_unknown_cwd = false;
     if !anchored
         && let Some((reach, dir)) = &place.cwd
         && *reach != StateReach::Apart
         && named.as_ref().is_none_or(|(r, _)| reach > r)
     {
         named = Some((*reach, format!("run directory {dir}")));
+        by_unknown_cwd = place.cwd_unknown.is_some();
     }
     if !anchored
         && discovers
@@ -3115,6 +3381,7 @@ fn git_effect(tokens: &[String], place: &GitPlace<'_>) -> Option<String> {
         && named.as_ref().is_none_or(|(r, _)| reach > r)
     {
         named = Some((*reach, format!("repository {root} above the run directory")));
+        by_unknown_cwd = false;
     }
     let reads = !runs
         && !tokens[i.min(tokens.len())..]
@@ -3125,7 +3392,12 @@ fn git_effect(tokens: &[String], place: &GitPlace<'_>) -> Option<String> {
     if reads {
         return None;
     }
-    let refuse = |what: &str| Some(format!("git {sub} ({what})"));
+    let refuse = |what: &str| {
+        Some(GitRefusal {
+            what: format!("git {sub} ({what})"),
+            unknown_run_dir: None,
+        })
+    };
     if let Some((reach, what)) = &named {
         let git_dir_only = *reach == StateReach::Above
             && !runs
@@ -3133,6 +3405,12 @@ fn git_effect(tokens: &[String], place: &GitPlace<'_>) -> Option<String> {
             && GIT_DIR_ONLY_SUBCOMMANDS.contains(&sub)
             && !rest.iter().any(|a| git_option_runs_program(a));
         if !git_dir_only {
+            if by_unknown_cwd {
+                return Some(GitRefusal {
+                    what: format!("git {sub}"),
+                    unknown_run_dir: place.cwd_unknown.clone(),
+                });
+            }
             let side = match reach {
                 StateReach::Inside => "inside lean-ctx's state",
                 _ => "above lean-ctx's state",
@@ -3818,6 +4096,7 @@ fn touches_program(
             reaches: &reaches,
             inside: &inside,
             show: &show,
+            cwd_unknown: run_dirs.is_none().then(unknown_cwd_cause),
             cwd,
             env: SEGMENT_GIT_ENV.with(|e| e.borrow().clone()),
             cwd_repo,
@@ -3833,9 +4112,10 @@ fn touches_program(
         if let Some(started) = started {
             LINE_CWD.with(|c| *c.borrow_mut() = started);
         }
-        return verdict.map(|what| Tampering {
+        return verdict.map(|refusal| Tampering {
             rule: Some(GIT_STATE_RULE),
-            ..Tampering::new(what, true)
+            run_dir_unknown: refusal.unknown_run_dir,
+            ..Tampering::new(refusal.what, true)
         });
     }
     if let Some(word) = extraction_effect(tokens, &reaches) {
@@ -4004,14 +4284,50 @@ fn reads_agent_records(
     tokens: &[String],
     records: &[std::path::PathBuf],
     homes: &[std::path::PathBuf],
-) -> Option<String> {
+) -> Option<RecordsHit> {
     if let Some(word) = records_word(tokens, records, homes) {
-        return Some(word);
+        return Some(RecordsHit::Named(word));
     }
-    record_variants(tokens)?
+    let word = record_variants(tokens)?
         .iter()
         .filter(|variant| variant.as_slice() != tokens)
-        .find_map(|variant| records_word(variant, records, homes))
+        .find_map(|variant| records_word(variant, records, homes))?;
+    // #2319: a word reaching the records only through a value this check
+    // could not follow is named as written, not as the directory standing in
+    // for that value.
+    Some(
+        tokens
+            .iter()
+            .find(|token| opaque_record_word(token, records, homes))
+            .map_or(RecordsHit::Named(word), |token| {
+                RecordsHit::Unresolved(unmark_literals(token))
+            }),
+    )
+}
+
+/// How a command reaches the agent records: through a word that names them
+/// (as written or through a variable bound to their path), or through a
+/// word whose run-time value stands for lean-ctx's state (fail closed).
+enum RecordsHit {
+    Named(String),
+    Unresolved(String),
+}
+
+/// Whether `token` reaches the agent records only through a run-time value
+/// ([`OPAQUE_MARK`]) in one of the values it may stand for.
+fn opaque_record_word(
+    token: &str,
+    records: &[std::path::PathBuf],
+    homes: &[std::path::PathBuf],
+) -> bool {
+    let single = [token.to_string()];
+    let (Some(raw), Some(mapped)) = (expanded_variants(&single), record_variants(&single)) else {
+        return false;
+    };
+    raw.iter().zip(&mapped).any(|(raw, mapped)| {
+        raw.iter().any(|w| w.contains(OPAQUE_MARK))
+            && records_word(mapped, records, homes).is_some()
+    })
 }
 
 /// [`expanded_variants`] for the agent records: a run-time value used as
@@ -4169,8 +4485,12 @@ pub(super) fn check_state_tampering(segment: &str, tokens: &[String]) -> Result<
     SEGMENT_GIT_ENV.with(|e| *e.borrow_mut() = segment_git_environment(segment));
     let _git_env = SegmentGitEnv;
     // The agent records are not readable from an agent shell (§37.4).
-    if let Some(word) = reads_agent_records(words, &records_guard::record_dirs(), &homes) {
-        return Err(records_guard::records_refusal(&word));
+    match reads_agent_records(words, &records_guard::record_dirs(), &homes) {
+        Some(RecordsHit::Named(word)) => return Err(records_guard::records_refusal(&word)),
+        Some(RecordsHit::Unresolved(word)) => {
+            return Err(records_guard::unresolved_records_refusal(&word));
+        }
+        None => {}
     }
     let mut verdict = match bound_variants(words) {
         // A run-time value counts only where the program writes through it.
@@ -4182,6 +4502,7 @@ pub(super) fn check_state_tampering(segment: &str, tokens: &[String]) -> Result<
                     // run-time value; name the words the command wrote.
                     if *runtime {
                         t.what = unmark_literals(&words.join(" "));
+                        t.runtime = true;
                     }
                     t
                 })
@@ -4216,6 +4537,19 @@ pub(super) fn check_state_tampering(segment: &str, tokens: &[String]) -> Result<
         .into()),
         Some(Tampering {
             what,
+            run_dir_unknown: Some(cause),
+            ..
+        }) => Err(format!(
+            "[BLOCKED — DO NOT RETRY] `{what}` would run in a directory this check cannot \
+             tell: the run directory is unknown after {cause}, so it may lie inside lean-ctx's \
+             own state (pause, claims, keys), where git may only read. Use a literal absolute \
+             directory in the `cd`, or place the repository with an absolute `git -C DIR`. This \
+             is lean-ctx's built-in state guard, not an allowlist rule: `lean-ctx allow` cannot \
+             lift it."
+        )
+        .into()),
+        Some(Tampering {
+            what,
             writes: true,
             rule,
             ..
@@ -4233,6 +4567,21 @@ pub(super) fn check_state_tampering(segment: &str, tokens: &[String]) -> Result<
             what,
             writes: false,
             unplaced: None,
+            runtime: true,
+            ..
+        }) => Err(format!(
+            "[BLOCKED — DO NOT RETRY] `{what}` passes {} to a program whose effect cannot be \
+             told from the command. This check cannot work out that value, so it may name \
+             lean-ctx's own state (pause, claims, keys), and the command cannot run from an \
+             agent shell. Write that word literally; otherwise ask the user to run the \
+             command in their own terminal.",
+            unworked_value(&what)
+        )
+        .into()),
+        Some(Tampering {
+            what,
+            writes: false,
+            unplaced: None,
             ..
         }) => Err(format!(
             "[BLOCKED — DO NOT RETRY] `{what}` runs a program on lean-ctx's own state (pause, \
@@ -4244,6 +4593,29 @@ pub(super) fn check_state_tampering(segment: &str, tokens: &[String]) -> Result<
         .into()),
         None => Ok(()),
     }
+}
+
+/// What [`check_state_tampering`] could not work out in `what`, for its
+/// refusal: the first parameter expansion with an operator (`${p#*/}`), or
+/// a value set at run time.
+fn unworked_value(what: &str) -> String {
+    let mut rest = what;
+    while let Some(at) = rest.find("${") {
+        let inner = &rest[at + 2..];
+        let Some(close) = expansion_body_len(inner) else {
+            break;
+        };
+        let body = &inner[..close];
+        let name_len = body
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '@' || c == '*'))
+            .unwrap_or(body.len());
+        if name_len < body.len() || body.is_empty() {
+            return format!("the parameter expansion `${{{body}}}`");
+        }
+        rest = &inner[close + 1..];
+    }
+    "a value set at run time (a command's output or a variable this check cannot follow)"
+        .to_string()
 }
 
 #[path = "records_guard.rs"]

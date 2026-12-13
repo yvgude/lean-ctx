@@ -3290,6 +3290,20 @@ pub(super) fn records_refusal(word: &str) -> ShellError {
     .into()
 }
 
+/// The refusal for a word whose value this check could not determine and
+/// which therefore may name the agent records (#2319): it names the word as
+/// written, not the directory standing in for its value, and gives no
+/// `ctx_agent` hint, since the command need not read the records at all.
+pub(super) fn unresolved_records_refusal(word: &str) -> ShellError {
+    format!(
+        "[BLOCKED — DO NOT RETRY] the value of `{word}` could not be determined before the \
+         command runs (it comes from a command substitution or another run-time value), so \
+         it may name lean-ctx's agent records, which are not readable from an agent shell. \
+         Write the path literally instead."
+    )
+    .into()
+}
+
 /// Refuses a command line that reads lean-ctx's agent records (§37.4),
 /// judged over the whole line: see the module documentation.
 pub(crate) fn check_records_line(line: &str) -> Result<(), ShellError> {
