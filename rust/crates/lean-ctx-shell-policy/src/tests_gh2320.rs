@@ -44,6 +44,9 @@ fn gh2320_repro_and_controls_run() {
 
 /// A removal worked out on a literal value that lands in lean-ctx's state
 /// is refused like the literal path.
+/// Unix only: a Windows data dir spells `\` separators, which POSIX
+/// shell text reads as escapes, so the literal path never reaches the check.
+#[cfg(unix)]
 #[test]
 fn gh2320_worked_out_value_naming_the_state_is_refused() {
     let _lock = lean_ctx::core::data_dir::test_env_lock();

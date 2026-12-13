@@ -60,6 +60,9 @@ fn gh2319_literal_values_run() {
     }
 }
 
+/// Unix only: a Windows data dir spells `\` separators, which POSIX
+/// shell text reads as escapes, so the literal path never reaches the check.
+#[cfg(unix)]
 #[test]
 fn gh2319_literal_records_read_keeps_the_records_message() {
     let _lock = lean_ctx::core::data_dir::test_env_lock();
