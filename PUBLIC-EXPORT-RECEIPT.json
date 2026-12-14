@@ -443,11 +443,11 @@
    "size": 525
   },
   {
-   "blob": "137fbd8fc2b5628458e97280bdb0eda5af11401a",
+   "blob": "e0b06627a3ffa824bd19bd3a9e99a9b7fa151210",
    "mode": "100644",
    "path": "PUBLISH_MANIFEST.toml",
-   "sha256": "aa4d72224393de99d2681ca69694e404f456f0d642c6f9f26055a0feb985397b",
-   "size": 364619
+   "sha256": "827c80c130ab60a28c613187854ed468df7cffd613ad4698f380e66b1198ed18",
+   "size": 364775
   },
   {
    "blob": "58725d8dad38291c288002337bb31a63380568a7",
@@ -32342,11 +32342,18 @@
    "size": 34454
   },
   {
-   "blob": "5cf55914610b6e3bb4274cab3a9f852b6e36bb05",
+   "blob": "8ace11fdc44a5505d42ca771cf9794a889cf054f",
    "mode": "100644",
    "path": "rust/src/core/pathutil.rs",
-   "sha256": "fa3b3a2f18fb7e4472bc2d7280a0800308606c6290f2acb8fca73642556dec57",
-   "size": 70340
+   "sha256": "5c76eda72d98e525bd7bb0dcc383412bb4432611b0f02f6af86ff1545b2e3d51",
+   "size": 56653
+  },
+  {
+   "blob": "3cb61120e4937156a824659f6bd76b065a5f34c0",
+   "mode": "100644",
+   "path": "rust/src/core/pathutil/canon_pool.rs",
+   "sha256": "85bf23532ace1d5b7a4cc8981922f3c29843cedfa03e04d8bc80829b5c970905",
+   "size": 12921
   },
   {
    "blob": "0517a57da3d137047aeeeb4e9745897d66ebaa25",
@@ -39076,10 +39083,10 @@
    "size": 2901
   },
   {
-   "blob": "79f3d8c7678b3de0f47ba167504ba968bbea9e7c",
+   "blob": "c41c99b33763a208ff3ef099fbd2a4df90385803",
    "mode": "100644",
    "path": "tests/delivery/test_check_release_tag.py",
-   "sha256": "aa17e18c8679918f6ec52c9c9c4c05e79c7f03c0242e296aa5dadf410de243ba",
+   "sha256": "a6ca56b8142f58abdeea23c7d0dab3c5e6fc6f4313ff8a42e542d360430be8b8",
    "size": 3100
   },
   {
@@ -39681,9 +39688,9 @@
    "sha256": "d8ece87e85f847ba6ef03ac36623f3fa5675f01c3cd01ee22a4c8362eec48dda"
   }
  ],
- "manifest_sha256": "aa4d72224393de99d2681ca69694e404f456f0d642c6f9f26055a0feb985397b",
+ "manifest_sha256": "827c80c130ab60a28c613187854ed468df7cffd613ad4698f380e66b1198ed18",
  "schema": 1,
- "source_commit": "7bc5962531c02f2b1a99c166abac6185ba1ec819",
+ "source_commit": "5f6dee33d9576ada8a64bc8ea4f5009aa0a2abb6",
  "tool_sha256": "86ea08dc440cce975409b9f805c74bf5beb402284f3200800381def3714c8f3c",
- "tree_sha256": "5bbc488301b4439c1043efba8100fdc3c0452dc871f2878497d2724abf48c1c4"
+ "tree_sha256": "9a28380ac0f7c8528d96ced83cdff9445a1ff2ae18bbec06e7a0078b410f61db"
 }
