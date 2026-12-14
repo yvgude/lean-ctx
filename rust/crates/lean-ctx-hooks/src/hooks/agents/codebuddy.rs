@@ -93,7 +93,11 @@ pub(crate) fn install_codebuddy_hook_with_mode(global: bool, mode: HookMode) {
     install_codebuddy_hook_scripts(&home);
     install_codebuddy_hook_config(&home);
 
-    if matches!(mode, HookMode::Hybrid | HookMode::Mcp | HookMode::Replace) {
+    // #281/#2335: register the MCP server only when MCP updates are enabled,
+    // mirroring Claude Code; the hooks above and the rules below still install.
+    if matches!(mode, HookMode::Hybrid | HookMode::Mcp | HookMode::Replace)
+        && super::super::should_register_mcp()
+    {
         install_codebuddy_mcp_server(&home);
     }
 

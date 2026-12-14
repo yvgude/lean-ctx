@@ -38,7 +38,7 @@ import {
 } from "./mcp-cache.js";
 import { loadPiConfig, planSessionTools, resolvePiShellPath, resolveSuppressedBuiltins } from "./config.js";
 import { posixSafeEnv } from "./env.js";
-import { classifySearchExit, innerTimeoutEnv, sanitizeExtraEnv } from "./exec-result.js";
+import { classifySearchExit, innerTimeoutEnv, resolveGrepProgram, sanitizeExtraEnv } from "./exec-result.js";
 import { withFooter } from "./footer.js";
 import { notifyLensRead } from "./lens-read-bridge.js";
 import { lastReadFallback, readViaBridge } from "./bridge-read.js";
@@ -833,7 +833,9 @@ export default async function (pi: ExtensionAPI) {
       }
       const requestedPath = normalizePathArg(params.path);
       const absolutePath = resolve(ctx.cwd, requestedPath);
-      const searchArgs = ["rg", "--line-number", "--color=never"];
+      // #2332: `LEAN_CTX_GREP=bgrep` opts into a ripgrep-compatible binary.
+      const grepProgram = resolveGrepProgram(process.env);
+      const searchArgs = [grepProgram, "--line-number", "--color=never"];
       if (params.ignoreCase) searchArgs.push("-i");
       if (params.literal) searchArgs.push("-F");
       if (params.context && params.context > 0) searchArgs.push(`-C${params.context}`);
@@ -863,7 +865,7 @@ export default async function (pi: ExtensionAPI) {
       }
       // #1499: exit 1 with non-empty stderr is a real failure (e.g. "rg not
       // recognized"), exit 1 without is a clean "no matches" from ripgrep.
-      const exit = classifySearchExit(result, `lean-ctx grep failed: ${params.pattern}`);
+      const exit = classifySearchExit(result, `lean-ctx grep (${grepProgram}) failed: ${params.pattern}`);
       if (exit.kind === "error") {
         throw new Error(exit.message);
       }

@@ -5,6 +5,7 @@ import {
   classifySearchExit,
   innerTimeoutEnv,
   isDangerousEnvKey,
+  resolveGrepProgram,
   sanitizeExtraEnv,
 } from "../extensions/exec-result.js";
 
@@ -129,5 +130,33 @@ describe("innerTimeoutEnv (#1833)", () => {
         LEAN_CTX_SHELL_TIMEOUT_MS: "200000",
       });
     }
+  });
+});
+
+describe("resolveGrepProgram (#2332)", () => {
+  it("defaults to rg when LEAN_CTX_GREP is unset or empty", () => {
+    expect(resolveGrepProgram({})).toBe("rg");
+    expect(resolveGrepProgram({ LEAN_CTX_GREP: "" })).toBe("rg");
+    expect(resolveGrepProgram({ LEAN_CTX_GREP: "   " })).toBe("rg");
+  });
+
+  it("selects bgrep only on an explicit opt-in", () => {
+    expect(resolveGrepProgram({ LEAN_CTX_GREP: "bgrep" })).toBe("bgrep");
+    expect(resolveGrepProgram({ LEAN_CTX_GREP: " bgrep " })).toBe("bgrep");
+    expect(resolveGrepProgram({ LEAN_CTX_GREP: "rg" })).toBe("rg");
+  });
+
+  it("never runs an arbitrary program or path", () => {
+    for (const value of ["/tmp/bgrep", "./bgrep", "grep", "bgrep; rm -rf /", "BGREP", "sh"]) {
+      expect(resolveGrepProgram({ LEAN_CTX_GREP: value })).toBe("rg");
+    }
+  });
+
+  it("a missing selected binary is an error, not an empty search", () => {
+    const exit = classifySearchExit(
+      { code: 127, stdout: "", stderr: "sh: bgrep: command not found" },
+      "lean-ctx grep (bgrep) failed: x",
+    );
+    expect(exit.kind).toBe("error");
   });
 });

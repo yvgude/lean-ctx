@@ -220,3 +220,142 @@ fn test_concurrent_writes() {
     }
     assert_eq!(store.query_by_session("session-1").len(), 8);
 }
+
+fn writer_temporaries(store: &ProvenanceStore) -> Vec<String> {
+    let parent = store.storage_path().parent().expect("store parent");
+    let mut names = std::fs::read_dir(parent)
+        .expect("read store directory")
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .filter(|name| {
+            name.starts_with(".provenance.jsonl.")
+                && std::path::Path::new(name)
+                    .extension()
+                    .is_some_and(|ext| ext == "tmp")
+        })
+        .collect::<Vec<_>>();
+    names.sort();
+    names
+}
+
+/// #2334: a writer killed between creating its temporary and the rename
+/// leaves `.provenance.jsonl.<hex>.tmp`; the next writer reclaims it under
+/// the lock and leaves files that only look similar alone.
+#[test]
+fn writer_reclaims_temporaries_left_by_a_dead_writer() {
+    let (_directory, store) = store();
+    store
+        .record_file_touch(record("src/a.rs", "session-1", "op-1"))
+        .expect("first record");
+    let parent = store.storage_path().parent().expect("store parent");
+    let orphan = parent.join(".provenance.jsonl.0123456789abcdef0123456789abcdef.tmp");
+    std::fs::write(&orphan, "{\"record_type\":\"file_touch\",\"rec").expect("plant orphan");
+    let lookalikes = [
+        parent.join(".provenance.jsonl.notes.tmp"),
+        parent.join(".provenance.jsonl.backup"),
+        parent.join("other.tmp"),
+    ];
+    for path in &lookalikes {
+        std::fs::write(path, "keep").expect("plant lookalike");
+    }
+
+    store
+        .record_file_touch(record("src/b.rs", "session-1", "op-2"))
+        .expect("second record");
+
+    assert!(!orphan.exists(), "dead writer temporary must be reclaimed");
+    assert_eq!(
+        writer_temporaries(&store),
+        vec![".provenance.jsonl.notes.tmp".to_owned()],
+        "a lookalike without a hex token stays"
+    );
+    for path in &lookalikes {
+        assert!(path.exists(), "{} must stay", path.display());
+    }
+    assert_eq!(store.query_by_session("session-1").len(), 2);
+}
+
+/// The reclaim runs only under the exclusive lock: while another holder owns
+/// it, a writer neither touches temporaries nor the store.
+#[test]
+fn temporaries_are_reclaimed_only_while_holding_the_lock() {
+    let (_directory, store) = store();
+    store
+        .record_file_touch(record("src/a.rs", "session-1", "op-1"))
+        .expect("first record");
+    let parent = store
+        .storage_path()
+        .parent()
+        .expect("store parent")
+        .to_path_buf();
+    let orphan = parent.join(".provenance.jsonl.fedcba9876543210fedcba9876543210.tmp");
+    std::fs::write(&orphan, "partial").expect("plant orphan");
+
+    let lock_file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(parent.join(".provenance.lock"))
+        .expect("open lock");
+    let guard = lean_ctx::core::file_lock::FlockGuard::exclusive(lock_file).expect("hold lock");
+
+    let writer = {
+        let store = store.clone();
+        thread::spawn(move || store.record_file_touch(record("src/b.rs", "session-1", "op-2")))
+    };
+    thread::sleep(std::time::Duration::from_millis(200));
+    assert!(orphan.exists(), "no reclaim without the lock");
+    assert_eq!(store.query_by_session("session-1").len(), 1);
+
+    drop(guard);
+    writer
+        .join()
+        .expect("writer thread")
+        .expect("second record");
+    assert!(!orphan.exists());
+    assert!(writer_temporaries(&store).is_empty());
+    assert_eq!(store.query_by_session("session-1").len(), 2);
+}
+
+#[cfg(unix)]
+fn inode(path: &std::path::Path) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(path).expect("store metadata").ino()
+}
+
+/// #2334: a mutation that changes nothing (duplicate `operation_id`, an
+/// update setting the same values) does not rewrite the store file.
+#[test]
+fn unchanged_mutations_do_not_rewrite_the_store() {
+    let (_directory, store) = store();
+    let id = store
+        .record_file_touch(record("src/a.rs", "session-1", "op-1"))
+        .expect("first record");
+    let path = store.storage_path().to_path_buf();
+    let before = std::fs::read(&path).expect("store bytes");
+    #[cfg(unix)]
+    let before_inode = inode(&path);
+
+    let duplicate = store
+        .record_file_touch(record("src/a.rs", "session-1", "op-1"))
+        .expect("duplicate record");
+    assert_eq!(duplicate, id);
+    store
+        .update_file_touch(&id, |record| record.lines_added = 3)
+        .expect("same-value update");
+
+    assert_eq!(std::fs::read(&path).expect("store bytes"), before);
+    #[cfg(unix)]
+    assert_eq!(inode(&path), before_inode, "no atomic replace happened");
+    assert!(writer_temporaries(&store).is_empty());
+
+    store
+        .update_file_touch(&id, |record| record.lines_added = 4)
+        .expect("real update");
+    assert_ne!(std::fs::read(&path).expect("store bytes"), before);
+    #[cfg(unix)]
+    assert_ne!(
+        inode(&path),
+        before_inode,
+        "a real change is replaced atomically"
+    );
+    assert_eq!(store.query_by_path("src/a.rs")[0].lines_added, 4);
+}

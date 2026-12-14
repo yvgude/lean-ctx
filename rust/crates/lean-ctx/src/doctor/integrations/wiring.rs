@@ -23,6 +23,32 @@ pub(crate) fn pinned_data_dir_ok(env_obj: Option<&serde_json::Value>, data_dir: 
     }
 }
 
+/// Detail for an MCP wiring check whose failure is not drift because the user
+/// turned MCP auto-wiring off (`[setup] auto_update_mcp = false`, #281/#2335).
+pub(crate) const MCP_MANUAL_DETAIL: &str = "MCP wiring managed manually (auto_update_mcp = false)";
+
+/// Whether lean-ctx owns MCP server wiring (`[setup] auto_update_mcp`).
+pub(crate) fn mcp_auto_wiring_enabled() -> bool {
+    lean_ctx::core::config::Config::load()
+        .setup
+        .should_update_mcp()
+}
+
+/// #2335: with MCP auto-wiring off, the installers never write an MCP server
+/// entry, so a missing or differing one is the user's choice, not drift. A
+/// failing MCP wiring check is then reported as ok with [`MCP_MANUAL_DETAIL`]
+/// and what was found; a passing check (hand-wired MCP) stays as it is.
+pub(crate) fn mcp_wiring_check(check: NamedCheck, mcp_auto: bool) -> NamedCheck {
+    if mcp_auto || check.ok {
+        return check;
+    }
+    NamedCheck {
+        name: check.name,
+        ok: true,
+        detail: format!("{MCP_MANUAL_DETAIL} — found: {}", check.detail),
+    }
+}
+
 pub(crate) fn check_mcp_json(path: &std::path::Path, binary: &str, data_dir: &str) -> NamedCheck {
     if !path.exists() {
         return NamedCheck {

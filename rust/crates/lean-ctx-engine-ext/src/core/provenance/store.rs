@@ -8,6 +8,9 @@ use serde::{Deserialize, Serialize};
 use super::{CheckpointId, CheckpointRecord, ProvenanceId, ProvenanceRecord};
 
 const PROVENANCE_FILE: &str = "provenance.jsonl";
+/// Writer temporaries are `.provenance.jsonl.<hex>.tmp` next to the store.
+const TEMPORARY_PREFIX: &str = ".provenance.jsonl.";
+const TEMPORARY_SUFFIX: &str = ".tmp";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "record_type", content = "record", rename_all = "snake_case")]
@@ -181,6 +184,10 @@ impl ProvenanceStore {
         })
     }
 
+    /// Applies `update` under the exclusive directory lock and persists the
+    /// result only when the serialized records differ from the file on disk,
+    /// so a callback that changed nothing (a duplicate `operation_id`, an
+    /// update that set the same values) leaves the file untouched.
     fn mutate<T>(
         &self,
         update: impl FnOnce(&mut Vec<StoredRecord>) -> Result<T, String>,
@@ -189,34 +196,45 @@ impl ProvenanceStore {
         fs::create_dir_all(&parent)
             .map_err(|error| format!("create provenance directory: {error}"))?;
         let lock = acquire_file_lock(&parent)?;
-        let mut records = self.read_records()?;
+        reclaim_orphaned_temporaries(&parent);
+        let existing = self.read_content()?;
+        let mut records = parse_records(existing.as_deref().unwrap_or_default())?;
         let result = update(&mut records)?;
-        self.write_records_atomic(&records)?;
+        let serialized = serialize_records(&records)?;
+        let unchanged = match existing.as_deref() {
+            Some(current) => current == serialized,
+            None => records.is_empty(),
+        };
+        if !unchanged {
+            self.write_records_atomic(&serialized)?;
+        }
         drop(lock);
         Ok(result)
     }
 
     fn read_records(&self) -> Result<Vec<StoredRecord>, String> {
-        if !self.path.exists() {
-            return Ok(Vec::new());
-        }
-        let mut content = String::new();
-        File::open(&self.path)
-            .and_then(|mut file| file.read_to_string(&mut content))
-            .map_err(|error| format!("read provenance records: {error}"))?;
-        content
-            .lines()
-            .filter(|line| !line.trim().is_empty())
-            .map(|line| {
-                serde_json::from_str(line)
-                    .map_err(|error| format!("parse provenance record: {error}"))
-            })
-            .collect()
+        parse_records(self.read_content()?.as_deref().unwrap_or_default())
     }
 
-    fn write_records_atomic(&self, records: &[StoredRecord]) -> Result<(), String> {
+    /// The raw store content, or `None` when no store file exists yet.
+    fn read_content(&self) -> Result<Option<String>, String> {
+        let mut file = match File::open(&self.path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(format!("read provenance records: {error}")),
+        };
+        let mut content = String::new();
+        file.read_to_string(&mut content)
+            .map_err(|error| format!("read provenance records: {error}"))?;
+        Ok(Some(content))
+    }
+
+    fn write_records_atomic(&self, serialized: &str) -> Result<(), String> {
         let parent = self.parent_dir()?;
-        let temporary = parent.join(format!(".{PROVENANCE_FILE}.{}.tmp", random_hex()?));
+        let temporary = parent.join(format!(
+            "{TEMPORARY_PREFIX}{}{TEMPORARY_SUFFIX}",
+            random_hex()?
+        ));
         let mut file = OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -224,22 +242,21 @@ impl ProvenanceStore {
             .map_err(|error| format!("create temporary provenance file: {error}"))?;
 
         let write_result = (|| {
-            for record in records {
-                let line = serde_json::to_string(record)
-                    .map_err(|error| format!("serialize provenance record: {error}"))?;
-                writeln!(file, "{line}")
-                    .map_err(|error| format!("write provenance record: {error}"))?;
-            }
+            file.write_all(serialized.as_bytes())
+                .map_err(|error| format!("write provenance records: {error}"))?;
             file.sync_all()
                 .map_err(|error| format!("sync provenance records: {error}"))
         })();
+        drop(file);
         if let Err(error) = write_result {
             let _ = fs::remove_file(&temporary);
             return Err(error);
         }
 
-        fs::rename(&temporary, &self.path)
-            .map_err(|error| format!("replace provenance records: {error}"))
+        fs::rename(&temporary, &self.path).map_err(|error| {
+            let _ = fs::remove_file(&temporary);
+            format!("replace provenance records: {error}")
+        })
     }
 
     pub(super) fn parent_dir(&self) -> Result<PathBuf, String> {
@@ -259,6 +276,59 @@ fn validate_project_hash(project_hash: &str) -> Result<(), String> {
         return Err("project hash must contain only ASCII letters, digits, '-' or '_'".to_owned());
     }
     Ok(())
+}
+
+fn parse_records(content: &str) -> Result<Vec<StoredRecord>, String> {
+    content
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| {
+            serde_json::from_str(line).map_err(|error| format!("parse provenance record: {error}"))
+        })
+        .collect()
+}
+
+fn serialize_records(records: &[StoredRecord]) -> Result<String, String> {
+    let mut serialized = String::new();
+    for record in records {
+        let line = serde_json::to_string(record)
+            .map_err(|error| format!("serialize provenance record: {error}"))?;
+        serialized.push_str(&line);
+        serialized.push('\n');
+    }
+    Ok(serialized)
+}
+
+/// Removes writer temporaries (`.provenance.jsonl.<hex>.tmp`) that a killed
+/// writer left behind. Must be called with the exclusive directory lock held:
+/// every writer creates and renames its temporary only while it holds that
+/// lock, and the OS releases the lock when its holder dies, so any temporary
+/// visible now belongs to a writer that no longer runs. The rename is the
+/// commit point, so an un-renamed temporary is uncommitted by definition and
+/// deleting it loses no committed record. Best effort: a temporary that
+/// cannot be removed is retried by the next writer.
+fn reclaim_orphaned_temporaries(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if !is_writer_temporary(name) {
+            continue;
+        }
+        if entry.file_type().is_ok_and(|kind| !kind.is_dir()) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+fn is_writer_temporary(name: &str) -> bool {
+    name.strip_prefix(TEMPORARY_PREFIX)
+        .and_then(|rest| rest.strip_suffix(TEMPORARY_SUFFIX))
+        .is_some_and(|token| !token.is_empty() && token.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 fn acquire_file_lock(dir: &Path) -> Result<lean_ctx::core::file_lock::FlockGuard, String> {

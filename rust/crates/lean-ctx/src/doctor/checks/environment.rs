@@ -379,6 +379,21 @@ pub(crate) fn mcp_config_outcome() -> Outcome {
     exists_no_ref.sort();
     exists_no_ref.dedup();
 
+    // #2335: with `[setup] auto_update_mcp = false` lean-ctx never registers
+    // its MCP server, so an absent entry is the user's choice, not a failure.
+    if found.is_empty()
+        && !lean_ctx::core::config::Config::load()
+            .setup
+            .should_update_mcp()
+    {
+        return Outcome {
+            ok: true,
+            line: format!(
+                "{BOLD}MCP config{RST}  {DIM}lean-ctx not registered — MCP wiring managed manually (auto_update_mcp = false){RST}"
+            ),
+        };
+    }
+
     if !found.is_empty() {
         Outcome {
             ok: true,
@@ -1366,6 +1381,35 @@ fn highest_version(versions: impl IntoIterator<Item = String>) -> Option<String>
         (numbers, pre.is_none(), idents)
     };
     versions.into_iter().max_by(|a, b| key(a).cmp(&key(b)))
+}
+
+#[cfg(test)]
+mod mcp_config_outcome_tests {
+    /// GH #2335: no lean-ctx MCP entry fails the check while lean-ctx owns
+    /// MCP wiring, and is ok (managed manually) with `auto_update_mcp = false`.
+    #[test]
+    fn missing_mcp_entry_is_ok_when_auto_update_mcp_is_off() {
+        let _iso = lean_ctx::core::data_dir::isolated_data_dir();
+        let home = tempfile::tempdir().unwrap();
+        let _home = lean_ctx::test_env::EnvVarGuard::set("HOME", home.path().to_str().unwrap());
+        let codex = home.path().join(".codex");
+        let _codex = lean_ctx::test_env::EnvVarGuard::set("CODEX_HOME", codex.to_str().unwrap());
+        lean_ctx::test_env::remove_var("CLAUDE_CONFIG_DIR");
+
+        lean_ctx::core::config::Config::update_global(|c| c.setup.auto_update_mcp = true).unwrap();
+        let owned = super::mcp_config_outcome();
+        assert!(!owned.ok, "{}", owned.line);
+
+        lean_ctx::core::config::Config::update_global(|c| c.setup.auto_update_mcp = false).unwrap();
+        let manual = super::mcp_config_outcome();
+        assert!(manual.ok, "{}", manual.line);
+        assert!(
+            manual.line.contains("auto_update_mcp = false"),
+            "{}",
+            manual.line
+        );
+        lean_ctx::core::config::Config::update_global(|c| c.setup.auto_update_mcp = true).unwrap();
+    }
 }
 
 #[cfg(test)]

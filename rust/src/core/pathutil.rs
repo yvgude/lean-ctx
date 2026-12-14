@@ -77,6 +77,17 @@ fn canonicalize_bounded_with(
     timeout_ms: u64,
     resolve: fn(&Path) -> PathBuf,
 ) -> PathBuf {
+    canonicalize_bounded_in(canon_pool::global(), path, timeout_ms, resolve)
+}
+
+/// [`canonicalize_bounded_with`] against an explicit pool, so tests can drive a
+/// private pool without saturating the process-wide one.
+fn canonicalize_bounded_in(
+    pool: &canon_pool::CanonPool,
+    path: &Path,
+    timeout_ms: u64,
+    resolve: fn(&Path) -> PathBuf,
+) -> PathBuf {
     use super::io_health;
 
     let path_str = path.to_string_lossy();
@@ -87,26 +98,36 @@ fn canonicalize_bounded_with(
     let effective_timeout =
         io_health::adaptive_timeout(std::time::Duration::from_millis(timeout_ms));
 
-    let path_owned = path.to_path_buf();
-    let (tx, rx) = std::sync::mpsc::channel();
-    let _ = std::thread::Builder::new()
-        .name("canonicalize-bounded".into())
-        .spawn(move || {
-            let _ = tx.send(resolve(&path_owned));
-        });
-    if let Ok(canonical) = rx.recv_timeout(effective_timeout) {
-        canonical
-    } else {
-        io_health::record_freeze();
-        tracing::warn!(
-            "[SECURITY] canonicalize timed out ({}ms) for {}; PathJail checks on \
-             uncanonicalized paths may be less reliable",
-            effective_timeout.as_millis(),
-            path.display()
-        );
-        path.to_path_buf()
+    match pool.run(path, effective_timeout, resolve) {
+        canon_pool::Outcome::Done(canonical) => canonical,
+        canon_pool::Outcome::TimedOut => {
+            io_health::record_freeze();
+            tracing::warn!(
+                "[SECURITY] canonicalize timed out ({}ms) for {}; PathJail checks on \
+                 uncanonicalized paths may be less reliable",
+                effective_timeout.as_millis(),
+                path.display()
+            );
+            path.to_path_buf()
+        }
+        canon_pool::Outcome::Saturated => {
+            // Every pool worker, every overflow slot and the whole queue are
+            // occupied — only possible when resolutions are hanging. Treat it
+            // exactly like a timeout (the caller would otherwise wait behind
+            // hung work) but fail fast instead of blocking.
+            io_health::record_freeze();
+            tracing::warn!(
+                "[SECURITY] canonicalize pool saturated ({} threads spawned) for {}; \
+                 PathJail checks on uncanonicalized paths may be less reliable",
+                pool.threads_spawned(),
+                path.display()
+            );
+            path.to_path_buf()
+        }
     }
 }
+
+mod canon_pool;
 
 /// Remove the `\\?\` / `//?/` verbatim prefix from a `PathBuf`.
 /// Handles both regular verbatim (`\\?\C:\...`) and UNC verbatim (`\\?\UNC\...`).

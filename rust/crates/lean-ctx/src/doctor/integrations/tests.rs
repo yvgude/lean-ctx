@@ -435,7 +435,7 @@ fn check_antigravity_cli_verifies_self_contained_bundle() {
     )
     .unwrap();
 
-    let full = check_antigravity_cli_hooks(home, "lean-ctx");
+    let full = check_antigravity_cli_hooks(home, "lean-ctx", true);
     assert!(
         full.ok,
         "full self-contained bundle must pass: {}",
@@ -445,12 +445,107 @@ fn check_antigravity_cli_verifies_self_contained_bundle() {
     // Drop the plugin-local mcp_config.json -> the check must fail and name it
     // (so `doctor --fix`, which re-runs the installer, knows what to repair).
     std::fs::remove_file(plugin_dir.join("mcp_config.json")).unwrap();
-    let drift = check_antigravity_cli_hooks(home, "lean-ctx");
+    let drift = check_antigravity_cli_hooks(home, "lean-ctx", true);
     assert!(!drift.ok, "missing plugin-local mcp_config.json must fail");
     assert!(
         drift.detail.contains("mcp_config.json"),
         "detail must point at the missing mcp_config.json: {}",
         drift.detail
+    );
+
+    // GH #2335: with `auto_update_mcp = false` the installer writes no plugin
+    // mcp_config.json, so its absence is not drift.
+    let manual = check_antigravity_cli_hooks(home, "lean-ctx", false);
+    assert!(
+        manual.ok,
+        "auto_update_mcp = false must not fail: {}",
+        manual.detail
+    );
+    assert!(
+        manual.detail.contains(MCP_MANUAL_DETAIL),
+        "{}",
+        manual.detail
+    );
+
+    // The hooks are still verified with MCP wiring off.
+    std::fs::write(
+        plugin_dir.join("hooks").join("hooks.json"),
+        r#"{"hooks":{"PostToolUse":[]}}"#,
+    )
+    .unwrap();
+    assert!(!check_antigravity_cli_hooks(home, "lean-ctx", false).ok);
+}
+
+/// GH #2335: a failing MCP wiring check is ok (managed manually) when MCP
+/// auto-wiring is off, unchanged when it is on; a passing check stays as is.
+#[test]
+fn mcp_wiring_check_honours_auto_update_mcp() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let missing = dir.path().join("mcp.json");
+    let codex = dir.path().join("config.toml");
+    std::fs::write(&codex, "model = \"o4\"\n").unwrap();
+
+    for failing in [
+        check_mcp_json(&missing, "lean-ctx", "/tmp/data"),
+        check_codex_toml(&codex, "lean-ctx"),
+    ] {
+        assert!(!failing.ok, "{}", failing.detail);
+        let name = failing.name.clone();
+        let detail = failing.detail.clone();
+        let owned = mcp_wiring_check(
+            NamedCheck {
+                name: name.clone(),
+                ok: false,
+                detail: detail.clone(),
+            },
+            true,
+        );
+        assert!(!owned.ok, "auto_update_mcp = true keeps failing: {name}");
+        assert_eq!(owned.detail, detail);
+
+        let manual = mcp_wiring_check(failing, false);
+        assert!(manual.ok, "{name}: {}", manual.detail);
+        assert_eq!(manual.name, name);
+        assert!(
+            manual.detail.starts_with(MCP_MANUAL_DETAIL),
+            "{}",
+            manual.detail
+        );
+        assert!(manual.detail.contains(&detail), "{}", manual.detail);
+    }
+
+    std::fs::write(&codex, "[mcp_servers.lean-ctx]\ncommand = \"lean-ctx\"\n").unwrap();
+    let healthy = mcp_wiring_check(check_codex_toml(&codex, "lean-ctx"), false);
+    assert!(healthy.ok);
+    assert!(healthy.detail.starts_with("ok"), "{}", healthy.detail);
+}
+
+/// GH #2335: the Gemini check needs the MCP entry's `trust` flag only while
+/// lean-ctx owns MCP wiring; hooks and scripts are checked either way.
+#[test]
+fn gemini_check_skips_mcp_trust_when_auto_update_mcp_is_off() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let home = dir.path();
+    let gemini = home.join(".gemini");
+    std::fs::create_dir_all(gemini.join("hooks")).unwrap();
+    std::fs::write(gemini.join("hooks/lean-ctx-rewrite-gemini.sh"), "").unwrap();
+    std::fs::write(gemini.join("hooks/lean-ctx-redirect-gemini.sh"), "").unwrap();
+    std::fs::write(
+        gemini.join("settings.json"),
+        r#"{"hooks":{"BeforeTool":[{"hooks":[{"type":"command","command":"lean-ctx hook rewrite"},{"type":"command","command":"lean-ctx hook redirect"}]}]}}"#,
+    )
+    .unwrap();
+
+    assert!(
+        !check_gemini_trust_and_hooks(home, "lean-ctx", true).ok,
+        "no trusted MCP entry fails while lean-ctx owns MCP wiring"
+    );
+    assert!(check_gemini_trust_and_hooks(home, "lean-ctx", false).ok);
+
+    std::fs::remove_file(gemini.join("hooks/lean-ctx-redirect-gemini.sh")).unwrap();
+    assert!(
+        !check_gemini_trust_and_hooks(home, "lean-ctx", false).ok,
+        "hook scripts are still required with MCP wiring off"
     );
 }
 

@@ -32,10 +32,7 @@ pub(crate) fn install_antigravity_cli_for(home: &std::path::Path) {
 fn install_antigravity_mcp_config(home: &std::path::Path, subdir: &str) {
     // #281: honor `[setup] auto_update_mcp = false` — skip the Antigravity MCP
     // server entry under lock-down; the plugin hooks still install separately.
-    if !lean_ctx::core::config::Config::load()
-        .setup
-        .should_update_mcp()
-    {
+    if !super::super::should_register_mcp() {
         return;
     }
     let binary = resolve_binary_path();
@@ -251,6 +248,16 @@ pub fn antigravity_cli_config_dir(home: &std::path::Path) -> std::path::PathBuf 
 ///   do host-side. Note: `agy -p` print mode bypasses the hook subsystem entirely
 ///   (hooks run in interactive sessions only).
 fn install_antigravity_cli_hooks(home: &std::path::Path) {
+    install_antigravity_cli_hooks_with(home, super::super::should_register_mcp());
+}
+
+/// The plugin install with the `[setup] auto_update_mcp` decision passed in
+/// (#2335), so tests pin it without touching the global config. With
+/// `register_mcp == false` the observe hooks, `plugin.json` and the manifest
+/// registration still install; only the plugin-local `mcp_config.json` (an MCP
+/// server definition) is not written. An existing one is left untouched: the
+/// user manages MCP wiring by hand.
+fn install_antigravity_cli_hooks_with(home: &std::path::Path, register_mcp: bool) {
     let binary = resolve_hook_command_binary();
     let observe_cmd = crate::hooks::hook_shell_command(&binary, "observe");
 
@@ -275,13 +282,16 @@ fn install_antigravity_cli_hooks(home: &std::path::Path) {
 
     // Self-contained, spec-"compliant" bundle: ship the MCP definition inside the
     // plugin so `agy` exposes the `ctx_*` tools and the plugin stays portable.
-    let mcp_config = serde_json::json!({
-        "mcpServers": { "lean-ctx": { "command": binary } }
-    });
-    write_file(
-        &plugin_dir.join("mcp_config.json"),
-        &serde_json::to_string_pretty(&mcp_config).unwrap_or_default(),
-    );
+    // #2335: an MCP server definition, so `auto_update_mcp = false` skips it.
+    if register_mcp {
+        let mcp_config = serde_json::json!({
+            "mcpServers": { "lean-ctx": { "command": binary } }
+        });
+        write_file(
+            &plugin_dir.join("mcp_config.json"),
+            &serde_json::to_string_pretty(&mcp_config).unwrap_or_default(),
+        );
+    }
 
     // observe-only: agy ignores PreToolUse input rewriting, so the rewrite /
     // redirect hooks lean-ctx ships for Claude/Cursor would be inert dead weight
@@ -406,7 +416,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path();
 
-        install_antigravity_cli_hooks(home);
+        install_antigravity_cli_hooks_with(home, true);
 
         let plugin_json = home.join(".gemini/config/plugins/lean-ctx/plugin.json");
         let hooks_json = home.join(".gemini/config/plugins/lean-ctx/hooks/hooks.json");
@@ -484,9 +494,9 @@ mod tests {
         let home = tmp.path();
         let manifest_path = home.join(".gemini/config/import_manifest.json");
 
-        install_antigravity_cli_hooks(home);
+        install_antigravity_cli_hooks_with(home, true);
         let first = std::fs::read_to_string(&manifest_path).unwrap();
-        install_antigravity_cli_hooks(home);
+        install_antigravity_cli_hooks_with(home, true);
         let second = std::fs::read_to_string(&manifest_path).unwrap();
 
         let arr = read_json(&manifest_path);
@@ -565,7 +575,7 @@ mod tests {
         )
         .unwrap();
 
-        install_antigravity_cli_hooks(home);
+        install_antigravity_cli_hooks_with(home, true);
         assert!(antigravity_cli_plugin_dir(home).exists());
 
         let changed = uninstall_antigravity_cli_plugin(home);
@@ -585,5 +595,81 @@ mod tests {
             arr.iter().any(|e| e["name"] == "other-plugin"),
             "foreign entries must survive uninstall"
         );
+    }
+
+    /// GH #2335: `auto_update_mcp = false` still installs the observe plugin
+    /// (plugin.json, hooks/hooks.json, manifest entry) but writes no
+    /// plugin-local `mcp_config.json`; a hand-managed one is left untouched.
+    #[test]
+    fn cli_plugin_without_mcp_registration_writes_no_mcp_config() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let plugin_dir = antigravity_cli_plugin_dir(home);
+
+        install_antigravity_cli_hooks_with(home, false);
+
+        assert!(plugin_dir.join("plugin.json").exists());
+        assert!(plugin_dir.join("hooks/hooks.json").exists());
+        let imports = read_json(&antigravity_cli_config_dir(home).join("import_manifest.json"));
+        assert!(
+            imports["imports"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["name"] == "lean-ctx"),
+            "the plugin is still registered"
+        );
+        assert!(
+            !plugin_dir.join("mcp_config.json").exists(),
+            "auto_update_mcp = false must not write the plugin mcp_config.json"
+        );
+
+        let manual = r#"{"mcpServers":{"mine":{"command":"x"}}}"#;
+        std::fs::write(plugin_dir.join("mcp_config.json"), manual).unwrap();
+        install_antigravity_cli_hooks_with(home, false);
+        assert_eq!(
+            std::fs::read_to_string(plugin_dir.join("mcp_config.json")).unwrap(),
+            manual,
+            "a hand-managed mcp_config.json must not be overwritten"
+        );
+    }
+
+    /// GH #2335, end to end through the config file: the full `agy` setup with
+    /// `[setup] auto_update_mcp = false` writes neither the profile nor the
+    /// plugin `mcp_config.json`, and `true` keeps both.
+    #[test]
+    fn cli_setup_honours_auto_update_mcp_from_config() {
+        let _env_lock = lean_ctx::core::data_dir::test_env_lock();
+        for (flag, expect_mcp) in [("false", false), ("true", true)] {
+            let tmp = tempfile::tempdir().unwrap();
+            let home = tmp.path();
+            let config_dir = home.join("lean-ctx-config");
+            std::fs::create_dir_all(&config_dir).unwrap();
+            std::fs::write(
+                config_dir.join("config.toml"),
+                format!("[setup]\nauto_update_mcp = {flag}\n"),
+            )
+            .unwrap();
+            let _config_guard = lean_ctx::test_env::EnvVarGuard::set(
+                "LEAN_CTX_CONFIG_DIR",
+                config_dir.to_string_lossy().as_ref(),
+            );
+
+            install_antigravity_cli_for(home);
+
+            let plugin_dir = antigravity_cli_plugin_dir(home);
+            assert!(plugin_dir.join("hooks/hooks.json").exists(), "{flag}");
+            assert_eq!(
+                plugin_dir.join("mcp_config.json").exists(),
+                expect_mcp,
+                "plugin mcp_config.json with auto_update_mcp = {flag}"
+            );
+            assert_eq!(
+                home.join(".gemini/antigravity-cli/mcp_config.json")
+                    .exists(),
+                expect_mcp,
+                "profile mcp_config.json with auto_update_mcp = {flag}"
+            );
+        }
     }
 }
