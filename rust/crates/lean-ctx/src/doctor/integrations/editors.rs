@@ -21,6 +21,9 @@ pub(crate) fn integration_generic(
         };
     }
 
+    // #2335: every check in this match is an MCP server entry; with
+    // `auto_update_mcp = false` lean-ctx does not own it (see mcp_wiring_check).
+    let mcp_auto = mcp_auto_wiring_enabled();
     let mut checks = Vec::new();
     match target.config_type {
         lean_ctx::core::editor_registry::types::ConfigType::McpJson
@@ -29,77 +32,113 @@ pub(crate) fn integration_generic(
         | lean_ctx::core::editor_registry::types::ConfigType::MuseSettings
         | lean_ctx::core::editor_registry::types::ConfigType::CommandCode
         | lean_ctx::core::editor_registry::types::ConfigType::QoderSettings => {
-            checks.push(check_mcp_json(&target.config_path, binary, data_dir));
+            checks.push(mcp_wiring_check(
+                check_mcp_json(&target.config_path, binary, data_dir),
+                mcp_auto,
+            ));
             // The Antigravity CLI also installs observe hooks as a plugin under
             // ~/.gemini/config/plugins/lean-ctx (registered in import_manifest.json,
             // NOT in any settings.json — see GH #284); verify that plugin too.
             if target.agent_key == "antigravity-cli" {
-                checks.push(check_antigravity_cli_hooks(home, binary));
+                checks.push(check_antigravity_cli_hooks(home, binary, mcp_auto));
                 checks.push(antigravity_cli_hooks_note());
             }
         }
         lean_ctx::core::editor_registry::types::ConfigType::ClineCli => {
-            checks.push(check_cline_cli_config(
-                &target.config_path,
-                binary,
-                data_dir,
+            checks.push(mcp_wiring_check(
+                check_cline_cli_config(&target.config_path, binary, data_dir),
+                mcp_auto,
             ));
         }
         lean_ctx::core::editor_registry::types::ConfigType::JetBrains => {
-            checks.push(check_jetbrains_snippet(
-                &target.config_path,
-                binary,
-                data_dir,
+            checks.push(mcp_wiring_check(
+                check_jetbrains_snippet(&target.config_path, binary, data_dir),
+                mcp_auto,
             ));
         }
         lean_ctx::core::editor_registry::types::ConfigType::Zed => {
-            checks.push(check_zed_settings(&target.config_path, binary));
+            checks.push(mcp_wiring_check(
+                check_zed_settings(&target.config_path, binary),
+                mcp_auto,
+            ));
         }
         lean_ctx::core::editor_registry::types::ConfigType::Codex => {
-            checks.push(check_codex_toml(&target.config_path, binary));
+            checks.push(mcp_wiring_check(
+                check_codex_toml(&target.config_path, binary),
+                mcp_auto,
+            ));
             checks.push(check_codex_history_visibility(home));
             checks.push(check_codex_hooks_enabled(home));
             checks.push(check_codex_hooks_json(home, binary));
             checks.push(codex_desktop_note());
         }
         lean_ctx::core::editor_registry::types::ConfigType::VsCodeMcp => {
-            checks.push(check_vscode_mcp(&target.config_path, binary, data_dir));
+            checks.push(mcp_wiring_check(
+                check_vscode_mcp(&target.config_path, binary, data_dir),
+                mcp_auto,
+            ));
         }
         lean_ctx::core::editor_registry::types::ConfigType::CopilotCli => {
-            checks.push(check_copilot_cli_mcp(&target.config_path, binary, data_dir));
+            checks.push(mcp_wiring_check(
+                check_copilot_cli_mcp(&target.config_path, binary, data_dir),
+                mcp_auto,
+            ));
         }
         lean_ctx::core::editor_registry::types::ConfigType::OpenCode => {
-            checks.push(check_opencode_config(&target.config_path, binary, data_dir));
+            checks.push(mcp_wiring_check(
+                check_opencode_config(&target.config_path, binary, data_dir),
+                mcp_auto,
+            ));
         }
         lean_ctx::core::editor_registry::types::ConfigType::Crush => {
-            checks.push(check_crush_config(&target.config_path, binary, data_dir));
+            checks.push(mcp_wiring_check(
+                check_crush_config(&target.config_path, binary, data_dir),
+                mcp_auto,
+            ));
         }
         lean_ctx::core::editor_registry::types::ConfigType::Amp => {
-            checks.push(check_amp_config(&target.config_path, binary, data_dir));
+            checks.push(mcp_wiring_check(
+                check_amp_config(&target.config_path, binary, data_dir),
+                mcp_auto,
+            ));
         }
         lean_ctx::core::editor_registry::types::ConfigType::HermesYaml => {
-            checks.push(check_hermes_yaml(&target.config_path, binary, data_dir));
+            checks.push(mcp_wiring_check(
+                check_hermes_yaml(&target.config_path, binary, data_dir),
+                mcp_auto,
+            ));
         }
         lean_ctx::core::editor_registry::types::ConfigType::GooseYaml => {
-            checks.push(check_goose_yaml(&target.config_path, binary));
+            checks.push(mcp_wiring_check(
+                check_goose_yaml(&target.config_path, binary),
+                mcp_auto,
+            ));
         }
         lean_ctx::core::editor_registry::types::ConfigType::GeminiSettings => {
-            checks.push(check_mcp_json(&target.config_path, binary, data_dir));
-            checks.push(check_gemini_trust_and_hooks(home, binary));
+            checks.push(mcp_wiring_check(
+                check_mcp_json(&target.config_path, binary, data_dir),
+                mcp_auto,
+            ));
+            checks.push(check_gemini_trust_and_hooks(home, binary, mcp_auto));
         }
         lean_ctx::core::editor_registry::types::ConfigType::AugmentVsCode => {
-            checks.push(check_augment_vscode_mcp(
-                &target.config_path,
-                binary,
-                data_dir,
+            checks.push(mcp_wiring_check(
+                check_augment_vscode_mcp(&target.config_path, binary, data_dir),
+                mcp_auto,
             ));
         }
         lean_ctx::core::editor_registry::types::ConfigType::OpenClaw => {
-            checks.push(check_openclaw_config(&target.config_path, binary, data_dir));
+            checks.push(mcp_wiring_check(
+                check_openclaw_config(&target.config_path, binary, data_dir),
+                mcp_auto,
+            ));
         }
         lean_ctx::core::editor_registry::types::ConfigType::VibeToml => {
             // Vibe uses TOML config, check if lean-ctx is in mcp_servers
-            checks.push(check_vibe_config(&target.config_path, binary));
+            checks.push(mcp_wiring_check(
+                check_vibe_config(&target.config_path, binary),
+                mcp_auto,
+            ));
         }
     }
 
@@ -151,7 +190,10 @@ pub(crate) fn integration_cursor(
 
     let mut checks = Vec::new();
     let mcp_path = cursor_dir.join("mcp.json");
-    checks.push(check_mcp_json(&mcp_path, binary, data_dir));
+    checks.push(mcp_wiring_check(
+        check_mcp_json(&mcp_path, binary, data_dir),
+        mcp_auto_wiring_enabled(),
+    ));
 
     let hooks_path = cursor_dir.join("hooks.json");
     checks.push(check_cursor_hooks(&hooks_path, binary));
@@ -208,7 +250,7 @@ pub(crate) fn integration_claude(
     let mcp_path = lean_ctx::core::editor_registry::claude_mcp_json_path(home);
     let mcp_check = check_mcp_json(&mcp_path, binary, data_dir);
     let mcp_registered = mcp_check.ok;
-    checks.push(mcp_check);
+    checks.push(mcp_wiring_check(mcp_check, mcp_auto_wiring_enabled()));
 
     let settings_path =
         lean_ctx::core::editor_registry::claude_state_dir(home).join("settings.json");
@@ -382,7 +424,10 @@ pub(crate) fn integration_codebuddy(
 
     let mut checks = Vec::new();
     let mcp_path = lean_ctx::core::editor_registry::codebuddy_mcp_json_path(home);
-    checks.push(check_mcp_json(&mcp_path, binary, data_dir));
+    checks.push(mcp_wiring_check(
+        check_mcp_json(&mcp_path, binary, data_dir),
+        mcp_auto_wiring_enabled(),
+    ));
 
     let settings_path =
         lean_ctx::core::editor_registry::codebuddy_state_dir(home).join("settings.json");

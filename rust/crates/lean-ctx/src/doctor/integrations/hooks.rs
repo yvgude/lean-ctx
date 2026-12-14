@@ -5,7 +5,14 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
 
-pub(crate) fn check_gemini_trust_and_hooks(home: &std::path::Path, binary: &str) -> NamedCheck {
+/// `mcp_auto` is `[setup] auto_update_mcp` (#2335): the `trust` flag lives on
+/// the lean-ctx MCP server entry, so it is only required when lean-ctx owns
+/// that entry; the hooks and scripts are checked either way.
+pub(crate) fn check_gemini_trust_and_hooks(
+    home: &std::path::Path,
+    binary: &str,
+    mcp_auto: bool,
+) -> NamedCheck {
     let settings = home.join(".gemini").join("settings.json");
     if !settings.exists() {
         return NamedCheck {
@@ -24,12 +31,12 @@ pub(crate) fn check_gemini_trust_and_hooks(home: &std::path::Path, binary: &str)
         };
     };
 
-    let trust_ok = v
-        .get("mcpServers")
-        .and_then(|m| m.get("lean-ctx"))
-        .and_then(|e| e.get("trust"))
-        .and_then(serde_json::Value::as_bool)
-        == Some(true);
+    let trust_ok = !mcp_auto
+        || v.get("mcpServers")
+            .and_then(|m| m.get("lean-ctx"))
+            .and_then(|e| e.get("trust"))
+            .and_then(serde_json::Value::as_bool)
+            == Some(true);
 
     let hooks_ok = v
         .get("hooks")
@@ -102,7 +109,15 @@ pub(crate) fn check_gemini_trust_and_hooks(home: &std::path::Path, binary: &str)
 /// Note: hook *firing* is additionally gated by `agy`'s server-side
 /// `enable_json_hooks` experiment, which no local config can force — so a green
 /// check here means "installed exactly as `agy` expects", not "hooks are live".
-pub(crate) fn check_antigravity_cli_hooks(home: &std::path::Path, binary: &str) -> NamedCheck {
+///
+/// `mcp_auto` is `[setup] auto_update_mcp` (#2335): with it off the installer
+/// writes no plugin-local `mcp_config.json`, so its absence is not drift and
+/// the check passes on the hooks + registration alone.
+pub(crate) fn check_antigravity_cli_hooks(
+    home: &std::path::Path,
+    binary: &str,
+    mcp_auto: bool,
+) -> NamedCheck {
     let name = "Antigravity CLI plugin".to_string();
     let plugin_dir = lean_ctx_hooks::hooks::agents::antigravity_cli_plugin_dir(home);
     let hooks_json = plugin_dir.join("hooks").join("hooks.json");
@@ -168,23 +183,26 @@ pub(crate) fn check_antigravity_cli_hooks(home: &std::path::Path, binary: &str) 
     // `mcpServers` and the `ctx_*` tools travel with the plugin. Verify it exists
     // and defines the lean-ctx server pointing at the current binary.
     let mcp_config = plugin_dir.join("mcp_config.json");
-    let mcp_ok = std::fs::read_to_string(&mcp_config)
-        .ok()
-        .and_then(|c| lean_ctx::core::jsonc::parse_jsonc(&c).ok())
-        .and_then(|v| {
-            v.get("mcpServers")
-                .and_then(|s| s.get("lean-ctx"))
-                .and_then(|s| s.get("command"))
-                .and_then(|c| c.as_str())
-                .map(|cmd| cmd_matches_expected(cmd, binary))
-        })
-        .unwrap_or(false);
+    let mcp_ok = !mcp_auto
+        || std::fs::read_to_string(&mcp_config)
+            .ok()
+            .and_then(|c| lean_ctx::core::jsonc::parse_jsonc(&c).ok())
+            .and_then(|v| {
+                v.get("mcpServers")
+                    .and_then(|s| s.get("lean-ctx"))
+                    .and_then(|s| s.get("command"))
+                    .and_then(|c| c.as_str())
+                    .map(|cmd| cmd_matches_expected(cmd, binary))
+            })
+            .unwrap_or(false);
 
     let ok = observe_ok && registered && mcp_ok;
     NamedCheck {
         name,
         ok,
-        detail: if ok {
+        detail: if ok && !mcp_auto {
+            format!("ok, {MCP_MANUAL_DETAIL} ({})", plugin_dir.display())
+        } else if ok {
             format!("ok ({})", plugin_dir.display())
         } else if !registered {
             format!(

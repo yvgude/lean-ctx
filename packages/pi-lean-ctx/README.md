@@ -186,6 +186,12 @@ In the default additive mode, Pi’s native tools remain available alongside the
 `ctx_` tools. Replace mode hides the replaceable Pi builtins; additive mode with
 shell routing enabled hides only `bash`.
 
+`ctx_grep` runs `rg` under `lean-ctx -c`. To use a ripgrep-compatible binary
+instead, opt in with `export LEAN_CTX_GREP=bgrep` (only `rg` and `bgrep` are
+accepted; any other value keeps `rg`). If the selected binary is missing,
+`ctx_grep` reports an error rather than "no matches". MCP `ctx_search` uses the
+built-in Rust search and is not affected.
+
 ### Embedded MCP bridge (session cache + advanced tools)
 
 On by default, pi-lean-ctx uses the `lean-ctx` binary as an MCP server (JSON-RPC over stdio).

@@ -35,6 +35,27 @@ export function classifySearchExit(result: ExecExit, fallback: string): SearchEx
   return { kind: "error", message };
 }
 
+/** Search programs `ctx_grep` may run; the first is the default. */
+export const GREP_PROGRAMS = ["rg", "bgrep"] as const;
+export type GrepProgram = (typeof GREP_PROGRAMS)[number];
+
+/**
+ * The program `ctx_grep` runs under `lean-ctx -c` (#2332).
+ *
+ * `rg` unless `LEAN_CTX_GREP` names another program from [`GREP_PROGRAMS`]
+ * exactly. Opt-in only: a ripgrep-compatible binary on `PATH` is never picked
+ * up on its own, because parity with the argv `ctx_grep` builds (`-M`,
+ * `--max-columns-preview`, `--glob`, encodings) is the user's call, not ours.
+ * Any other value, a path included, falls back to `rg` rather than running an
+ * arbitrary program. A selected binary that is missing still fails loudly:
+ * the shell's "command not found" is a nonzero exit with stderr, which
+ * [`classifySearchExit`] reports as an error, never as "no matches" (#1499).
+ */
+export function resolveGrepProgram(env: NodeJS.ProcessEnv): GrepProgram {
+  const wanted = (env.LEAN_CTX_GREP ?? "").trim();
+  return (GREP_PROGRAMS as readonly string[]).includes(wanted) ? (wanted as GrepProgram) : "rg";
+}
+
 // Mirror of `is_dangerous_env_key` in rust/crates/lean-ctx-server/src/tools/registered/ctx_shell.rs:
 // the keys the MCP `env` parameter silently drops. The Pi tool must apply the
 // same policy, or the `env` recovery the CLI recommends (#1761) would be a

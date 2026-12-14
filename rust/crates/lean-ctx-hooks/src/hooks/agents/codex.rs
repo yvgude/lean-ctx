@@ -77,6 +77,15 @@ fn remove_legacy_codex_instructions(codex_dir: &std::path::Path) -> bool {
 }
 
 fn install_codex_hook_config(codex_dir: &std::path::Path) -> bool {
+    install_codex_hook_config_with(codex_dir, super::super::should_register_mcp())
+}
+
+/// The Codex hook install with the `[setup] auto_update_mcp` decision passed
+/// in (#2335), so tests pin it without touching the global config. With
+/// `register_mcp == false` hooks.json and `[features] codex_hooks` still
+/// install; only the `[mcp_servers.lean-ctx]` entry is neither added nor
+/// rewritten — a hand-managed entry stays byte-for-byte as the user left it.
+fn install_codex_hook_config_with(codex_dir: &std::path::Path, register_mcp: bool) -> bool {
     let binary = resolve_hook_command_binary();
     let session_start_cmd = crate::hooks::hook_shell_command(&binary, "codex-session-start");
     let pre_tool_use_cmd = crate::hooks::hook_shell_command(&binary, "codex-pretooluse");
@@ -124,15 +133,23 @@ fn install_codex_hook_config(codex_dir: &std::path::Path) -> bool {
         .unwrap_or_else(|| codex_dir.join("config.toml"));
     let config_content = std::fs::read_to_string(&config_toml_path).unwrap_or_default();
     // The refresh below strips a global project pin; keep the extra roots.
-    crate::hooks::project_pins::migrate_extra_roots(&config_content);
+    if register_mcp {
+        crate::hooks::project_pins::migrate_extra_roots(&config_content);
+    }
 
     // Hybrid mode: ensure MCP server entry exists in config.toml so Codex
-    // Desktop/Cloud can reach lean-ctx even without CLI hooks.
-    let mcp_updated = ensure_codex_mcp_server(
-        &config_content,
-        &binary,
-        &super::super::mcp_server_env_pairs(),
-    );
+    // Desktop/Cloud can reach lean-ctx even without CLI hooks. #2335: honour
+    // `[setup] auto_update_mcp = false` — the hooks still install below.
+    let mcp_updated = if register_mcp {
+        ensure_codex_mcp_server(
+            &config_content,
+            &binary,
+            &super::super::mcp_server_env_pairs(),
+        )
+    } else {
+        None
+    };
+    let mcp_changed = mcp_updated.is_some();
     let hooks_updated =
         ensure_codex_hooks_enabled(mcp_updated.as_deref().unwrap_or(&config_content));
 
@@ -143,8 +160,13 @@ fn install_codex_hook_config(codex_dir: &std::path::Path) -> bool {
         write_file(&config_toml_path, &final_content);
         changed = true;
         if !mcp_server_quiet_mode() {
+            let what = if mcp_changed {
+                "MCP server + hooks"
+            } else {
+                "hooks"
+            };
             eprintln!(
-                "Updated Codex config (MCP server + hooks) in {}",
+                "Updated Codex config ({what}) in {}",
                 config_toml_path.display()
             );
         }
@@ -536,6 +558,89 @@ mod tests {
         assert!(
             agents.contains(lean_ctx::core::rules_canonical::AGENTS_BLOCK_START),
             "AGENTS.md keeps the lean-ctx block: {agents}"
+        );
+    }
+
+    /// GH #2335: with `[setup] auto_update_mcp = false` (read from the config
+    /// file) the Codex install still writes hooks.json and enables
+    /// `[features] hooks`, but adds no `[mcp_servers.lean-ctx]` entry and leaves
+    /// the user's own config untouched otherwise; `true` keeps adding it.
+    #[test]
+    fn codex_install_honours_auto_update_mcp() {
+        let _env_lock = lean_ctx::core::data_dir::test_env_lock();
+        for (flag, expect_mcp) in [("false", false), ("true", true)] {
+            let tmp = tempfile::tempdir().expect("temp home");
+            let home = tmp.path();
+            let codex_home = home.join(".codex");
+            std::fs::create_dir_all(&codex_home).unwrap();
+            let user_config = "model = \"o4\"\n\n[mcp_servers.other]\ncommand = \"other\"\n";
+            std::fs::write(codex_home.join("config.toml"), user_config).unwrap();
+            let config_dir = home.join("lean-ctx-config");
+            std::fs::create_dir_all(&config_dir).unwrap();
+            std::fs::write(
+                config_dir.join("config.toml"),
+                format!("[setup]\nauto_update_mcp = {flag}\n"),
+            )
+            .unwrap();
+            let _home_guard =
+                lean_ctx::test_env::EnvVarGuard::set("HOME", home.to_string_lossy().as_ref());
+            let _codex_guard = lean_ctx::test_env::EnvVarGuard::set(
+                "CODEX_HOME",
+                codex_home.to_string_lossy().as_ref(),
+            );
+            let _config_guard = lean_ctx::test_env::EnvVarGuard::set(
+                "LEAN_CTX_CONFIG_DIR",
+                config_dir.to_string_lossy().as_ref(),
+            );
+
+            assert!(super::install_codex_hook_config(&codex_home), "{flag}");
+
+            assert!(codex_home.join("hooks.json").exists(), "{flag}: hooks.json");
+            let config = std::fs::read_to_string(codex_home.join("config.toml")).unwrap();
+            assert!(
+                config.contains("hooks = true"),
+                "{flag}: hooks must still be enabled: {config}"
+            );
+            assert!(
+                config.contains("[mcp_servers.other]") && config.contains("model = \"o4\""),
+                "{flag}: user config must survive: {config}"
+            );
+            assert_eq!(
+                config.contains("[mcp_servers.lean-ctx]"),
+                expect_mcp,
+                "auto_update_mcp = {flag}: {config}"
+            );
+        }
+    }
+
+    /// GH #2335: the explicit seam leaves a hand-managed lean-ctx entry
+    /// byte-for-byte alone when MCP registration is off (no args/timeout
+    /// upgrade), while `true` still normalises it.
+    #[test]
+    fn codex_install_without_mcp_registration_keeps_manual_entry() {
+        let _iso = lean_ctx::core::data_dir::isolated_data_dir();
+        let tmp = tempfile::tempdir().expect("temp codex dir");
+        let codex_dir = tmp.path();
+        let manual = "[mcp_servers.lean-ctx]\ncommand = \"/opt/custom/lean-ctx\"\n";
+        let _codex_guard = lean_ctx::test_env::EnvVarGuard::set(
+            "CODEX_HOME",
+            codex_dir.to_string_lossy().as_ref(),
+        );
+        std::fs::write(codex_dir.join("config.toml"), manual).unwrap();
+
+        super::install_codex_hook_config_with(codex_dir, false);
+        let config = std::fs::read_to_string(codex_dir.join("config.toml")).unwrap();
+        assert!(
+            config.starts_with(manual) && !config.contains("tool_timeout_sec"),
+            "manual entry must stay untouched: {config}"
+        );
+        assert!(config.contains("hooks = true"), "{config}");
+
+        super::install_codex_hook_config_with(codex_dir, true);
+        let config = std::fs::read_to_string(codex_dir.join("config.toml")).unwrap();
+        assert!(
+            config.contains("tool_timeout_sec") && config.contains("/opt/custom/lean-ctx"),
+            "registration on refreshes the entry, keeping the custom command: {config}"
         );
     }
 

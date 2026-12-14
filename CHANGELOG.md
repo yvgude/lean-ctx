@@ -6,6 +6,32 @@ Current positioning: [LeanCTX Engine — Context Gateway for AI Systems](docs/PO
 
 ## [Unreleased]
 
+## [3.12.20] — 2026-12-14
+
+### Fixed
+
+- **`auto_update_mcp = false` is honoured everywhere (#2335).** Codex,
+  Antigravity CLI and CodeBuddy setup still install their hooks but no longer
+  create or refresh the lean-ctx MCP entry, so hand-written MCP config stays as
+  it is. `lean-ctx doctor` reports MCP wiring as "managed manually" instead of
+  failing; hook checks are still enforced.
+- **Provenance store cleans up after crashed writers (#2334).** Writers remove
+  leftover `.provenance.jsonl.<hex>.tmp` files while holding the store lock,
+  and an unchanged mutation no longer rewrites the file.
+
+### Changed
+
+- **`canonicalize_bounded` reuses a bounded worker pool (#2333).** Path
+  canonicalisation no longer spawns one OS thread per call. A fixed pool of
+  2–8 workers serves calls; capped overflow threads start only when workers
+  stall on a hung mount, and a saturated pool falls back to the input path at
+  once, with the same `[SECURITY]` warning as a timeout.
+
+### Added
+
+- **pi: `LEAN_CTX_GREP=bgrep` (#2332).** `ctx_grep` in pi-lean-ctx can run a
+  ripgrep-compatible `bgrep` instead of `rg`; any other value keeps `rg`.
+
 ## [3.12.19] — 2026-12-13
 
 ### Fixed
