@@ -115,6 +115,9 @@ var always wins.
 | `LEAN_CTX_MEMORY_PROFILE` | `low\|balanced\|performance` | `performance` |
 | `LEAN_CTX_PROXY_PORT` | Proxy port | `4444` |
 | `LEAN_CTX_NO_UPDATE_CHECK=1` | Disable update check | unset |
+| `LEAN_CTX_TELEMETRY=0` | Disable all telemetry collection and sending (`0`, `false`, `off`, `no`; case-insensitive). Wins over `[telemetry]` in `config.toml`; a value such as `1` never re-enables a config opt-out. Recommended for hosts that embed lean-ctx as an MCP subprocess | unset (config decides) |
+| `DO_NOT_TRACK=1` | Same as `LEAN_CTX_TELEMETRY=0` | unset |
+| `LEAN_CTX_SEARCH_SESSION_BOOST=0` | Turn off the session-graph boost in semantic search (`0`, `false`, `off`, `no`). The boost ranks files near those the session read recently higher. Set it when one long-lived MCP session serves several people, so one person's reads do not reorder another person's results | unset (boost on) |
 | `LEAN_CTX_ALLOW_PATH` | Extra PathJail roots (path list; see §5) | unset |
 | `LEAN_CTX_EXTRA_ROOTS` | Multi-root workspace roots (path list; see §5) | unset |
 

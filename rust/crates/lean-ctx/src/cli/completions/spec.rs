@@ -96,6 +96,7 @@ pub static COMMAND_TREE: &[CommandNode] = &[
     super::spec_account::DECISIONS,
     super::spec_account::TASKS,
     super::spec_account::DOCS,
+    super::spec_account::SOURCE,
     super::spec_account::STATS,
     super::spec_account::CHEATSHEET,
     super::spec_account::MCP,

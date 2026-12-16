@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 /// Wall-clock limit of every git call, including the batched blob read.
@@ -55,7 +55,7 @@ fn read_all(pipe: Option<impl Read + Send + 'static>) -> std::thread::JoinHandle
 /// silently receiving nothing.
 fn run(root: &Path, args: &[&str], input: Option<Vec<u8>>) -> Result<Output, String> {
     let what = args.first().copied().unwrap_or("git");
-    let mut child = Command::new("git")
+    let mut child = lean_ctx::core::git::command_for(args)
         .args(["-c", "core.quotePath=false"])
         .args(args)
         .current_dir(root)

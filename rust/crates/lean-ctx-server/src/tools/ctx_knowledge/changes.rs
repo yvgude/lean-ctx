@@ -251,7 +251,7 @@ fn format_coverage(churn: &BTreeMap<String, usize>, anchored: &HashSet<String>) 
 
 /// Edits per existing file over the churn window, from `git log`.
 fn edit_counts(root: &Path) -> Result<BTreeMap<String, usize>, String> {
-    let mut command = std::process::Command::new("git");
+    let mut command = lean_ctx::core::git::read_only_command();
     command
         .arg("-C")
         .arg(root)

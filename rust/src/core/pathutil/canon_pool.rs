@@ -298,6 +298,28 @@ mod tests {
         );
     }
 
+    fn pool_thread_name(p: &Path) -> PathBuf {
+        p.join(std::thread::current().name().unwrap_or("unnamed"))
+    }
+
+    #[test]
+    fn a_source_scan_resolves_on_its_own_thread_and_others_use_the_pool() {
+        let pool = CanonPool::new(1, 4, 1);
+        let base = Path::new("/lean-ctx-scan");
+        let pooled = canonicalize_bounded_in(&pool, base, 2_000, pool_thread_name);
+        assert_eq!(pooled, base.join("canonicalize-bounded"));
+        let caller = std::thread::current()
+            .name()
+            .unwrap_or("unnamed")
+            .to_owned();
+        let scope = crate::core::scan_memo::enter();
+        let direct = canonicalize_bounded_in(&pool, base, 2_000, pool_thread_name);
+        assert_eq!(direct, base.join(&caller));
+        drop(scope);
+        let after = canonicalize_bounded_in(&pool, base, 2_000, pool_thread_name);
+        assert_eq!(after, base.join("canonicalize-bounded"));
+    }
+
     #[test]
     fn canonicalize_pool_timeout_returns_input_path() {
         let pool = CanonPool::new(1, 4, 1);

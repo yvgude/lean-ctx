@@ -882,6 +882,19 @@ new_paths = [
   "rust/crates/lean-ctx-cloud/src/bus/task_events.rs",
   "rust/crates/lean-ctx-cloud/src/docs.rs",
   "rust/crates/lean-ctx-cloud/src/docs_tests.rs",
+  # Scan memo: resolve the PathJail's fixed inputs once per source scan (own work, Apache-2.0).
+  "rust/src/core/scan_memo.rs",
+  "rust/src/core/bm25_index/admitted_build.rs",
+  # Source run: keep a vault in step with a knowledge source over the source contract v1 (own work, Apache-2.0).
+  "rust/crates/lean-ctx-cloud/src/source/agents.rs",
+  "rust/crates/lean-ctx-cloud/src/source/agents_tests.rs",
+  "rust/crates/lean-ctx-cloud/src/source/client.rs",
+  "rust/crates/lean-ctx-cloud/src/source/cycle.rs",
+  "rust/crates/lean-ctx-cloud/src/source/mod.rs",
+  "rust/crates/lean-ctx-cloud/src/source/page.rs",
+  "rust/crates/lean-ctx-cloud/src/source/state.rs",
+  "rust/crates/lean-ctx-cloud/src/source/tests.rs",
+  "rust/crates/lean-ctx-cloud/src/source/wire.rs",
   # Cloud computer CLI: start, stop and SSH into the team's cloud computer (MR 5!487; own work, Apache-2.0).
   "rust/crates/lean-ctx-cloud/src/computers.rs",
   "rust/crates/lean-ctx/src/cli/cloud_computer_cloud.rs",
@@ -2268,6 +2281,7 @@ new_paths = [
   "rust/crates/lean-ctx/src/cli/debug_log_cmd.rs",
   "rust/crates/lean-ctx/src/cli/discover_cmd.rs",
   "rust/crates/lean-ctx/src/cli/docs_cmd.rs",
+  "rust/crates/lean-ctx/src/cli/source_cmd.rs",
   "rust/crates/lean-ctx/src/cli/docs_cmd_tests.rs",
   "rust/crates/lean-ctx/src/cli/dispatch/analytics/finops.rs",
   "rust/crates/lean-ctx/src/cli/dispatch/analytics/gain.rs",

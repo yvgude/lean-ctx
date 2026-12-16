@@ -9,15 +9,87 @@
 //! All git invocations go through [`run_git`], which never uses a shell, always
 //! disables interactive credential prompts (so a private/auth-required remote
 //! fails fast instead of hanging), and enforces a wall-clock timeout.
+//!
+//! Git started for reading the user's own repository (status, diff, log,
+//! rev-parse, …) comes from [`read_only_command`] or [`command_for`]: it runs
+//! with `GIT_OPTIONAL_LOCKS=0`, so a `git status` from lean-ctx never refreshes
+//! and rewrites `.git/index` behind the user's back or races their own git
+//! (`index.lock` exists). Git commands that write are left unchanged.
 
 pub mod clone;
 pub mod repo_url;
 pub mod shadow;
 
+use std::ffi::OsStr;
 use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
+
+/// Git's switch for optional locks (`git status` refreshing the index).
+pub const OPTIONAL_LOCKS_ENV: &str = "GIT_OPTIONAL_LOCKS";
+
+/// Tell this git child not to take optional locks.
+pub fn skip_optional_locks(command: &mut Command) -> &mut Command {
+    command.env(OPTIONAL_LOCKS_ENV, "0")
+}
+
+/// `git` for a call that only reads the repository.
+#[must_use]
+pub fn read_only_command() -> Command {
+    let mut command = Command::new("git");
+    skip_optional_locks(&mut command);
+    command
+}
+
+/// `git` for `args`, without optional locks when [`is_read_only`] says the
+/// invocation only reads. For helpers that run caller-chosen arguments.
+#[must_use]
+pub fn command_for<S: AsRef<OsStr>>(args: &[S]) -> Command {
+    let mut command = Command::new("git");
+    if is_read_only(args) {
+        skip_optional_locks(&mut command);
+    }
+    command
+}
+
+/// Whether a git invocation (arguments after `git`, global options such as
+/// `-C dir` or `-c key=value` included) only reads the repository. Unknown
+/// subcommands count as writing, so they keep git's default locking.
+#[must_use]
+pub fn is_read_only<S: AsRef<OsStr>>(args: &[S]) -> bool {
+    let mut words = args.iter().map(|arg| arg.as_ref().to_str());
+    let subcommand = loop {
+        match words.next() {
+            None | Some(None) => return false,
+            Some(Some("--version" | "--help")) => return true,
+            Some(Some(
+                "-c" | "-C" | "--git-dir" | "--work-tree" | "--namespace" | "--config-env",
+            )) => {
+                words.next();
+            }
+            Some(Some(option)) if option.starts_with('-') => {}
+            Some(Some(word)) => break word,
+        }
+    };
+    let rest: Vec<&str> = words.flatten().collect();
+    match subcommand {
+        "status" | "diff" | "log" | "show" | "rev-parse" | "rev-list" | "ls-files" | "ls-tree"
+        | "ls-remote" | "cat-file" | "for-each-ref" | "describe" | "blame" | "annotate"
+        | "shortlog" | "grep" | "merge-base" | "name-rev" | "show-ref" | "diff-tree"
+        | "diff-index" | "diff-files" | "check-ignore" | "check-attr" | "var" | "version"
+        | "whatchanged" | "cherry" | "count-objects" | "range-diff" => true,
+        "remote" => matches!(rest.first(), None | Some(&("-v" | "--verbose" | "get-url"))),
+        "config" => rest.iter().any(|arg| {
+            matches!(
+                *arg,
+                "--get" | "--get-all" | "--get-regexp" | "--get-urlmatch" | "--list" | "-l"
+            )
+        }),
+        "interpret-trailers" => !rest.contains(&"--in-place"),
+        _ => false,
+    }
+}
 
 /// Result of a single `git` invocation.
 #[derive(Debug, Clone)]
@@ -66,7 +138,7 @@ pub fn run_git(
     timeout: Duration,
     env: &[(&str, &str)],
 ) -> Result<GitOutput, String> {
-    let mut cmd = Command::new("git");
+    let mut cmd = command_for(args);
     cmd.args(args)
         .current_dir(cwd)
         .stdin(Stdio::null())
@@ -156,5 +228,109 @@ mod tests {
         .expect("git should run");
         assert!(!out.success);
         assert!(out.ok_stdout().is_err());
+    }
+
+    fn optional_locks(command: &Command) -> Option<&OsStr> {
+        command
+            .get_envs()
+            .find(|(key, _)| *key == OsStr::new(OPTIONAL_LOCKS_ENV))
+            .and_then(|(_, value)| value)
+    }
+
+    #[test]
+    fn read_only_invocations_are_recognised_through_global_options() {
+        for args in [
+            &["status", "--porcelain"][..],
+            &["-C", "/repo", "diff", "--name-only"],
+            &["-c", "core.quotePath=false", "log", "--oneline"],
+            &["--no-pager", "rev-parse", "--show-toplevel"],
+            &["remote", "get-url", "origin"],
+            &["config", "--get-regexp", "^remote"],
+            &["ls-files", "-z"],
+            &["cat-file", "--batch"],
+            &["--version"],
+        ] {
+            assert!(is_read_only(args), "{args:?}");
+        }
+        for args in [
+            &["commit", "-m", "x"][..],
+            &["-C", "/repo", "add", "."],
+            &["-c", "user.name=t", "checkout", "main"],
+            &["remote", "add", "origin", "url"],
+            &["config", "user.name", "t"],
+            &["interpret-trailers", "--in-place", "msg"],
+            &["push"],
+            &["fetch"],
+            &["-C", "/status"],
+            &[],
+        ] {
+            assert!(!is_read_only(args), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn read_only_commands_skip_optional_locks_and_writes_keep_them() {
+        assert_eq!(optional_locks(&read_only_command()), Some(OsStr::new("0")));
+        assert_eq!(
+            optional_locks(&command_for(&["-C", "/repo", "status"])),
+            Some(OsStr::new("0"))
+        );
+        assert_eq!(optional_locks(&command_for(&["commit", "-m", "x"])), None);
+    }
+
+    /// `git status` without the switch rewrites a stale index in the user's
+    /// repository; through [`read_only_command`] the index stays untouched.
+    #[test]
+    fn read_only_status_leaves_a_stale_index_untouched() {
+        if !git_available() {
+            return;
+        }
+        let dir = tempfile::tempdir().expect("repo dir");
+        let git = |args: &[&str]| {
+            let status = Command::new("git")
+                .args([
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@t",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .current_dir(dir.path())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .expect("git");
+            assert!(status.success(), "git {args:?}");
+        };
+        git(&["init", "-q"]);
+        let file = dir.path().join("a.txt");
+        std::fs::write(&file, "one\n").unwrap();
+        git(&["add", "a.txt"]);
+        git(&["commit", "-q", "-m", "init"]);
+        // Same content, new mtime: the index entry is stale but clean.
+        std::fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() + Duration::from_secs(120))
+            .unwrap();
+        let index = dir.path().join(".git").join("index");
+        let before = std::fs::read(&index).unwrap();
+        let status = read_only_command()
+            .args(["status", "--porcelain"])
+            .current_dir(dir.path())
+            .output()
+            .expect("git status");
+        assert!(status.status.success());
+        assert_eq!(
+            std::fs::read(&index).unwrap(),
+            before,
+            "read-only status rewrote .git/index"
+        );
+        // Control: plain git status does refresh it, so the check above bites.
+        git(&["status", "--porcelain"]);
+        assert_ne!(std::fs::read(&index).unwrap(), before);
     }
 }

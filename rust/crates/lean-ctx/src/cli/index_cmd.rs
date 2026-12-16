@@ -170,6 +170,7 @@ pub(crate) fn cmd_index(args: &[String]) {
 
             wait_semantic_progress(&project_root);
             let sem = lean_ctx::core::index_orchestrator::semantic_summary(&project_root);
+            let exit_code = semantic_build_exit_code(sem.state, sem.last_error.as_deref());
             match sem.state {
                 "ready" => eprintln!("semantic index ready"),
                 "failed" => eprintln!(
@@ -182,6 +183,9 @@ pub(crate) fn cmd_index(args: &[String]) {
                         eprintln!("  reason: {note}");
                     }
                 }
+            }
+            if exit_code != 0 {
+                std::process::exit(exit_code);
             }
         }
         Some("watch") => run_watcher(root),
@@ -226,6 +230,20 @@ pub(crate) fn cmd_index(args: &[String]) {
                    lean-ctx index why src/Legacy.cs  (is this file indexed? if not, which rule dropped it)"
             );
         }
+    }
+}
+
+/// Exit status of `index build-semantic`: non-zero when the build failed or
+/// the embedding model/tokenizer could not be loaded (the orchestrator leaves
+/// the component Idle with `last_error` set). Zero for a ready index and for
+/// runs with nothing to do (embeddings disabled, empty corpus, build already
+/// running in another process).
+fn semantic_build_exit_code(state: &str, last_error: Option<&str>) -> i32 {
+    match state {
+        "ready" => 0,
+        "failed" => 1,
+        _ if last_error.is_some() => 1,
+        _ => 0,
     }
 }
 
@@ -688,6 +706,20 @@ mod tests {
             format_disk_line(&partial, "vectors"),
             "(partial, 1200/5000 vectors — resume: lean-ctx index build-semantic)"
         );
+    }
+
+    #[test]
+    fn build_semantic_exit_code_fails_on_unloadable_model() {
+        assert_eq!(semantic_build_exit_code("ready", None), 0);
+        assert_eq!(semantic_build_exit_code("failed", Some("boom")), 1);
+        assert_eq!(semantic_build_exit_code("failed", None), 1);
+        // Model or tokenizer failed to load: Idle + last_error (#tokenizer.json).
+        assert_eq!(
+            semantic_build_exit_code("idle", Some("engine failed to load")),
+            1
+        );
+        // Nothing to embed / build held by another process: not an error.
+        assert_eq!(semantic_build_exit_code("idle", None), 0);
     }
 
     #[test]

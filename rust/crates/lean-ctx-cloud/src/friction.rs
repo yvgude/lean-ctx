@@ -154,7 +154,7 @@ pub fn sample_merge_conflicts(store: &CloudStore, seen: &mut std::collections::B
 
 /// Whether `git ls-files -u` lists any path in `root` (an error is "no").
 fn has_unmerged_paths(root: &str) -> bool {
-    std::process::Command::new("git")
+    lean_ctx::core::git::read_only_command()
         .args(["-C", root, "ls-files", "-u", "-z"])
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())

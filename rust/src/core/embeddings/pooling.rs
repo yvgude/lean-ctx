@@ -61,6 +61,26 @@ pub fn mean_pool_batch(
     results
 }
 
+/// CLS pooling: the hidden state of the first token of each sequence.
+///
+/// The output is `[batch, max_seq_len, dim]` flattened row-major; masks are
+/// only used for the batch size. Short tensors yield zero vectors.
+pub fn cls_pool_batch(
+    hidden_states: &[f32],
+    batch: usize,
+    max_seq_len: usize,
+    dim: usize,
+) -> Vec<Vec<f32>> {
+    (0..batch)
+        .map(|b| {
+            let offset = b * max_seq_len * dim;
+            hidden_states
+                .get(offset..offset + dim)
+                .map_or_else(|| vec![0.0; dim], <[f32]>::to_vec)
+        })
+        .collect()
+}
+
 /// L2-normalize a vector in-place.
 pub fn normalize_l2(vec: &mut [f32]) {
     let norm: f32 = vec.iter().map(|x| x * x).sum::<f32>().sqrt();
@@ -152,5 +172,16 @@ mod tests {
     #[test]
     fn l2_norm_unit() {
         assert!((l2_norm(&[1.0, 0.0, 0.0]) - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn cls_pool_takes_first_token_per_sequence() {
+        // batch 2, seq 2, dim 2
+        let h = [1.0, 2.0, 9.0, 9.0, 3.0, 4.0, 8.0, 8.0];
+        assert_eq!(
+            cls_pool_batch(&h, 2, 2, 2),
+            vec![vec![1.0, 2.0], vec![3.0, 4.0]]
+        );
+        assert_eq!(cls_pool_batch(&h[..1], 1, 2, 2), vec![vec![0.0, 0.0]]);
     }
 }

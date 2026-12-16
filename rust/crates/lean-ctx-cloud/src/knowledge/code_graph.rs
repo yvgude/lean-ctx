@@ -194,7 +194,7 @@ pub fn export_checkout(root: &str, index: &ProjectIndex, screen: &mut Screen) ->
 /// The commit the checkout at `root` is on (`git rev-parse HEAD`), when
 /// it is a git checkout.
 fn head_commit(root: &Path) -> Option<String> {
-    let out = std::process::Command::new("git")
+    let out = lean_ctx::core::git::read_only_command()
         .arg("-C")
         .arg(root)
         .args(["rev-parse", "HEAD"])

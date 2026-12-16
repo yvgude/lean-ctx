@@ -248,10 +248,7 @@ impl BM25Index {
     /// gate's decisions that makes the result a function of index, query and
     /// current policy.
     fn candidate_sources(&self, query: &str) -> Vec<&str> {
-        let mut terms: Vec<String> = super::tokenize(query)
-            .iter()
-            .map(|term| term.to_lowercase())
-            .collect();
+        let mut terms: Vec<String> = self.query_terms(&super::tokenize(query));
         terms.sort();
         terms.dedup();
         // Per source: (distinct query terms, postings of query terms).

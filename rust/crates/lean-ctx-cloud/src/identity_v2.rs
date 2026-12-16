@@ -13,7 +13,6 @@
 //! offers it; resolve keeps the v1 identity.
 
 use std::path::Path;
-use std::process::Command;
 
 use sha2::{Digest as _, Sha256};
 
@@ -218,7 +217,7 @@ fn root_commit(root: &Path) -> Option<String> {
 }
 
 pub fn git(root: &Path, args: &[&str]) -> Option<String> {
-    let out = Command::new("git")
+    let out = lean_ctx::core::git::command_for(args)
         .arg("-C")
         .arg(root)
         .args(args)
@@ -367,7 +366,7 @@ mod tests {
     }
 
     fn git_ok(dir: &Path, args: &[&str]) -> String {
-        let out = Command::new("git")
+        let out = std::process::Command::new("git")
             .arg("-C")
             .arg(dir)
             .args(args)

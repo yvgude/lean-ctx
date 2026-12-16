@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use lean_ctx_time::UtcDateTime;
 use sha2::{Digest, Sha256};
@@ -195,7 +194,7 @@ impl ProvenanceTracker {
     }
 
     fn git_output<const N: usize>(&self, args: [&str; N]) -> Result<Vec<u8>, String> {
-        let output = Command::new("git")
+        let output = lean_ctx::core::git::command_for(&args)
             .arg("-C")
             .arg(&self.project_root)
             .args(args)

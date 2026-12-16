@@ -579,7 +579,7 @@ fn handle_diff(root: &str, max_depth: usize, fmt: OutputFormat) -> String {
 }
 
 fn git_changed_files(root: &str) -> Vec<String> {
-    let output = std::process::Command::new("git")
+    let output = lean_ctx::core::git::read_only_command()
         .args(["diff", "--name-only", "HEAD"])
         .current_dir(root)
         .stdout(Stdio::piped())
@@ -599,7 +599,7 @@ fn git_changed_files(root: &str) -> Vec<String> {
         }
     }
 
-    let staged = std::process::Command::new("git")
+    let staged = lean_ctx::core::git::read_only_command()
         .args(["diff", "--name-only", "--cached"])
         .current_dir(root)
         .stdout(Stdio::piped())
@@ -617,7 +617,7 @@ fn git_changed_files(root: &str) -> Vec<String> {
         }
     }
 
-    let untracked = std::process::Command::new("git")
+    let untracked = lean_ctx::core::git::read_only_command()
         .args(["ls-files", "--others", "--exclude-standard"])
         .current_dir(root)
         .stdout(Stdio::piped())

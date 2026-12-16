@@ -1650,3 +1650,160 @@ fn persisted_chunk_count_reads_the_length_prefix_without_loading() {
         Some(index.chunks.len() as u64)
     );
 }
+
+/// German prose note: a capitalised noun is a word, not a camelCase
+/// identifier. Every noun is capitalised in German, so treating `Vertrag` as
+/// an identifier penalised the note below zero and dropped it.
+const PROSE_NOTE: &str = "# Kunde Acme\n\n## Konditionen\n\n\
+    Der Vertrag läuft Ende März 2027 aus.\n\
+    Der Stundensatz beträgt 180 CHF.\n\
+    Die Beratung findet monatlich statt.\n\
+    Feedback zur Navigation kam letzte Woche.\n";
+
+fn prose_index(keep_full_content: bool) -> BM25Index {
+    let chunks = chunking::extract_admitted_chunks(
+        "notes/kunde-acme.md",
+        PROSE_NOTE,
+        &mut (64 * 1024),
+        &mut 64,
+    )
+    .expect("chunk prose note");
+    let mut index = BM25Index::new();
+    for chunk in chunks {
+        if keep_full_content {
+            index.add_chunk_with_content_limit(chunk, None);
+        } else {
+            index.add_chunk(chunk);
+        }
+    }
+    index.finalize();
+    index
+}
+
+#[test]
+fn capitalised_prose_word_is_found_like_its_lowercase_form() {
+    for keep_full_content in [true, false] {
+        let index = prose_index(keep_full_content);
+        for word in [
+            "Vertrag",
+            "Stundensatz",
+            "Beratung",
+            "Feedback",
+            "Navigation",
+        ] {
+            let upper = index.search(word, 5);
+            let lower = index.search(&word.to_lowercase(), 5);
+            assert!(!upper.is_empty(), "{word}: capitalised query found nothing");
+            assert_eq!(
+                upper.iter().map(|r| r.chunk_idx).collect::<Vec<_>>(),
+                lower.iter().map(|r| r.chunk_idx).collect::<Vec<_>>(),
+                "{word}: case changed the result set"
+            );
+        }
+    }
+}
+
+#[test]
+fn multi_word_prose_query_with_capitalised_word_is_found() {
+    let index = prose_index(true);
+    let results = index.search("Vertrag läuft", 5);
+    assert!(!results.is_empty(), "multi-word prose query found nothing");
+    assert!(results[0].snippet.contains("Der Vertrag läuft"));
+}
+
+#[test]
+fn prose_snippet_centres_on_the_hit_line_case_insensitively() {
+    let index = prose_index(true);
+    let results = index.search("NAVIGATION", 5);
+    assert!(!results.is_empty());
+    let snippet = &results[0].snippet;
+    assert!(snippet.contains("Feedback zur Navigation"), "{snippet}");
+    assert!(snippet.lines().count() <= 5, "{snippet}");
+    assert!(!snippet.contains("# Kunde Acme"), "{snippet}");
+}
+
+#[test]
+fn camel_case_query_still_demotes_but_keeps_documentation() {
+    let index = BM25Index::from_chunks_for_test(vec![CodeChunk {
+        input_origin: None,
+        file_path: "docs/guide.md".into(),
+        symbol_name: "guide".into(),
+        kind: ChunkKind::Module,
+        start_line: 1,
+        end_line: 1,
+        content: "Call ContextGateway before serving.".into(),
+        tokens: Vec::new(),
+        token_count: 0,
+    }]);
+    let results = index.search("ContextGateway", 5);
+    assert_eq!(results.len(), 1, "a demoted lexical match must not vanish");
+}
+
+#[test]
+fn inflected_query_word_falls_back_to_its_stem() {
+    let index = BM25Index::from_chunks_for_test(vec![CodeChunk {
+        input_origin: None,
+        file_path: "notes/ops.md".into(),
+        symbol_name: "ops".into(),
+        kind: ChunkKind::Module,
+        start_line: 1,
+        end_line: 1,
+        content: "We deploy every Friday.".into(),
+        tokens: Vec::new(),
+        token_count: 0,
+    }]);
+    assert_eq!(index.search("deployen", 5).len(), 1, "deployen → deploy");
+    assert_eq!(index.search("Deployen", 5).len(), 1, "Deployen → deploy");
+    assert_eq!(index.search("Fridays", 5).len(), 1, "Fridays → friday");
+    assert!(index.search("deplo", 5).is_empty(), "no prefix guessing");
+    assert!(
+        index.search("deployment", 5).is_empty(),
+        "unknown suffix is not stripped"
+    );
+}
+
+/// GTS 2026-12-16: an incremental rebuild reused the stored chunks of
+/// unchanged files and re-tokenized their content, which #790 keeps only as a
+/// 10-line display snippet. Every term past that snippet left the index, so a
+/// note stopped matching after its first rebuild (`Freitag` on line 18 of a
+/// Markdown note). The rebuild must keep the terms of the full text, on the
+/// sequential and the parallel path alike.
+#[test]
+fn incremental_rebuild_keeps_terms_past_the_display_snippet() {
+    let td = tempdir().expect("tempdir");
+    let root = td.path();
+    let mut note = String::from("# Release rules\n\n");
+    for line in 0..16 {
+        note.push_str(&format!("Line {line} of the release rules.\n"));
+    }
+    note.push_str("Nothing ships after zebrafinch on Friday.\n");
+    std::fs::write(root.join("deploy.md"), &note).expect("write note");
+
+    let prev = BM25Index::build_from_directory(root);
+    let finds = |index: &BM25Index| {
+        index
+            .search("zebrafinch", 5)
+            .iter()
+            .any(|hit| hit.file_path.ends_with("deploy.md"))
+    };
+    assert!(finds(&prev), "a fresh build indexes the whole note");
+    assert!(
+        prev.chunks.iter().all(|c| c.content.lines().count() <= 10),
+        "precondition: stored content is the truncated snippet"
+    );
+
+    let rebuilt = BM25Index::rebuild_incremental(root, &prev);
+    assert!(finds(&rebuilt), "the rebuild keeps terms past the snippet");
+    let again = BM25Index::rebuild_incremental(root, &rebuilt);
+    assert!(finds(&again), "a second rebuild keeps them too");
+
+    let old_by_file = BM25Index::group_prev_chunks_by_file(&prev);
+    let files = list_code_files(root);
+    let seq =
+        BM25Index::rebuild_incremental_sequential(root, &prev, &old_by_file, &files, &admission());
+    let par =
+        BM25Index::rebuild_incremental_parallel(root, &prev, &old_by_file, &files, &admission());
+    assert!(finds(&seq) && finds(&par));
+    assert_eq!(seq.doc_freqs, prev.doc_freqs);
+    assert_eq!(par.doc_freqs, prev.doc_freqs);
+}

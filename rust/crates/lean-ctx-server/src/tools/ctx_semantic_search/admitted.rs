@@ -73,6 +73,10 @@ pub(super) fn fresh_index_within(
     // re-read the global and project config files once per file; a scan
     // never mixes two policies this way either.
     let gateway = lean_ctx::core::context_admission::carrier::gateway_snapshot();
+    // The jail's fixed inputs (configuration, roots, allow-list, home) are
+    // resolved once for the scan, not once per source; every source is still
+    // jailed, read and admitted fresh.
+    let _scan_memo = lean_ctx::core::scan_memo::enter();
     // The scope narrows the walk itself, so the file budget counts only the
     // sources the caller asked about.
     let in_scope = |relative: &str| filter.matches(relative);

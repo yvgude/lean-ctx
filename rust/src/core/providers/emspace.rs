@@ -935,7 +935,7 @@ fn repository_dirs<'a>(dirs: &'a [DirRecord], project_root: &Path) -> Vec<&'a st
 }
 
 fn git_remotes(project_root: &Path) -> Vec<String> {
-    let mut command = std::process::Command::new("git");
+    let mut command = crate::core::git::read_only_command();
     command
         .arg("-C")
         .arg(project_root)

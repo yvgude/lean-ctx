@@ -433,7 +433,7 @@ impl Config {
             // is under a TCC-protected dir (#356).
             let may_probe_cwd = crate::core::pathutil::may_probe_path(cwd);
             let git_root = if may_probe_cwd {
-                std::process::Command::new("git")
+                crate::core::git::read_only_command()
                     .args(["rev-parse", "--show-toplevel"])
                     .current_dir(cwd)
                     .stdout(std::process::Stdio::piped())
@@ -491,7 +491,9 @@ impl Config {
 
     pub fn load_arc() -> Arc<Self> {
         static CACHE: Mutex<ConfigCacheSlot> = Mutex::new(None);
-        Self::load_arc_with(Self::find_project_root().as_deref(), &CACHE)
+        let load = || Self::load_arc_with(Self::find_project_root().as_deref(), &CACHE);
+        // One source scan uses one configuration, read once (scan_memo).
+        crate::core::scan_memo::config(load).unwrap_or_else(load)
     }
 
     pub(super) fn load_arc_with(

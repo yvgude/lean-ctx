@@ -63,6 +63,7 @@ pub(crate) mod knowledge_shared;
 mod learn_cmd;
 mod ledger_cmd;
 pub(crate) mod local_read;
+pub(crate) mod source_cmd;
 
 /// Let the Cloud task evidence (§36) digest the task receipt this crate
 /// builds: the same bytes `lean-ctx task receipt <n> --json` prints.

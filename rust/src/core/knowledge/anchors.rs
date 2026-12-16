@@ -463,7 +463,7 @@ impl<'a> GuardedResolver<'a> {
 
 /// The checkout's tracked files (`git ls-files`), or `None` outside git.
 fn git_tracked(root: &Path) -> Option<std::collections::HashSet<String>> {
-    let out = std::process::Command::new("git")
+    let out = crate::core::git::read_only_command()
         .arg("-C")
         .arg(root)
         .args(["ls-files", "-z"])

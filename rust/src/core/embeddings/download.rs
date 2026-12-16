@@ -111,7 +111,7 @@ pub fn ensure_model(model_dir: &Path, config: &ModelConfig) -> anyhow::Result<Pa
 }
 
 fn download_files(config: &ModelConfig) -> Vec<DownloadFile> {
-    vec![
+    let mut files = vec![
         DownloadFile {
             url: config.model_url(),
             local_name: config.local_model_file().to_string(),
@@ -122,7 +122,16 @@ fn download_files(config: &ModelConfig) -> Vec<DownloadFile> {
             local_name: config.vocab_file.filename().to_string(),
             min_bytes: config.vocab_min_bytes,
         },
-    ]
+    ];
+    for repo_path in &config.extra_files {
+        let base = repo_path.rsplit('/').next().unwrap_or(repo_path);
+        files.push(DownloadFile {
+            url: config.extra_file_url(repo_path),
+            local_name: base.to_string(),
+            min_bytes: 1,
+        });
+    }
+    files
 }
 
 fn download_file(
@@ -366,6 +375,18 @@ mod tests {
         let files = download_files(&model.config());
         assert_eq!(files[1].local_name, "tokenizer.json");
         assert!(files[0].url.contains("/resolve/pin/onnx/model.onnx"));
+    }
+
+    #[test]
+    fn extra_files_are_downloaded_under_their_base_name() {
+        let mut cfg = EmbeddingModel::from_str_name("hf:org/model@pin")
+            .unwrap()
+            .config();
+        cfg.apply_extra_files(Some("onnx/model.onnx_data"));
+        let files = download_files(&cfg);
+        assert_eq!(files.len(), 3);
+        assert_eq!(files[2].local_name, "model.onnx_data");
+        assert!(files[2].url.ends_with("/resolve/pin/onnx/model.onnx_data"));
     }
 
     #[test]

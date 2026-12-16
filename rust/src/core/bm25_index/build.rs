@@ -56,6 +56,27 @@ struct PreparedChunk {
     lowered: Vec<String>,
 }
 
+/// A chunk of an unchanged file taken over by an incremental rebuild, with
+/// the lowercased index terms the previous index held for it.
+///
+/// The stored `chunk.content` is only a display snippet (#790 keeps the first
+/// lines), so re-tokenizing it would drop every term past those lines from the
+/// rebuilt index. The terms come from the previous index's postings instead,
+/// which were taken from the full text.
+pub(crate) struct ReusedChunk {
+    pub(crate) chunk: CodeChunk,
+    pub(crate) terms: Vec<String>,
+}
+
+impl ReusedChunk {
+    fn prepared(&self) -> PreparedChunk {
+        PreparedChunk {
+            chunk: self.chunk.clone(),
+            lowered: self.terms.clone(),
+        }
+    }
+}
+
 /// All prepared chunks for a single file, plus the file state to record.
 struct PreparedFile {
     rel: String,
@@ -199,15 +220,15 @@ fn prepare_file(
 
 /// Per-file work for the incremental rebuild, mirroring the sequential branch:
 /// reuse the previous chunks when the file is unchanged and they carry content,
-/// otherwise re-`prepare_file`. Crucially, reused chunks are re-prepared (enrich
-/// → tokenize → lowercase) here too, so the *whole* tokenization — not just the
-/// changed files — runs on the rayon pool, off the serial merge. The reuse guard
+/// otherwise re-`prepare_file`. Reused chunks keep the terms of the previous
+/// index (`ReusedChunk`); their stored content is a truncated snippet and is
+/// never re-tokenized. The reuse guard
 /// (`state` match + non-empty first chunk) and the changed-file fallthrough match
 /// `rebuild_incremental_sequential` exactly, keeping the two paths in lock-step.
 fn prepare_incremental_file(
     root: &Path,
     prev: &BM25Index,
-    old_by_file: &HashMap<String, Vec<CodeChunk>>,
+    old_by_file: &HashMap<String, Vec<ReusedChunk>>,
     content_hint: &HashMap<String, String>,
     rel: &str,
     admission: &StoreAdmission,
@@ -221,12 +242,12 @@ fn prepare_incremental_file(
     let unchanged = prev.files.get(rel).is_some_and(|old| *old == state);
     if unchanged
         && let Some(chunks) = old_by_file.get(rel)
-        && chunks.first().is_some_and(|c| !c.content.is_empty())
+        && chunks.first().is_some_and(|c| !c.chunk.content.is_empty())
     {
         return Some(PreparedFile {
             rel: rel.to_string(),
             state,
-            chunks: chunks.iter().cloned().map(prepare_chunk).collect(),
+            chunks: chunks.iter().map(ReusedChunk::prepared).collect(),
         });
     }
 
@@ -305,7 +326,7 @@ impl BM25Index {
     pub(crate) fn rebuild_incremental_parallel(
         root: &Path,
         prev: &BM25Index,
-        old_by_file: &HashMap<String, Vec<CodeChunk>>,
+        old_by_file: &HashMap<String, Vec<ReusedChunk>>,
         files: &[String],
         admission: &StoreAdmission,
     ) -> Self {
@@ -483,5 +504,10 @@ impl BM25Index {
             postings.push((idx, 1.0));
         }
         self.chunks.push(prepared.chunk);
+    }
+
+    /// Merge a reused chunk with the terms of the previous index.
+    pub(super) fn add_reused(&mut self, reused: &ReusedChunk) {
+        self.add_prepared(reused.prepared());
     }
 }

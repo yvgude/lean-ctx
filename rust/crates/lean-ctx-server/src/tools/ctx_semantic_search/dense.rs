@@ -145,7 +145,14 @@ pub(crate) fn hybrid_search_mode(
         let filter_pred: Option<&dyn Fn(&str) -> bool> = filter
             .is_active()
             .then_some(&filter_fn as &dyn Fn(&str) -> bool);
-        let graph_ranks = graph_rrf_ranks_for_search_root(root);
+        // Interleave keeps each retriever's order; the session graph and the
+        // SPLADE boost would reorder it, so neither applies there.
+        let interleave = cfg.fusion == lean_ctx::core::hybrid_search::FusionMode::Interleave;
+        let graph_ranks = if interleave {
+            None
+        } else {
+            graph_rrf_ranks_for_search_root(root)
+        };
         let graph_ranks_ref = graph_ranks.as_ref();
         let mut results = match lean_ctx_ext::core::dense_backend::hybrid_results(
             backend,
@@ -164,7 +171,7 @@ pub(crate) fn hybrid_search_mode(
             Err(e) => return format!("ERR: {e}"),
         };
 
-        if cfg.splade_weight > 0.0 {
+        if cfg.splade_weight > 0.0 && !interleave {
             let splade = lean_ctx_ext::core::splade_retrieval::hybrid_retrieve(query, index, top_k);
             if !splade.is_empty() {
                 boost_with_splade(&mut results, &splade, cfg.splade_weight);
@@ -320,11 +327,48 @@ pub(crate) fn dense_search_mode(
 }
 
 #[cfg(feature = "embeddings")]
+/// How long a semantic call waits for hard memory pressure to clear before it
+/// fails. The guardian samples every 3 s under pressure, so this spans two
+/// samples: a short spike (another process freeing memory) no longer turns
+/// into a failed search.
+const PRESSURE_WAIT: std::time::Duration = std::time::Duration::from_secs(7);
+#[cfg(feature = "embeddings")]
+const PRESSURE_POLL: std::time::Duration = std::time::Duration::from_millis(200);
+
+#[cfg(feature = "embeddings")]
+/// Polls `under_pressure` until it reports `false` or `wait` has passed.
+/// Returns whether the pressure cleared.
+pub(crate) fn wait_for_pressure_to_clear(
+    under_pressure: impl Fn() -> bool,
+    wait: std::time::Duration,
+    poll: std::time::Duration,
+) -> bool {
+    let deadline = std::time::Instant::now() + wait;
+    loop {
+        if !under_pressure() {
+            return true;
+        }
+        let now = std::time::Instant::now();
+        if now >= deadline {
+            return false;
+        }
+        std::thread::sleep(poll.min(deadline - now));
+    }
+}
+
+#[cfg(feature = "embeddings")]
 fn reject_under_hard_pressure(operation: &str) -> Result<(), String> {
-    if lean_ctx::core::memory_guard::abort_requested() {
-        Err(format!("{operation} cancelled during hard memory pressure"))
-    } else {
+    if wait_for_pressure_to_clear(
+        lean_ctx::core::memory_guard::abort_requested,
+        PRESSURE_WAIT,
+        PRESSURE_POLL,
+    ) {
         Ok(())
+    } else {
+        Err(format!(
+            "{operation} cancelled during hard memory pressure (waited {} s; retry later or use mode=bm25)",
+            PRESSURE_WAIT.as_secs()
+        ))
     }
 }
 
@@ -345,7 +389,8 @@ pub(crate) fn load_engine_and_index(
             .ok_or_else(|| "embedding engine load failed".to_string())?
     };
 
-    let model_name = engine.model_name();
+    let identity = engine.index_identity();
+    let model_name = identity.as_str();
     let mut idx = EmbeddingIndex::load(root)
         .unwrap_or_else(|| EmbeddingIndex::new_with_model(engine.dimensions(), model_name));
 

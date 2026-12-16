@@ -31,7 +31,7 @@ pub(crate) fn index_git_history(
 ) -> anyhow::Result<EnrichmentStats> {
     let mut stats = EnrichmentStats::default();
 
-    let output = std::process::Command::new("git")
+    let output = crate::core::git::read_only_command()
         .args([
             "log",
             &format!("-{max_commits}"),
@@ -143,7 +143,7 @@ pub(crate) fn index_tests(
 ) -> anyhow::Result<EnrichmentStats> {
     let mut stats = EnrichmentStats::default();
 
-    let output = std::process::Command::new("git")
+    let output = crate::core::git::read_only_command()
         .args(["ls-files"])
         .current_dir(project_root)
         .output();

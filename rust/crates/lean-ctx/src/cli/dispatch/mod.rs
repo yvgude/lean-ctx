@@ -702,6 +702,10 @@ pub fn run() {
                 crate::cli::docs_cmd::run(&rest);
                 return;
             }
+            "source" => {
+                crate::cli::source_cmd::run(&rest);
+                return;
+            }
             "kit" | "kits" => {
                 super::cmd_kit(&rest);
                 return;

@@ -199,7 +199,7 @@ const fn limit_with_pinned(base_limit: u64, pinned: u64) -> u64 {
 /// limit another process (the daemon) is measured against.
 fn base_rss_limit_bytes() -> Option<u64> {
     let sys_ram = get_system_ram_bytes()?;
-    let cfg = super::config::Config::load();
+    let cfg = super::config::Config::load_arc();
     let pct = super::config::MemoryGuardConfig::effective(&cfg).max_ram_percent;
     Some(effective_limit(
         sys_ram / 100 * u64::from(pct),

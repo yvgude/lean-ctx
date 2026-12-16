@@ -1123,6 +1123,14 @@ pub(super) fn build(sections: &mut BTreeMap<String, SectionSchema>) {
         ),
     );
     search.insert(
+        "fusion".into(),
+        key_enum(
+            &["rrf", "interleave"],
+            "rrf",
+            "How BM25 and dense rankings merge. rrf sums reciprocal ranks, then applies SPLADE, session-graph and rerank boosts. interleave alternates the two lists (BM25 #1, dense #1, …), keeps the first chunk per file and skips those boosts; for small corpora where nearly every chunk is in both lists.",
+        ),
+    );
+    search.insert(
         "dense_enabled".into(),
         key(
             "bool",

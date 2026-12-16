@@ -20,7 +20,6 @@
 //! enrolled in a personal account sends nothing.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use serde_json::{Value, json};
 
@@ -141,7 +140,7 @@ pub(crate) fn resolve_root(explicit: Option<&str>, cwd: &Path) -> Result<PathBuf
 }
 
 fn git(root: &Path, args: &[&str]) -> Option<String> {
-    let out = Command::new("git")
+    let out = lean_ctx::core::git::command_for(args)
         .arg("-C")
         .arg(root)
         .args(args)

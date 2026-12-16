@@ -157,7 +157,8 @@ pub fn build_or_update(root: &Path, bm25: &super::bm25_index::BM25Index) -> Embe
             }
         };
 
-        let model_name = engine.model_name();
+        let identity = engine.index_identity();
+        let model_name = identity.as_str();
         let mut idx = EmbeddingIndex::load(root)
             .unwrap_or_else(|| EmbeddingIndex::new_with_model(engine.dimensions(), model_name));
 

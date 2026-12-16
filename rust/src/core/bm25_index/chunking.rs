@@ -478,7 +478,7 @@ fn extract_chunks_fallback_budgeted(
 /// windows so the whole file is still indexed (#2326). Kept well below the
 /// per-file chunk allowance of a fresh view so one file cannot exhaust it.
 const MAX_FALLBACK_WINDOWS: usize = 1024;
-const _: () = assert!(MAX_FALLBACK_WINDOWS <= super::FILE_CHUNK_COUNT);
+const _: () = assert!(MAX_FALLBACK_WINDOWS <= super::admitted_build::FILE_CHUNK_COUNT);
 
 /// Chunks covering every byte of `content`, in order: the content-defined
 /// segments, merged in runs of equal length when there are more than
@@ -490,14 +490,12 @@ fn extract_content_defined_windows(
     remaining_bytes: &mut usize,
     remaining_chunks: &mut usize,
 ) -> Result<Vec<CodeChunk>, String> {
-    // Segment ends, snapped forward to char boundaries: the rolling hash cuts
-    // on bytes, and a window must be an exact slice of the text.
+    // Segment ends, snapped forward to a line or word end (`snap_window_end`):
+    // the rolling hash cuts on bytes, and a window must be an exact slice of
+    // the text that splits no word.
     let mut ends: Vec<usize> = Vec::new();
     for segment in crate::core::rabin_karp::chunk(content) {
-        let mut end = (segment.offset + segment.length).min(content.len());
-        while !content.is_char_boundary(end) {
-            end += 1;
-        }
+        let end = snap_window_end(content, segment.offset + segment.length);
         if ends.last().is_none_or(|&last| end > last) {
             ends.push(end);
         }
@@ -539,6 +537,38 @@ fn extract_content_defined_windows(
         start_line += newlines;
     }
     Ok(chunks)
+}
+
+/// How far a window end may move forward to the end of its line.
+const LINE_SNAP_BYTES: usize = 256;
+/// How far it may move forward to the end of its word when no line ends near.
+const WORD_SNAP_BYTES: usize = 64;
+
+/// A content-defined cut moved forward so it splits no word: to just after
+/// the next line break within [`LINE_SNAP_BYTES`], else just after the next
+/// ASCII whitespace within [`WORD_SNAP_BYTES`], else to the next char
+/// boundary (a run without whitespace, e.g. CJK or base64). A cut that splits
+/// a word indexes two fragments (`Beratun`, `g`) and the word is found under
+/// neither its own nor any other spelling. A function of the content only.
+fn snap_window_end(content: &str, end: usize) -> usize {
+    let bytes = content.as_bytes();
+    let end = end.min(bytes.len());
+    if end == 0 || end == bytes.len() || bytes[end - 1].is_ascii_whitespace() {
+        return end;
+    }
+    let ahead = &bytes[end..(end + LINE_SNAP_BYTES).min(bytes.len())];
+    if let Some(at) = ahead.iter().position(|&b| b == b'\n') {
+        return end + at + 1;
+    }
+    let near = &ahead[..ahead.len().min(WORD_SNAP_BYTES)];
+    if let Some(at) = near.iter().position(u8::is_ascii_whitespace) {
+        return end + at + 1;
+    }
+    let mut end = end;
+    while !content.is_char_boundary(end) {
+        end += 1;
+    }
+    end
 }
 
 pub(crate) fn detect_symbol(line: &str) -> Option<(String, ChunkKind)> {
@@ -885,6 +915,28 @@ mod fallback_coverage_tests {
         let chunks = extract_chunks_fallback("notes/mid.md", &content);
         assert!(chunks.len() > 200);
         assert_last_line_indexed(&content, &chunks);
+        assert_exact_cover(&content, &chunks);
+    }
+
+    /// A window never ends inside a word: a German note whose content-defined
+    /// cut fell in `Beratung` indexed `Beratun` and `g`, so the word was found
+    /// under no spelling at all.
+    #[test]
+    fn fallback_windows_never_split_a_word() {
+        let content = prose(64 * 1024);
+        let chunks = extract_chunks_fallback("notes/words.md", &content);
+        assert!(chunks.len() > 10);
+        for pair in chunks.windows(2) {
+            let left = pair[0].content.chars().last().unwrap();
+            let right = pair[1].content.chars().next().unwrap();
+            assert!(
+                left.is_whitespace() || !(left.is_alphanumeric() && right.is_alphanumeric()),
+                "{} ends mid-word: …{:?} | {:?}…",
+                pair[0].symbol_name,
+                pair[0].content.chars().rev().take(20).collect::<String>(),
+                pair[1].content.chars().take(20).collect::<String>()
+            );
+        }
         assert_exact_cover(&content, &chunks);
     }
 

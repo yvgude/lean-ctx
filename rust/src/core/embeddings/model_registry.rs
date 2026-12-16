@@ -154,6 +154,8 @@ impl EmbeddingModel {
                 query_prefix: None,
                 document_prefix: None,
                 needs_token_type_ids: true,
+                pooling: Pooling::Mean,
+                extra_files: Vec::new(),
                 format: ModelFormat::Onnx,
                 pinned_sha256: &[],
             },
@@ -173,6 +175,8 @@ impl EmbeddingModel {
                 query_prefix: None,
                 document_prefix: None,
                 needs_token_type_ids: false,
+                pooling: Pooling::Mean,
+                extra_files: Vec::new(),
                 format: ModelFormat::StaticSafetensors,
                 pinned_sha256: POTION_CODE_SHA256,
             },
@@ -190,6 +194,8 @@ impl EmbeddingModel {
                 query_prefix: Some("search_query: ".into()),
                 document_prefix: Some("search_document: ".into()),
                 needs_token_type_ids: false,
+                pooling: Pooling::Mean,
+                extra_files: Vec::new(),
                 format: ModelFormat::Onnx,
                 pinned_sha256: &[],
             },
@@ -218,6 +224,8 @@ impl EmbeddingModel {
                 // Probed from the ONNX graph at load time; BERT-style models
                 // with a third input still get token_type_ids wired up.
                 needs_token_type_ids: false,
+                pooling: Pooling::Mean,
+                extra_files: Vec::new(),
                 format: ModelFormat::Onnx,
                 pinned_sha256: &[],
             },
@@ -309,6 +317,11 @@ pub struct ModelConfig {
     /// Whether the model expects token_type_ids input (BERT-style).
     /// Some models (e.g. nomic-embed) only use input_ids + attention_mask.
     pub needs_token_type_ids: bool,
+    /// How per-token hidden states become one vector (ONNX models only).
+    pub pooling: Pooling,
+    /// Extra repo files stored next to the weights, e.g. ONNX external data
+    /// (`onnx/model.onnx_data`). Downloaded and hash-pinned like the model.
+    pub extra_files: Vec<String>,
     /// How the weights are stored and run.
     pub format: ModelFormat,
     /// `(local file, sha256-hex)` every download must match; empty means
@@ -316,7 +329,147 @@ pub struct ModelConfig {
     pub pinned_sha256: &'static [(&'static str, &'static str)],
 }
 
+/// Pooling of transformer hidden states into one embedding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pooling {
+    /// Attention-masked mean over all tokens (sentence-transformers default).
+    Mean,
+    /// The first (`[CLS]`/`<s>`) token's hidden state (bge, bge-m3).
+    Cls,
+}
+
+impl Pooling {
+    /// Parse an env value: `mean` or `cls`, case-insensitive; else `None`.
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "mean" => Some(Self::Mean),
+            "cls" => Some(Self::Cls),
+            _ => None,
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Mean => "mean",
+            Self::Cls => "cls",
+        }
+    }
+}
+
+/// Env var listing extra repo files for the model, comma-separated, e.g.
+/// `onnx/model.onnx_data` for ONNX weights with external data.
+/// Size floor of an ONNX graph whose weights live in external data files.
+pub const EXTERNAL_DATA_GRAPH_MIN_BYTES: u64 = 10_000;
+
+pub const EXTRA_FILES_ENV: &str = "LEAN_CTX_EMBEDDING_EXTRA_FILES";
+
+/// Env var choosing the pooling for ONNX models: `mean` (default) or `cls`.
+pub const POOLING_ENV: &str = "LEAN_CTX_EMBEDDING_POOLING";
+
+/// Env var overriding the prefix prepended to search queries before embedding
+/// (e.g. `"query: "` for e5 models). Unset or empty keeps the model's default.
+pub const QUERY_PREFIX_ENV: &str = "LEAN_CTX_EMBEDDING_QUERY_PREFIX";
+/// Env var overriding the prefix prepended to indexed chunks before embedding
+/// (e.g. `"passage: "` for e5 models). Unset or empty keeps the model's default.
+pub const DOC_PREFIX_ENV: &str = "LEAN_CTX_EMBEDDING_DOC_PREFIX";
+
 impl ModelConfig {
+    /// Apply [`QUERY_PREFIX_ENV`] / [`DOC_PREFIX_ENV`] from the process
+    /// environment (see [`Self::apply_prefix_overrides`]).
+    pub fn apply_prefix_env(&mut self) {
+        let read = |name: &str| std::env::var(name).ok();
+        self.apply_prefix_overrides(read(QUERY_PREFIX_ENV), read(DOC_PREFIX_ENV));
+        self.apply_pooling_override(read(POOLING_ENV).as_deref());
+        self.apply_extra_files(read(EXTRA_FILES_ENV).as_deref());
+    }
+
+    /// Add the comma-separated repo paths of [`EXTRA_FILES_ENV`]. Paths that
+    /// are absolute, contain `..` or a backslash are ignored: each file lands
+    /// in the model directory under its base name.
+    pub fn apply_extra_files(&mut self, value: Option<&str>) {
+        let Some(value) = value else { return };
+        for raw in value.split(',') {
+            let path = raw.trim();
+            let safe = !path.is_empty()
+                && !path.starts_with('/')
+                && !path.contains('\\')
+                && path
+                    .split('/')
+                    .all(|seg| !seg.is_empty() && seg != "." && seg != "..");
+            if safe && !self.extra_files.iter().any(|p| p == path) {
+                self.extra_files.push(path.to_string());
+            }
+        }
+        // With external data the ONNX file holds only the graph (bge-m3:
+        // ~0.7 MB graph, 2.2 GB `model.onnx_data`); the weights' size floor
+        // no longer applies to it. Each extra file must still be non-empty.
+        if !self.extra_files.is_empty() {
+            self.model_min_bytes = self.model_min_bytes.min(EXTERNAL_DATA_GRAPH_MIN_BYTES);
+        }
+    }
+
+    /// File names the model directory must hold: weights, vocabulary and the
+    /// base name of each extra file (see [`Self::extra_files`]).
+    #[must_use]
+    pub fn local_files(&self) -> Vec<&str> {
+        let mut files = vec![self.local_model_file(), self.vocab_file.filename()];
+        files.extend(
+            self.extra_files
+                .iter()
+                .map(|p| p.rsplit('/').next().unwrap_or(p)),
+        );
+        files
+    }
+
+    /// Download URL of an extra repo file (see [`Self::extra_files`]).
+    #[must_use]
+    pub fn extra_file_url(&self, repo_path: &str) -> String {
+        format!("{}/{}", self.resolve_base(), repo_path)
+    }
+
+    /// Set the pooling from a [`POOLING_ENV`] value. Unset or unknown values
+    /// keep the model's built-in pooling.
+    pub fn apply_pooling_override(&mut self, value: Option<&str>) {
+        if let Some(p) = value.and_then(Pooling::parse) {
+            self.pooling = p;
+        }
+    }
+
+    /// Replace the query/document prefixes; `None` or an empty value keeps
+    /// the model's built-in prefix, so unset variables change nothing.
+    pub fn apply_prefix_overrides(&mut self, query: Option<String>, doc: Option<String>) {
+        if let Some(q) = query.filter(|q| !q.is_empty()) {
+            self.query_prefix = Some(q);
+        }
+        if let Some(d) = doc.filter(|d| !d.is_empty()) {
+            self.document_prefix = Some(d);
+        }
+    }
+
+    /// Identity stored as the vector index `model_id`: the model name, plus
+    /// each prefix that differs from the model's built-in one. Changing a
+    /// prefix override therefore re-indexes once, like a model switch, while
+    /// indexes built without overrides keep their plain model name.
+    #[must_use]
+    pub fn index_identity(&self) -> String {
+        use fmt::Write as _;
+        let builtin = self.model.config();
+        let mut identity = self.name.clone();
+        if self.query_prefix != builtin.query_prefix {
+            let q = self.query_prefix.as_deref().unwrap_or("");
+            let _ = write!(identity, " query_prefix={q:?}");
+        }
+        if self.document_prefix != builtin.document_prefix {
+            let d = self.document_prefix.as_deref().unwrap_or("");
+            let _ = write!(identity, " doc_prefix={d:?}");
+        }
+        if self.pooling != builtin.pooling {
+            let _ = write!(identity, " pooling={}", self.pooling.as_str());
+        }
+        identity
+    }
+
     fn resolve_base(&self) -> String {
         format!(
             "https://huggingface.co/{}/resolve/{}",
@@ -602,6 +755,40 @@ mod tests {
         assert_eq!(names.len(), unique.len());
     }
 
+    /// Unset/empty prefix overrides keep the built-in prefixes and the plain
+    /// model name as index identity (no re-index); a real override changes
+    /// both, so the stored index is rebuilt once.
+    #[test]
+    fn prefix_overrides_change_index_identity_only_when_effective() {
+        let e5 = EmbeddingModel::from_str_name("hf:intfloat/multilingual-e5-small@abc").unwrap();
+        let mut cfg = e5.config();
+        cfg.apply_prefix_overrides(None, Some(String::new()));
+        assert_eq!(cfg.query_prefix, None);
+        assert_eq!(
+            cfg.index_identity(),
+            "hf:intfloat/multilingual-e5-small@abc"
+        );
+
+        cfg.apply_prefix_overrides(Some("query: ".into()), Some("passage: ".into()));
+        assert_eq!(cfg.query_prefix.as_deref(), Some("query: "));
+        assert_eq!(cfg.document_prefix.as_deref(), Some("passage: "));
+        assert_eq!(
+            cfg.index_identity(),
+            "hf:intfloat/multilingual-e5-small@abc query_prefix=\"query: \" doc_prefix=\"passage: \""
+        );
+
+        // nomic ships built-in prefixes: they are not part of its identity,
+        // an override replacing them is.
+        let mut nomic = EmbeddingModel::NomicEmbedV1_5.config();
+        assert_eq!(nomic.index_identity(), "nomic-embed-text-v1.5");
+        nomic.apply_prefix_overrides(None, Some("doc: ".into()));
+        assert_eq!(nomic.query_prefix.as_deref(), Some("search_query: "));
+        assert_eq!(
+            nomic.index_identity(),
+            "nomic-embed-text-v1.5 doc_prefix=\"doc: \""
+        );
+    }
+
     #[test]
     fn display_uses_model_name() {
         assert_eq!(
@@ -742,5 +929,54 @@ mod tests {
         let m = EmbeddingModel::from_str_name("hf:org/model").unwrap();
         assert!(!m.config().vocab_file.is_wordpiece());
         assert_eq!(m.config().vocab_file.filename(), "tokenizer.json");
+    }
+
+    #[test]
+    fn pooling_override_changes_identity_and_ignores_unknown_values() {
+        let mut cfg = EmbeddingModel::AllMiniLmL6V2.config();
+        let plain = cfg.index_identity();
+        cfg.apply_pooling_override(Some("bogus"));
+        assert_eq!(cfg.pooling, Pooling::Mean);
+        assert_eq!(cfg.index_identity(), plain);
+        cfg.apply_pooling_override(Some(" CLS "));
+        assert_eq!(cfg.pooling, Pooling::Cls);
+        assert_eq!(cfg.index_identity(), format!("{plain} pooling=cls"));
+        cfg.apply_pooling_override(None);
+        assert_eq!(cfg.pooling, Pooling::Cls);
+    }
+
+    #[test]
+    fn extra_files_accept_repo_paths_and_reject_traversal() {
+        let mut cfg = EmbeddingModel::from_str_name("hf:BAAI/bge-m3@pin")
+            .expect("custom model")
+            .config();
+        let weights_floor = cfg.model_min_bytes;
+        cfg.apply_extra_files(None);
+        assert_eq!(
+            cfg.model_min_bytes, weights_floor,
+            "no extra files, same floor"
+        );
+        cfg.apply_extra_files(Some(
+            "onnx/model.onnx_data, onnx/Constant_7_attr__value,../x,/etc/passwd,a\\b,a//b,,onnx/model.onnx_data",
+        ));
+        assert_eq!(
+            cfg.extra_files,
+            vec!["onnx/model.onnx_data", "onnx/Constant_7_attr__value"]
+        );
+        assert!(
+            cfg.extra_file_url("onnx/model.onnx_data")
+                .ends_with("/BAAI/bge-m3/resolve/pin/onnx/model.onnx_data")
+        );
+        // The bge-m3 graph is ~0.7 MB; its weights are in model.onnx_data.
+        assert!(cfg.model_min_bytes <= 724_923);
+        assert_eq!(
+            cfg.local_files(),
+            [
+                "model.onnx",
+                "tokenizer.json",
+                "model.onnx_data",
+                "Constant_7_attr__value"
+            ]
+        );
     }
 }

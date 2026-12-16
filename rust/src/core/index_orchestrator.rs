@@ -583,9 +583,12 @@ pub fn build_semantic(project_root: &str) {
                     ref reason,
                 ) => {
                     // Not a hard failure — semantic is optional. Surface the reason
-                    // so users know why dense search is cold (#249).
+                    // so users know why dense search is cold (#249). `last_error`
+                    // carries it too, so an explicit `index build-semantic` can
+                    // exit non-zero while the component itself stays Idle.
                     s.semantic.state = State::Idle;
                     s.semantic.note = Some(format!("embedding model not available: {reason}"));
+                    s.semantic.last_error = Some(reason.clone());
                 }
                 crate::core::embedding_index::EmbeddingBuildOutcome::Failed => {
                     finish_err(

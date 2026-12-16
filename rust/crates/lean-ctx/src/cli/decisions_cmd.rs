@@ -9,7 +9,6 @@
 
 use std::cell::OnceCell;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use lean_ctx_ext::core::decisions::{
     self, Check, CheckKind, DECISIONS_DIR, Decision, DecisionSet, OtherFiles, Violation,
@@ -452,7 +451,7 @@ fn tree_contains(
 }
 
 fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
-    let out = Command::new("git")
+    let out = lean_ctx::core::git::command_for(args)
         .arg("-C")
         .arg(dir)
         .args(args)
@@ -471,7 +470,7 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
 
 /// A text blob (`rev:path`, `:path`); `None` when missing, binary or too big.
 fn blob(root: &Path, spec: &str) -> Option<String> {
-    let out = Command::new("git")
+    let out = lean_ctx::core::git::read_only_command()
         .arg("-C")
         .arg(root)
         .args(["cat-file", "blob", spec])
@@ -726,7 +725,7 @@ mod tests {
     }
 
     fn git_ok(root: &Path, args: &[&str]) {
-        let st = Command::new("git")
+        let st = std::process::Command::new("git")
             .arg("-C")
             .arg(root)
             .args([

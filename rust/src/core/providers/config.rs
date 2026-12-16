@@ -58,7 +58,7 @@ impl GitLabConfig {
 }
 
 fn detect_project_from_git_remote(host: &str) -> Option<String> {
-    let output = std::process::Command::new("git")
+    let output = crate::core::git::read_only_command()
         .args(["remote", "get-url", "origin"])
         .output()
         .ok()?;

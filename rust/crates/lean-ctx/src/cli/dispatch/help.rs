@@ -223,6 +223,8 @@ COMMANDS:
     knowledge status               Knowledge base summary
     tasks [list|show|propose|decide|claim|update|submit|release|verify|stop] [--json]  The project's tasks (local, or its cloud vault)
     docs list|show|history|write|move|delete [--json]  The project's doc pages (local, or its cloud vault)
+    source run --url <origin> --instance <name> [--once]  Keep the linked vault in step with a knowledge source (source contract v1)
+    source learn|answer …          Send a learning to the source, or ask it a question
     activity list --json [--session <id>] [--project-root <p>] [--since <ts>] [--kind <k>]  Per-session activity stream
     agents [--json]                Coding agents on this machine (version, sign-in, LeanCTX attachment, ACP)
     bus list|read|post|leases|claim|release|revision --json  The local agent bus (agent-bus/1)

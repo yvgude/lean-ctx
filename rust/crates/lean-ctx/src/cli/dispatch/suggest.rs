@@ -94,6 +94,7 @@ pub(crate) const KNOWN_COMMANDS: &[&str] = &[
     "knowledge",
     "tasks",
     "docs",
+    "source",
     "skillify",
     "summary",
     "overview",

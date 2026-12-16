@@ -8,7 +8,7 @@
 //! nothing of it leaves the machine then.
 
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use lean_ctx_time::UtcDateTime;
 use serde_json::{Map, Value, json};
@@ -316,7 +316,7 @@ impl Episode {
 /// (newest first). Empty when git, the user or the repository is missing.
 pub fn session_commits(root: &Path, since: UtcDateTime, until: UtcDateTime) -> Vec<Commit> {
     let git = |args: &[&str]| {
-        Command::new("git")
+        lean_ctx::core::git::command_for(args)
             .arg("-C")
             .arg(root)
             .args(args)

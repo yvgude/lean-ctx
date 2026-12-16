@@ -66,7 +66,7 @@ fn branch_aware_enabled() -> bool {
 }
 
 fn git_branch(project_root: &Path) -> Option<String> {
-    let out = std::process::Command::new("git")
+    let out = crate::core::git::read_only_command()
         .args(["rev-parse", "--abbrev-ref", "HEAD"])
         .current_dir(project_root)
         .stdout(std::process::Stdio::piped())

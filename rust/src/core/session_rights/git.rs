@@ -503,7 +503,7 @@ fn resolve_commit(cwd: &std::path::Path, name: &str) -> Option<String> {
     if name.starts_with('-') {
         return None;
     }
-    let mut command = std::process::Command::new("git");
+    let mut command = crate::core::git::read_only_command();
     command
         .arg("-C")
         .arg(cwd)
@@ -527,7 +527,7 @@ fn resolve_commit(cwd: &std::path::Path, name: &str) -> Option<String> {
 /// Whether a replace ref or a grafts file is present in `cwd`: either can
 /// make a name resolve to different content than its object.
 fn replace_or_grafts_present(cwd: &std::path::Path) -> Option<bool> {
-    let mut command = std::process::Command::new("git");
+    let mut command = crate::core::git::read_only_command();
     command
         .arg("-C")
         .arg(cwd)
@@ -551,7 +551,7 @@ fn replace_or_grafts_present(cwd: &std::path::Path) -> Option<bool> {
         git_dir.join("info/grafts")
     } else {
         // A linked worktree or a bare repo: ask git where the common dir is.
-        let mut command = std::process::Command::new("git");
+        let mut command = crate::core::git::read_only_command();
         command
             .arg("-C")
             .arg(cwd)

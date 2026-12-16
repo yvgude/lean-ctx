@@ -9,7 +9,6 @@
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::path::Path;
-use std::process::Command;
 use std::sync::Mutex;
 
 use serde_json::Value;
@@ -184,7 +183,7 @@ pub fn handle_post_commit() {
     let Ok(root) = std::env::current_dir() else {
         return;
     };
-    let Ok(output) = Command::new("git")
+    let Ok(output) = lean_ctx::core::git::read_only_command()
         .args(["rev-parse", "HEAD"])
         .current_dir(&root)
         .output()

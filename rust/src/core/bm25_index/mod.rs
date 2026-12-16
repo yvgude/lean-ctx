@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
+mod admitted_build;
 mod build;
 mod carry_over;
 mod chunking;
@@ -22,7 +23,7 @@ pub mod source_gate;
 mod tests;
 mod walk;
 pub use walk::is_code_file;
-use walk::{admitted_scoped_source_paths, list_code_files};
+use walk::list_code_files;
 #[cfg(test)]
 use walk::{list_code_files_with, list_scoped_code_files};
 
@@ -208,7 +209,11 @@ pub(crate) const WALK_COMPLETE_KEY: &str = "\0walk-complete";
 /// Version of the chunking rules (`chunking.rs`). Bump it whenever the chunks
 /// cut from unchanged content change, so incremental rebuilds re-cut every
 /// file instead of reusing chunks of the previous rules.
-pub const CHUNKER_VERSION: u32 = 2;
+/// 3: prose windows end at a line or word end, never inside a word.
+/// 4: incremental rebuilds keep the previous index terms of unchanged files;
+///    before, they re-tokenized the 10-line display snippet and lost every
+///    term past it. Bumped so such indexes are rebuilt once from disk.
+pub const CHUNKER_VERSION: u32 = 4;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SearchResult {
@@ -229,25 +234,20 @@ fn structural_query_boost(query: &str, chunk: &CodeChunk) -> f64 {
     let raw_terms: std::collections::HashSet<String> = query
         .split(|c: char| !(c.is_alphanumeric() || c == '_'))
         .filter(|term| term.len() >= 3)
-        .map(str::to_ascii_lowercase)
+        .map(str::to_lowercase)
         .collect();
     let path_terms: std::collections::HashSet<String> = tokenize(&chunk.file_path)
         .into_iter()
-        .map(|term| term.to_ascii_lowercase())
+        .map(|term| term.to_lowercase())
         .collect();
 
     let mut boost = 0.0;
-    if raw_terms.contains(&chunk.symbol_name.to_ascii_lowercase()) {
+    if raw_terms.contains(&chunk.symbol_name.to_lowercase()) {
         boost += 32.0;
     }
     boost += raw_terms.intersection(&path_terms).count() as f64 * 8.0;
 
-    let has_identifier = query.split_whitespace().any(|term| {
-        let has_lower = term.chars().any(char::is_lowercase);
-        let has_upper = term.chars().any(char::is_uppercase);
-        (has_lower && has_upper) || term.contains('_') || term.contains('.')
-    });
-    if has_identifier {
+    if query.split_whitespace().any(looks_like_identifier) {
         let extension = std::path::Path::new(&chunk.file_path)
             .extension()
             .and_then(std::ffi::OsStr::to_str)
@@ -262,57 +262,41 @@ fn structural_query_boost(query: &str, chunk: &CodeChunk) -> f64 {
     boost
 }
 
+/// Whether a query word reads as a code identifier: `snake_case`, a dotted
+/// path (`Current.Offered`) or camelCase with a capital inside the word
+/// (`getMax`, `GetMaxCurrent`, `XMLParser`). A capitalised word is not one:
+/// every German noun and every sentence start is capitalised (`Vertrag`), and
+/// neither is an acronym (`OCPP`) or a word ending a sentence (`aus.`).
+fn looks_like_identifier(term: &str) -> bool {
+    let chars: Vec<char> = term.chars().collect();
+    let camel = chars
+        .windows(2)
+        .any(|pair| pair[0].is_lowercase() && pair[1].is_uppercase())
+        || chars.windows(3).enumerate().any(|(at, triple)| {
+            // `APIs`/`PDFs`: a plural acronym is a word, not `XMLParser`.
+            let plural_tail = at + 3 == chars.len() && triple[2] == 's';
+            triple[0].is_uppercase()
+                && triple[1].is_uppercase()
+                && triple[2].is_lowercase()
+                && !plural_tail
+        });
+    let dotted = chars.windows(3).any(|triple| {
+        triple[1] == '.' && triple[0].is_alphanumeric() && triple[2].is_alphanumeric()
+    });
+    camel || dotted || term.contains('_')
+}
+
+/// Inflection suffixes a query word may lose when the index does not hold
+/// the word itself (English and German; longest first, then fixed order).
+const QUERY_SUFFIXES: &[&str] = &["ungen", "ing", "ung", "en", "er", "es", "ed", "e", "n", "s"];
+
+/// A stem keeps at least this many characters, so `notes` never becomes `not`.
+const MIN_STEM_CHARS: usize = 4;
+
 impl Default for BM25Index {
     fn default() -> Self {
         Self::new()
     }
-}
-
-/// Sources admitted, then chunked in parallel, per batch of a fresh view.
-const ADMITTED_BATCH: usize = 256;
-/// Chunks one file may add to a fresh view.
-const FILE_CHUNK_COUNT: usize = 4096;
-
-type ChunkedFile = (Vec<CodeChunk>, usize, usize);
-
-/// The chunks of one admitted file in line order, charged against the given
-/// budgets, as a fresh view adds them.
-fn extract_sorted_chunks(
-    path: &str,
-    content: &str,
-    chunk_bytes: &mut usize,
-    chunk_count: &mut usize,
-) -> Result<Vec<CodeChunk>, String> {
-    let mut chunks = extract_admitted_chunks(path, content, chunk_bytes, chunk_count)?;
-    chunks.sort_by(|a, b| {
-        (a.start_line, a.end_line, &a.symbol_name).cmp(&(b.start_line, b.end_line, &b.symbol_name))
-    });
-    Ok(chunks)
-}
-
-/// Each admitted file's own byte allowance and its chunks under that
-/// allowance and the per-file chunk count, computed in parallel: chunking is
-/// a pure function of path and text. `None` for a file the memory guard
-/// stopped before it was chunked; the fold then chunks it itself.
-fn parallel_admitted_chunks(
-    admitted: &[(&str, String)],
-) -> Vec<(usize, Option<Result<ChunkedFile, String>>)> {
-    use rayon::prelude::*;
-    admitted
-        .par_iter()
-        .map(|(path, content)| {
-            let full_allowance =
-                (64 * 1024 * 1024usize).min(content.len().saturating_mul(5).max(64 * 1024));
-            if crate::core::memory_guard::abort_requested() {
-                return (full_allowance, None);
-            }
-            let mut bytes = full_allowance;
-            let mut count = FILE_CHUNK_COUNT;
-            let result = extract_sorted_chunks(path, content, &mut bytes, &mut count)
-                .map(|chunks| (chunks, full_allowance - bytes, FILE_CHUNK_COUNT - count));
-            (full_allowance, Some(result))
-        })
-        .collect()
 }
 
 /// One load–change–save of a persisted index at a time in this process. Two
@@ -453,120 +437,6 @@ impl BM25Index {
         Self::build_from_directory_inner(root, &HashMap::new())
     }
 
-    /// Ephemeral retrieval view: admit each complete original source before
-    /// tokenization. Never consult metadata-only caches or persist this view.
-    ///
-    /// `subdir` / `in_scope` narrow the walk itself (see
-    /// `walk::list_scoped_code_files`), so the file budget counts only sources the
-    /// caller asked about.
-    pub fn build_from_admitted_sources(
-        root: &Path,
-        subdir: Option<&str>,
-        in_scope: &dyn Fn(&str) -> bool,
-        admit: impl FnMut(&str) -> Result<Option<String>, String>,
-    ) -> Result<Self, String> {
-        let rules = CorpusRules::load();
-        Self::build_scoped_from_admitted_sources(root, &rules, subdir, in_scope, admit)
-    }
-
-    fn build_scoped_from_admitted_sources(
-        root: &Path,
-        rules: &CorpusRules,
-        subdir: Option<&str>,
-        in_scope: &dyn Fn(&str) -> bool,
-        mut admit: impl FnMut(&str) -> Result<Option<String>, String>,
-    ) -> Result<Self, String> {
-        if !is_safe_bm25_root(root) {
-            return Err("source root is not safe to scan".into());
-        }
-        let mut index = Self::new();
-        let mut chunk_bytes = 64 * 1024 * 1024;
-        let mut chunk_count = 100_000;
-        // Memory a finished search dropped is not pressure: return it first.
-        if crate::core::memory_guard::is_under_pressure() {
-            crate::core::memory_guard::reclaim_now();
-        }
-        let paths = admitted_scoped_source_paths(root, rules, subdir, in_scope)?;
-        // Admission runs here, on the request's thread and in its scopes, one
-        // source after the other. Only the chunking of what was admitted — a
-        // pure function of path and text — runs in parallel, per batch; the
-        // fold below applies the budgets in path order exactly as a
-        // sequential build would, so the view is the same either way.
-        for batch in paths.chunks(ADMITTED_BATCH) {
-            let mut admitted = Vec::with_capacity(batch.len());
-            for path in batch {
-                // The working set of one search is freed when it ends: it is
-                // refused at the hard level, not at the soft target the
-                // guardian keeps idle memory under (the build reclaimed above).
-                if crate::core::memory_guard::abort_requested() {
-                    return Err("source search withheld under memory pressure".into());
-                }
-                let Some(content) = admit(path)? else {
-                    continue;
-                };
-                if looks_minified(&content) {
-                    continue;
-                }
-                admitted.push((path.as_str(), content));
-            }
-            let chunked = parallel_admitted_chunks(&admitted);
-            for ((path, content), (full_allowance, unbounded)) in admitted.iter().zip(chunked) {
-                let allowance = chunk_bytes.min(full_allowance);
-                if !crate::core::index_admission::admit(
-                    crate::core::index_admission::BuildKind::Bm25,
-                    allowance as u64,
-                )
-                .parallel_ok
-                {
-                    return Err("source search exceeds available memory headroom".into());
-                }
-                let count_allowance = chunk_count.min(FILE_CHUNK_COUNT);
-                // The parallel result holds only where this file's budgets
-                // were not capped by what earlier files used; otherwise it is
-                // recomputed here under the capped budgets.
-                let (chunks, used_bytes, used_count) = match unbounded {
-                    Some(Ok(result))
-                        if allowance == full_allowance && count_allowance == FILE_CHUNK_COUNT =>
-                    {
-                        result
-                    }
-                    Some(Err(error))
-                        if allowance == full_allowance && count_allowance == FILE_CHUNK_COUNT =>
-                    {
-                        return Err(error);
-                    }
-                    _ => {
-                        let mut file_chunk_bytes = allowance;
-                        let mut file_chunk_count = count_allowance;
-                        let chunks = extract_sorted_chunks(
-                            path,
-                            content,
-                            &mut file_chunk_bytes,
-                            &mut file_chunk_count,
-                        )?;
-                        (
-                            chunks,
-                            allowance - file_chunk_bytes,
-                            count_allowance - file_chunk_count,
-                        )
-                    }
-                };
-                chunk_bytes -= used_bytes;
-                chunk_count -= used_count;
-                for chunk in chunks {
-                    if crate::core::memory_guard::abort_requested() {
-                        return Err("source search withheld under memory pressure".into());
-                    }
-                    // This ephemeral view already charges the full admitted chunk
-                    // against its byte budget; retain it for query-centred previews.
-                    index.add_chunk_with_content_limit(chunk, None);
-                }
-            }
-        }
-        index.finalize();
-        Ok(index)
-    }
-
     /// Like `build_from_directory` but reuses file content from a prior scan
     /// (e.g. the graph index walk) to avoid redundant disk reads.
     pub fn build_with_content_hint(root: &Path, content_hint: &HashMap<String, String>) -> Self {
@@ -620,20 +490,36 @@ impl BM25Index {
         index
     }
 
-    /// Group a previous index's chunks by file, each file's list sorted by
+    /// Group a previous index's chunks by file, each with the index terms the
+    /// previous index held for it, each file's list sorted by
     /// (start_line, end_line, symbol_name) — the deterministic reuse order shared
     /// by both incremental rebuild paths (and the equivalence test, so it feeds
     /// them identical inputs).
-    fn group_prev_chunks_by_file(prev: &BM25Index) -> HashMap<String, Vec<CodeChunk>> {
-        let mut old_by_file: HashMap<String, Vec<CodeChunk>> = HashMap::new();
-        for c in &prev.chunks {
+    fn group_prev_chunks_by_file(prev: &BM25Index) -> HashMap<String, Vec<build::ReusedChunk>> {
+        // A chunk's terms, one entry per posting (a repeated term counts
+        // repeatedly), sorted so the reuse input does not depend on map order.
+        let mut terms_by_idx: Vec<Vec<String>> = vec![Vec::new(); prev.chunks.len()];
+        for (term, postings) in &prev.inverted {
+            for &(idx, _) in postings {
+                if let Some(terms) = terms_by_idx.get_mut(idx) {
+                    terms.push(term.clone());
+                }
+            }
+        }
+        let mut old_by_file: HashMap<String, Vec<build::ReusedChunk>> = HashMap::new();
+        for (c, mut terms) in prev.chunks.iter().zip(terms_by_idx) {
+            terms.sort_unstable();
             old_by_file
                 .entry(c.file_path.clone())
                 .or_default()
-                .push(c.clone());
+                .push(build::ReusedChunk {
+                    chunk: c.clone(),
+                    terms,
+                });
         }
         for v in old_by_file.values_mut() {
             v.sort_by(|a, b| {
+                let (a, b) = (&a.chunk, &b.chunk);
                 a.start_line
                     .cmp(&b.start_line)
                     .then_with(|| a.end_line.cmp(&b.end_line))
@@ -695,7 +581,7 @@ impl BM25Index {
     pub(crate) fn rebuild_incremental_sequential(
         root: &Path,
         prev: &BM25Index,
-        old_by_file: &HashMap<String, Vec<CodeChunk>>,
+        old_by_file: &HashMap<String, Vec<build::ReusedChunk>>,
         files: &[String],
         admission: &crate::core::context_admission::stores::StoreAdmission,
     ) -> Self {
@@ -726,10 +612,10 @@ impl BM25Index {
             let unchanged = prev.files.get(rel).is_some_and(|old| *old == state);
             if unchanged
                 && let Some(chunks) = old_by_file.get(rel)
-                && chunks.first().is_some_and(|c| !c.content.is_empty())
+                && chunks.first().is_some_and(|c| !c.chunk.content.is_empty())
             {
-                for chunk in chunks {
-                    index.add_chunk(chunk.clone());
+                for reused in chunks {
+                    index.add_reused(reused);
                 }
                 index.files.insert(rel.clone(), state);
                 continue;
@@ -817,6 +703,32 @@ impl BM25Index {
         });
     }
 
+    /// The lowercased index terms `query_tokens` are scored under, in query
+    /// order. A token the index holds is used as it is. Only a token the
+    /// index does not hold falls back to its form without one inflection
+    /// suffix (`QUERY_SUFFIXES`) when the index holds that form
+    /// (`deployen` → `deploy`, `Fridays` → `friday`); otherwise it is kept
+    /// and matches nothing. Exact matches are never changed by this, and the
+    /// fallback is a fixed function of token and index (#498).
+    pub(super) fn query_terms(&self, query_tokens: &[String]) -> Vec<String> {
+        query_tokens
+            .iter()
+            .map(|token| {
+                let lower = token.to_lowercase();
+                if self.inverted.contains_key(&lower) {
+                    return lower;
+                }
+                QUERY_SUFFIXES
+                    .iter()
+                    .filter_map(|suffix| lower.strip_suffix(suffix))
+                    .find(|stem| {
+                        stem.chars().count() >= MIN_STEM_CHARS && self.inverted.contains_key(*stem)
+                    })
+                    .map_or(lower.clone(), str::to_owned)
+            })
+            .collect()
+    }
+
     fn finalize(&mut self) {
         self.doc_count = self.chunks.len();
         if self.doc_count == 0 {
@@ -851,13 +763,15 @@ impl BM25Index {
         let mut scores = vec![0.0f64; n];
         let mut touched = Vec::with_capacity(n.min(256));
 
-        for token in &query_tokens {
-            let lower = token.to_lowercase();
-            let Some(postings) = self.inverted.get(&lower) else {
+        // The index terms the query is scored under (`query_terms`): the
+        // snippet looks for these, so `deployen` centres on `deploy`.
+        let terms = self.query_terms(&query_tokens);
+        for lower in &terms {
+            let Some(postings) = self.inverted.get(lower) else {
                 continue;
             };
             let df = match excluded {
-                None => *self.doc_freqs.get(&lower).unwrap_or(&0),
+                None => *self.doc_freqs.get(lower).unwrap_or(&0),
                 Some(excluded) => served_ranking::doc_freq(postings, excluded),
             };
             let df = df as f64;
@@ -883,19 +797,20 @@ impl BM25Index {
             }
         }
 
-        for &idx in &touched {
-            scores[idx] += structural_query_boost(query, &self.chunks[idx]);
-        }
-
+        // The structural boost reorders lexical matches; it never removes
+        // one. A demotion (documentation for an identifier query) may take
+        // the score below zero, and the chunk still matched the query: the
+        // filter is on the lexical score alone, so a penalty cannot make a
+        // matching note vanish.
         let mut results: Vec<SearchResult> = touched
             .iter()
             .filter(|&&idx| scores[idx] > 0.0)
             .map(|&idx| {
                 let chunk = &self.chunks[idx];
-                let snippet = query_snippet(&chunk.content, &query_tokens);
+                let snippet = query_snippet(&chunk.content, &terms);
                 SearchResult {
                     chunk_idx: idx,
-                    score: scores[idx],
+                    score: scores[idx] + structural_query_boost(query, chunk),
                     file_path: chunk.file_path.clone(),
                     symbol_name: chunk.symbol_name.clone(),
                     kind: chunk.kind.clone(),

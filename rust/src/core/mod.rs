@@ -359,6 +359,7 @@ pub mod sanitize;
 pub mod savings_footer;
 pub mod savings_ledger;
 pub mod savings_tracker;
+pub mod scan_memo;
 pub mod scent_field;
 pub mod search_delta;
 pub mod search_index;

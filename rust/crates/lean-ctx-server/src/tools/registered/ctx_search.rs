@@ -475,9 +475,15 @@ fn handle_semantic_in_view(
 
     drop(search_phase);
 
+    // A failed search (memory pressure, missing model, bad mode) is a tool
+    // error: clients get `isError: true` instead of an empty-looking result.
+    if result.starts_with("ERR:") {
+        return Err(crate::server::tool_trait::tool_execution_error(result));
+    }
+
     // Legacy cross-store blocks have no current original-source provenance.
     // Keep them out of protected results, including explicit mode refusals.
-    if !lean_ctx::core::policy::runtime::is_active() && !result.starts_with("ERR:") {
+    if !lean_ctx::core::policy::runtime::is_active() {
         let _phase = lean_ctx::core::phase_timing::enter("ctx_search semantic: kernel enrichment");
         let kernel_budget = 100;
         if let Some(enrichment) =

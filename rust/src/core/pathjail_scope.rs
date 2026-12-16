@@ -94,7 +94,7 @@ impl PathJailScope {
         {
             return Some(scope);
         }
-        crate::core::config::Config::load()
+        crate::core::config::Config::load_arc()
             .path_jail_scope
             .as_deref()
             .and_then(Self::parse)
@@ -104,7 +104,7 @@ impl PathJailScope {
 /// Canonical home directory for the protected-zone checks; `None` when `$HOME`
 /// is the filesystem root.
 fn zone_home() -> Option<PathBuf> {
-    let home = super::pathjail::canonicalize_secure(&dirs::home_dir()?);
+    let home = super::pathjail::canonicalize_fixed(&dirs::home_dir()?);
     home.parent().is_some().then_some(home)
 }
 
@@ -407,7 +407,7 @@ pub fn maybe_show_default_notice() {
     use std::io::IsTerminal;
     if !(std::io::stderr().is_terminal() && crate::core::host_env::stdin_is_terminal())
         || PathJailScope::explicit().is_some()
-        || crate::core::config::Config::load().path_jail == Some(false)
+        || crate::core::config::Config::load_arc().path_jail == Some(false)
     {
         return;
     }
