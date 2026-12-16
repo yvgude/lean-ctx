@@ -1443,4 +1443,43 @@ last_heartbeat = "2026-07-30"
         cfg.preference = TelemetryPreference::ExplicitlyDisabled;
         assert!(!cfg.send_eligible(None, None));
     }
+
+    /// Embedders start the MCP server with `LEAN_CTX_TELEMETRY=0` or
+    /// `DO_NOT_TRACK=1`: every documented spelling disables sending, also
+    /// against an explicit opt-in in the config, and other values do not.
+    #[test]
+    fn environment_opt_out_accepts_documented_values_and_wins_over_config() {
+        for value in ["0", "false", "off", "no", " OFF ", "False"] {
+            assert!(
+                TelemetryConfig::environment_disables(None, Some(value)),
+                "LEAN_CTX_TELEMETRY={value:?}"
+            );
+        }
+        for value in ["1", "on", "true", "", "maybe"] {
+            assert!(
+                !TelemetryConfig::environment_disables(None, Some(value)),
+                "LEAN_CTX_TELEMETRY={value:?}"
+            );
+        }
+        assert!(TelemetryConfig::environment_disables(Some("1"), None));
+        assert!(TelemetryConfig::environment_disables(Some(" 1 "), None));
+        assert!(!TelemetryConfig::environment_disables(Some("0"), None));
+        assert!(!TelemetryConfig::environment_disables(Some(""), None));
+
+        let opted_in = TelemetryConfig {
+            enabled: true,
+            preference: TelemetryPreference::ExplicitlyEnabled,
+            last_heartbeat: None,
+        };
+        assert!(opted_in.send_eligible(None, None));
+        assert!(!opted_in.send_eligible(None, Some("0")));
+        assert!(!opted_in.send_eligible(Some("1"), None));
+        // `LEAN_CTX_TELEMETRY=1` never overrides a config opt-out.
+        let opted_out = TelemetryConfig {
+            enabled: false,
+            preference: TelemetryPreference::ExplicitlyDisabled,
+            last_heartbeat: None,
+        };
+        assert!(!opted_out.send_eligible(None, Some("1")));
+    }
 }

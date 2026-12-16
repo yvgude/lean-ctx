@@ -7,12 +7,12 @@
 //! gracefully.
 
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 /// Returns `true` when the working tree at `project_root` has uncommitted
 /// changes. Any git failure (not a repo, git absent) reports `false`.
 pub fn git_dirty(project_root: &Path) -> bool {
-    let out = Command::new("git")
+    let out = lean_ctx::core::git::read_only_command()
         .args(["status", "--porcelain"])
         .current_dir(project_root)
         .stdout(Stdio::piped())
@@ -27,7 +27,7 @@ pub fn git_dirty(project_root: &Path) -> bool {
 /// Runs `git <args>` in `project_root` and returns trimmed stdout, or `None`
 /// on non-zero exit, non-UTF-8 output, empty output, or spawn failure.
 pub fn git_out(project_root: &Path, args: &[&str]) -> Option<String> {
-    let out = Command::new("git")
+    let out = lean_ctx::core::git::command_for(args)
         .args(args)
         .current_dir(project_root)
         .stdout(Stdio::piped())

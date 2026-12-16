@@ -452,7 +452,7 @@ impl SessionState {
     }
 
     fn infer_task_from_git(project_root: &str) -> Option<String> {
-        let output = std::process::Command::new("git")
+        let output = crate::core::git::read_only_command()
             .args(["diff", "--name-only", "--no-color"])
             .current_dir(project_root)
             .output()

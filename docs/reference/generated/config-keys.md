@@ -512,6 +512,7 @@ Hybrid search weights for ctx_search action=semantic (BM25 + dense vector + SPLA
 - `dense_candidates` (usize, default `75`) — Number of dense candidates to retrieve before fusion
 - `dense_enabled` (bool, default `true`) — Enable the dense (embedding) retrieval path. false → hybrid search ranks with BM25 + graph + rerank (+ SPLADE) only, skipping the embedding engine and the persistent embeddings.json (lighter footprint, no embed latency). An explicit mode=dense query still forces dense.
 - `dense_weight` (f64, default `1.0`) — Dense vector search weight in RRF fusion
+- `fusion` (enum: rrf | interleave, default `rrf`) — How BM25 and dense rankings merge. rrf sums reciprocal ranks, then applies SPLADE, session-graph and rerank boosts. interleave alternates the two lists (BM25 #1, dense #1, …), keeps the first chunk per file and skips those boosts; for small corpora where nearly every chunk is in both lists.
 - `splade_weight` (f64, default `0.5`) — SPLADE expansion weight (0.0 to disable)
 
 ## `[secret_detection]`

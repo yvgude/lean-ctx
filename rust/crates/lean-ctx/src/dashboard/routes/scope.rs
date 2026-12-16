@@ -64,7 +64,7 @@ fn scope(root: Option<&str>, source: DashboardProjectSource) -> Value {
         |name| name.to_string_lossy().into_owned(),
     );
     let git = |args: &[&str]| -> Option<String> {
-        let out = std::process::Command::new("git")
+        let out = lean_ctx::core::git::command_for(args)
             .args(args)
             .current_dir(root)
             .stderr(std::process::Stdio::null())

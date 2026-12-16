@@ -70,7 +70,7 @@ fn detect_owner_repo() -> (Option<String>, Option<String>) {
     }
 
     for remote in &["origin", "github", "upstream"] {
-        let output = match std::process::Command::new("git")
+        let output = match crate::core::git::read_only_command()
             .args(["remote", "get-url", remote])
             .output()
         {

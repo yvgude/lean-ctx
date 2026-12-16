@@ -64,6 +64,7 @@ pub mod root_cert;
 pub mod runtime_lease;
 pub mod scheduler;
 pub mod session_ref;
+pub mod source;
 pub mod state;
 pub mod status;
 pub mod sync;

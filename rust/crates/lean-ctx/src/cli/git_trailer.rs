@@ -106,7 +106,7 @@ fn enable_config() {
 
 /// `prepare-commit-msg` for this repository, honouring `core.hooksPath`.
 fn hook_path() -> Option<PathBuf> {
-    let out = Command::new("git")
+    let out = lean_ctx::core::git::read_only_command()
         .args(["rev-parse", "--git-path", "hooks/prepare-commit-msg"])
         .output()
         .ok()

@@ -443,3 +443,61 @@ mod dense_toggle_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod session_boost_switch_tests {
+    use super::super::multi_root::session_boost_disabled;
+
+    #[test]
+    fn session_boost_switch_accepts_documented_off_values() {
+        for off in ["0", "false", "OFF", " no "] {
+            assert!(session_boost_disabled(Some(off)), "{off:?} disables");
+        }
+        for on in ["1", "true", "", "yes"] {
+            assert!(!session_boost_disabled(Some(on)), "{on:?} keeps the boost");
+        }
+        assert!(!session_boost_disabled(None), "unset keeps the boost");
+    }
+}
+
+#[cfg(all(test, feature = "embeddings"))]
+mod pressure_wait_tests {
+    use super::super::dense::wait_for_pressure_to_clear;
+    use std::cell::Cell;
+    use std::time::Duration;
+
+    #[test]
+    fn no_pressure_returns_immediately() {
+        assert!(wait_for_pressure_to_clear(
+            || false,
+            Duration::from_secs(5),
+            Duration::from_secs(5)
+        ));
+    }
+
+    #[test]
+    fn short_spike_clears_within_the_wait() {
+        let calls = Cell::new(0u32);
+        let cleared = wait_for_pressure_to_clear(
+            || {
+                calls.set(calls.get() + 1);
+                calls.get() < 3
+            },
+            Duration::from_secs(5),
+            Duration::from_millis(1),
+        );
+        assert!(cleared);
+        assert_eq!(calls.get(), 3);
+    }
+
+    #[test]
+    fn lasting_pressure_gives_up_after_the_wait() {
+        let start = std::time::Instant::now();
+        assert!(!wait_for_pressure_to_clear(
+            || true,
+            Duration::from_millis(30),
+            Duration::from_millis(5)
+        ));
+        assert!(start.elapsed() >= Duration::from_millis(30));
+    }
+}

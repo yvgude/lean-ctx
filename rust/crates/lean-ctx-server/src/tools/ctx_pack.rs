@@ -752,7 +752,7 @@ fn git_diff_name_status(
     base: &str,
     warnings: &mut Vec<String>,
 ) -> Vec<ChangedFile> {
-    let out = std::process::Command::new("git")
+    let out = lean_ctx::core::git::read_only_command()
         .args(["diff", "--name-status", &format!("{base}...HEAD")])
         .current_dir(project_root)
         .stdout(std::process::Stdio::piped())
@@ -773,7 +773,7 @@ fn git_diff_name_status(
 
 fn detect_default_base(project_root: &str) -> Option<String> {
     for cand in ["origin/main", "origin/master", "main", "master"] {
-        let ok = std::process::Command::new("git")
+        let ok = lean_ctx::core::git::read_only_command()
             .args(["rev-parse", "--verify", cand])
             .current_dir(project_root)
             .stdout(std::process::Stdio::null())

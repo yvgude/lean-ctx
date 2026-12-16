@@ -71,6 +71,7 @@ const SELF_HELP: &[&[&str]] = &[
     &["knowledge"],
     &["tasks"],
     &["docs"],
+    &["source"],
     &["kit", "kits"],
     &["skillify"],
     &["summary"],

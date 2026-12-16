@@ -225,7 +225,7 @@ pub fn queue_specs_at(
 /// The files git tracks in the checkout at `root` (repo-relative, `/`), the
 /// file set every C0 2.2 anchor digest is computed over; `None` outside git.
 pub fn tracked_files(root: &str) -> Option<Vec<String>> {
-    let out = std::process::Command::new("git")
+    let out = lean_ctx::core::git::read_only_command()
         .args(["ls-files", "-z"])
         .current_dir(root)
         .output()
@@ -243,7 +243,7 @@ pub fn tracked_files(root: &str) -> Option<Vec<String>> {
 
 /// The commit the checkout is at, for an anchor's `commit`.
 pub fn head_commit(root: &str) -> Option<String> {
-    let out = std::process::Command::new("git")
+    let out = lean_ctx::core::git::read_only_command()
         .args(["rev-parse", "HEAD"])
         .current_dir(root)
         .output()
@@ -328,8 +328,8 @@ pub struct GitAt {
 impl GitAt {
     /// `None` when `commit` is not in the checkout at `root`.
     pub fn open(root: &str, commit: &str) -> Option<Self> {
-        use std::process::{Command, Stdio};
-        let tree = Command::new("git")
+        use std::process::Stdio;
+        let tree = lean_ctx::core::git::read_only_command()
             .args(["ls-tree", "-r", "-z", commit])
             .current_dir(root)
             .output()
@@ -350,7 +350,7 @@ impl GitAt {
             }
         }
         files.sort();
-        let child = Command::new("git")
+        let child = lean_ctx::core::git::read_only_command()
             .args(["cat-file", "--batch"])
             .current_dir(root)
             .stdin(Stdio::piped())

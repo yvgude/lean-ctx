@@ -121,7 +121,8 @@ impl EmbeddingEngine {
     /// Load a specific embedding model from a directory.
     #[cfg(feature = "embeddings")]
     pub fn load_model(base_dir: &Path, model_id: EmbeddingModel) -> anyhow::Result<Self> {
-        let config = model_id.config();
+        let mut config = model_id.config();
+        config.apply_prefix_env();
         let model_dir = base_dir.join(model_id.storage_dir_name());
 
         download::ensure_model(&model_dir, &config)?;
@@ -485,6 +486,14 @@ impl EmbeddingEngine {
         &self.model_config.name
     }
 
+    /// The `model_id` a vector index built by this engine records: the model
+    /// name plus any query/document prefix override (see
+    /// [`ModelConfig::index_identity`]). Vectors from a different identity
+    /// are rebuilt, never mixed.
+    pub fn index_identity(&self) -> String {
+        self.model_config.index_identity()
+    }
+
     /// Resolve the model directory (respects LEAN_CTX_MODELS_DIR env).
     pub fn model_directory() -> PathBuf {
         if let Ok(dir) = std::env::var("LEAN_CTX_MODELS_DIR") {
@@ -500,10 +509,13 @@ impl EmbeddingEngine {
     pub fn is_available() -> bool {
         let base_dir = Self::model_directory();
         let selected = model_registry::resolve_model();
-        let config = selected.config();
+        let mut config = selected.config();
+        config.apply_prefix_env();
         let model_dir = base_dir.join(selected.storage_dir_name());
-        model_dir.join(config.local_model_file()).exists()
-            && model_dir.join(config.vocab_file.filename()).exists()
+        config
+            .local_files()
+            .iter()
+            .all(|name| model_dir.join(name).exists())
     }
 
     /// Ensure the selected model's files exist on disk, downloading them from
@@ -519,7 +531,10 @@ impl EmbeddingEngine {
     pub fn ensure_downloaded() -> anyhow::Result<()> {
         let base_dir = Self::model_directory();
         let selected = model_registry::resolve_model();
-        let config = selected.config();
+        // Same overrides as `load_model`: extra files (ONNX external data)
+        // and their size floor must apply on the build path too.
+        let mut config = selected.config();
+        config.apply_prefix_env();
         let model_dir = base_dir.join(selected.storage_dir_name());
         download::ensure_model(&model_dir, &config)?;
         Ok(())
@@ -573,7 +588,16 @@ impl EmbeddingEngine {
                         outputs[onnx.output_name.as_str()].try_extract_tensor::<f32>()?;
                     data.to_vec()
                 };
-                pooling::mean_pool(&hidden, &input.attention_mask, seq_len, self.dimensions)
+                match self.model_config.pooling {
+                    model_registry::Pooling::Mean => {
+                        pooling::mean_pool(&hidden, &input.attention_mask, seq_len, self.dimensions)
+                    }
+                    model_registry::Pooling::Cls => {
+                        pooling::cls_pool_batch(&hidden, 1, seq_len, self.dimensions)
+                            .pop()
+                            .unwrap_or_default()
+                    }
+                }
             }
             GraphInputs::EmbeddingBag { input_ids, offsets } => {
                 if seq_len == 0 {
@@ -678,8 +702,17 @@ impl EmbeddingEngine {
                     data.to_vec()
                 };
 
-                let mut results =
-                    pooling::mean_pool_batch(&hidden, &per_seq_masks, max_len, self.dimensions);
+                let mut results = match self.model_config.pooling {
+                    model_registry::Pooling::Mean => {
+                        pooling::mean_pool_batch(&hidden, &per_seq_masks, max_len, self.dimensions)
+                    }
+                    model_registry::Pooling::Cls => pooling::cls_pool_batch(
+                        &hidden,
+                        per_seq_masks.len(),
+                        max_len,
+                        self.dimensions,
+                    ),
+                };
                 for emb in &mut results {
                     pooling::normalize_l2(emb);
                 }
@@ -760,7 +793,7 @@ fn load_tokenizer(model_dir: &Path, config: &ModelConfig) -> anyhow::Result<Toke
             let tok = tokenizer::HfTokenizerWrapper::from_file(&path).map_err(|e| {
                 anyhow::anyhow!(
                     "Failed to load tokenizer.json for {}: {e}. Custom models must ship a \
-                     HuggingFace tokenizer.json with a supported model type (WordPiece/BPE).",
+                     HuggingFace tokenizer.json with a supported model type (WordPiece/BPE/Unigram).",
                     config.name
                 )
             })?;
@@ -1193,6 +1226,79 @@ mod tests {
         assert!(
             cosine_similarity(&a, &b) > cosine_similarity(&a, &c),
             "related texts must be closer"
+        );
+    }
+
+    /// Live proof for SentencePiece Unigram tokenizers (XLM-R family): the
+    /// multilingual MiniLM from the 3.12.20 report loads, embeds, and puts a
+    /// German sentence next to its English translation. Prints the token ids of
+    /// a sample so they can be compared with Python `tokenizers`. Ignored by
+    /// default (network, ~470MB); the model dir defaults to the temp dir,
+    /// override with `LEAN_CTX_TEST_MODELS_DIR`:
+    /// `cargo test --lib -- --ignored multilingual_unigram_end_to_end --nocapture`
+    #[test]
+    #[ignore = "downloads a real model from HuggingFace (~470MB)"]
+    #[cfg(feature = "embeddings")]
+    fn multilingual_unigram_end_to_end() {
+        let model = model_registry::EmbeddingModel::from_str_name(
+            "hf:sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2@e8f8c211226b894fcb81acc59f3b34ba3efd5f42",
+        )
+        .expect("valid hf: spec");
+        let base = std::env::var_os("LEAN_CTX_TEST_MODELS_DIR").map_or_else(
+            || std::env::temp_dir().join("lean_ctx_test_multilingual_e2e"),
+            PathBuf::from,
+        );
+        let engine = EmbeddingEngine::load_model(&base, model).expect("load multilingual model");
+        assert_eq!(engine.dimensions(), 384, "probed dims from ONNX graph");
+
+        let sample = "Grüße aus Zürich: Die Größe der Datei ist schön.";
+        let ids = tokenize(&engine.tokenizer, sample, 512).input_ids;
+        eprintln!("unigram ids for {sample:?}: {ids:?}");
+        assert_eq!(ids.first(), Some(&0), "<s>");
+        assert_eq!(ids.last(), Some(&2), "</s>");
+        assert!(!ids.contains(&3), "no <unk> for German text: {ids:?}");
+        // Golden ids from Python `tokenizers` on this revision's tokenizer.json.
+        let golden: [(&str, &[i32]); 4] = [
+            (
+                sample,
+                &[
+                    0, 184191, 1312, 149172, 12, 622, 66461, 122, 25512, 14, 443, 33420, 5, 2,
+                ],
+            ),
+            (
+                "fn main() { println!(\"hello\"); }",
+                &[
+                    0, 6, 14783, 5201, 132, 16, 10666, 28412, 141, 19, 90295, 58, 127, 13817, 58,
+                    3142, 51912, 2,
+                ],
+            ),
+            (
+                "  Gru\u{308}ße\taus   Zürich\n€ ½ ﬁle",
+                &[0, 184191, 1312, 149172, 2505, 78660, 11435, 2],
+            ),
+            (
+                "snake_case_name camelCaseName 日本語のテキスト",
+                &[
+                    0, 16854, 350, 454, 58437, 454, 11627, 377, 7603, 441, 6991, 163612, 6, 98449,
+                    154, 193508, 2,
+                ],
+            ),
+        ];
+        for (text, want) in golden {
+            let got = tokenize(&engine.tokenizer, text, 512).input_ids;
+            assert_eq!(got, want, "token ids for {text:?}");
+        }
+
+        let de = engine
+            .embed("Die Datei wird von der Festplatte gelesen")
+            .unwrap();
+        let en = engine.embed("The file is read from disk").unwrap();
+        let other = engine.embed("Das Wetter in Zürich ist sonnig").unwrap();
+        let (same, diff) = (cosine_similarity(&de, &en), cosine_similarity(&de, &other));
+        eprintln!("cos(de, en) = {same}, cos(de, weather) = {diff}");
+        assert!(
+            same > diff,
+            "translation must be closer than unrelated text"
         );
     }
 

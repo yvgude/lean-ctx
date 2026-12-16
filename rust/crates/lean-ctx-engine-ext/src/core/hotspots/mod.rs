@@ -261,8 +261,8 @@ fn git(root: &Path, args: &[&str]) -> Result<String, String> {
 
 /// [`git`] with its own time limit.
 fn git_within(root: &Path, args: &[&str], timeout: Duration) -> Result<String, String> {
-    use std::process::{Command, Stdio};
-    let mut child = Command::new("git")
+    use std::process::Stdio;
+    let mut child = lean_ctx::core::git::command_for(args)
         .args([
             "-c",
             "core.quotePath=false",

@@ -8,7 +8,7 @@ use std::path::Path;
 use super::has_project_marker;
 
 fn git_toplevel_from(dir: &Path) -> Option<String> {
-    std::process::Command::new("git")
+    crate::core::git::read_only_command()
         .args(["rev-parse", "--show-toplevel"])
         .current_dir(dir)
         .stdout(std::process::Stdio::piped())

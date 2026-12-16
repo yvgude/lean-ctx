@@ -56,7 +56,7 @@ pub fn expand_user_path(raw: &str) -> PathBuf {
 
 pub fn allow_paths_from_env_and_config() -> Vec<PathBuf> {
     let mut out = Vec::new();
-    let cfg = crate::core::config::Config::load();
+    let cfg = crate::core::config::Config::load_arc();
 
     // The allow-list defines the jail boundary, so it must be canonicalized the
     // same (security, symlink-resolving) way as the candidate it is compared
@@ -70,7 +70,7 @@ pub fn allow_paths_from_env_and_config() -> Vec<PathBuf> {
     // data dir. Going through the resolver (not a hardcoded `~/.lean-ctx` join)
     // is what keeps `home_allow_dirs` free of the legacy-path firewall trip.
     if let Ok(data_dir) = crate::core::data_dir::lean_ctx_data_dir() {
-        out.push(canonicalize_secure(&data_dir));
+        out.push(canonicalize_fixed(&data_dir));
     }
 
     if let Some(home) = dirs::home_dir() {
@@ -80,14 +80,14 @@ pub fn allow_paths_from_env_and_config() -> Vec<PathBuf> {
     }
 
     for p in &cfg.allow_paths {
-        out.push(canonicalize_secure(&expand_user_path(p)));
+        out.push(canonicalize_fixed(&expand_user_path(p)));
     }
     for p in &cfg.extra_roots {
-        out.push(canonicalize_secure(&expand_user_path(p)));
+        out.push(canonicalize_fixed(&expand_user_path(p)));
     }
 
     for path in crate::core::runtime_flags::allow_paths() {
-        out.push(canonicalize_secure(&path));
+        out.push(canonicalize_fixed(&path));
     }
     // Env entries are expanded too: MCP host configs pass env blocks verbatim
     // (no shell), so "$HOME/code" arrives literally there as well.
@@ -96,14 +96,14 @@ pub fn allow_paths_from_env_and_config() -> Vec<PathBuf> {
         .unwrap_or_default();
     if !v.trim().is_empty() {
         for p in std::env::split_paths(&v) {
-            out.push(canonicalize_secure(&expand_user_path(&p.to_string_lossy())));
+            out.push(canonicalize_fixed(&expand_user_path(&p.to_string_lossy())));
         }
     }
 
     let extra = std::env::var("LEAN_CTX_EXTRA_ROOTS").unwrap_or_default();
     if !extra.trim().is_empty() {
         for p in std::env::split_paths(&extra) {
-            out.push(canonicalize_secure(&expand_user_path(&p.to_string_lossy())));
+            out.push(canonicalize_fixed(&expand_user_path(&p.to_string_lossy())));
         }
     }
 
@@ -126,12 +126,12 @@ pub fn allow_paths_from_env_and_config() -> Vec<PathBuf> {
 fn canonicalized_roots(config_entries: &[String], env_var: &str) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for p in config_entries {
-        out.push(canonicalize_secure(&expand_user_path(p)));
+        out.push(canonicalize_fixed(&expand_user_path(p)));
     }
     let v = std::env::var(env_var).unwrap_or_default();
     if !v.trim().is_empty() {
         for p in std::env::split_paths(&v) {
-            out.push(canonicalize_secure(&expand_user_path(&p.to_string_lossy())));
+            out.push(canonicalize_fixed(&expand_user_path(&p.to_string_lossy())));
         }
     }
     out
@@ -142,7 +142,7 @@ fn canonicalized_roots(config_entries: &[String], env_var: &str) -> Vec<PathBuf>
 /// default, so [`is_read_only_path`]/[`enforce_writable`] are zero-cost no-ops
 /// for everyone who hasn't opted in (#475).
 pub fn read_only_roots_from_env_and_config() -> Vec<PathBuf> {
-    let cfg = crate::core::config::Config::load();
+    let cfg = crate::core::config::Config::load_arc();
     let mut roots = canonicalized_roots(&cfg.read_only_roots, "LEAN_CTX_READ_ONLY_ROOTS");
     // #899: session-scoped roots auto-detected from language caches. Consulted
     // by both the read allow-list (jail) and `is_read_only_path` (write-deny),
@@ -221,7 +221,7 @@ pub fn active_relaxations() -> Vec<JailRelaxation> {
         });
     }
 
-    if crate::core::config::Config::load().path_jail == Some(false) {
+    if crate::core::config::Config::load_arc().path_jail == Some(false) {
         out.push(JailRelaxation {
             source: "path_jail = false (config.toml)",
             detail: "path jail disabled — every tool path is allowed",
@@ -244,7 +244,7 @@ pub fn active_relaxations() -> Vec<JailRelaxation> {
 
     let ide_env = std::env::var("LEAN_CTX_ALLOW_IDE_DIRS").is_ok_and(|v| v == "1");
     if ide_env
-        || crate::core::config::Config::load()
+        || crate::core::config::Config::load_arc()
             .allow_ide_config_dirs
             .unwrap_or(false)
     {
@@ -431,7 +431,7 @@ fn collect_ide_allow_dirs(
             if cand.as_path() == home || !cand.starts_with(home) || !cand.is_dir() {
                 continue;
             }
-            let resolved = canonicalize_secure(&cand);
+            let resolved = canonicalize_fixed(&cand);
             if seen.insert(resolved.clone()) {
                 out.push(resolved);
             }
@@ -490,7 +490,7 @@ fn harness_project_dirs() -> Vec<PathBuf> {
     let mut out = Vec::new();
     for config in configs.into_iter().filter(|c| c.is_absolute()) {
         let projects = config.join("projects");
-        let canonical = canonicalize_secure(&projects);
+        let canonical = canonicalize_fixed(&projects);
         if canonical != projects {
             out.push(canonical);
         }
@@ -524,6 +524,13 @@ pub fn canonicalize_or_self(path: &Path) -> PathBuf {
 /// the client explicitly asked to access, where a one-time prompt is legitimate.
 pub(crate) fn canonicalize_secure(path: &Path) -> PathBuf {
     super::pathutil::canonicalize_secure_bounded(path, 2000)
+}
+
+/// [`canonicalize_secure`] for the jail's fixed inputs (roots, allow-list
+/// entries, home): resolved once per open [`super::scan_memo::ScanScope`].
+/// Never for a candidate or its escape re-check.
+pub(crate) fn canonicalize_fixed(path: &Path) -> PathBuf {
+    super::scan_memo::canonical_fixed(path, canonicalize_secure)
 }
 
 fn canonicalize_existing_ancestor(path: &Path) -> Option<(PathBuf, Vec<std::ffi::OsString>)> {
@@ -819,7 +826,7 @@ fn cursor_agent_output_root(rel: &Path) -> Option<PathBuf> {
 /// is not opened.
 fn detect_agent_instruction_root(candidate: &Path) -> Option<(&'static str, PathBuf)> {
     let home = dirs::home_dir()?;
-    let canon_home = canonicalize_secure(&home);
+    let canon_home = canonicalize_fixed(&home);
     let rel = candidate
         .strip_prefix(&home)
         .or_else(|_| candidate.strip_prefix(&canon_home))
@@ -1127,12 +1134,12 @@ fn jail_path_checked(
     }
 
     {
-        let cfg = crate::core::config::Config::load();
+        let cfg = crate::core::config::Config::load_arc();
         if honor_off_switch && cfg.path_jail == Some(false) {
             return Ok(canonicalize_or_self(&absolute));
         }
 
-        let root = canonicalize_secure(jail_root);
+        let root = canonicalize_fixed(jail_root);
 
         // Resolve relative candidates against the (absolute) jail root — never the process
         // CWD. The daemon's CWD is not the project, so CWD-relative resolution made
@@ -1152,14 +1159,14 @@ fn jail_path_checked(
             extra_roots
                 .iter()
                 .filter(|r| !r.is_empty())
-                .map(|r| canonicalize_secure(Path::new(r))),
+                .map(|r| canonicalize_fixed(Path::new(r))),
         );
 
         // #820: lean-ctx's own state dir (tee files, artifacts, tool-results)
         // must be readable even when outside the project root. ctx_shell
         // tells agents to read tee-file paths, so the jail must allow them.
         if let Ok(state) = crate::core::paths::state_dir() {
-            allow.push(canonicalize_secure(&state));
+            allow.push(canonicalize_fixed(&state));
         }
         // Read-only roots are also allowed for reads (they only block writes
         // via enforce_writable, not reads via the jail). The registry is
@@ -1168,7 +1175,7 @@ fn jail_path_checked(
         allow.extend(
             read_only_roots_from_env_and_config()
                 .into_iter()
-                .map(|p| canonicalize_secure(&p))
+                .map(|p| canonicalize_fixed(&p))
                 .filter(|p| {
                     !is_cursor_agent_output_root(p)
                         || cursor_workspace_matches(p, jail_root, extra_roots)

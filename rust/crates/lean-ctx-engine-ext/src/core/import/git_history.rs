@@ -25,7 +25,7 @@
 
 use std::collections::HashSet;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use lean_ctx_time::{OffsetDateTime, UtcDateTime};
 
@@ -213,7 +213,7 @@ pub fn parse_log(log: &str) -> Vec<Commit> {
 /// `root` is no repository.
 fn read_log(root: &Path, limit: usize) -> Option<String> {
     use std::io::Read;
-    let mut child = Command::new("git")
+    let mut child = lean_ctx::core::git::read_only_command()
         .arg("-C")
         .arg(root)
         .args([

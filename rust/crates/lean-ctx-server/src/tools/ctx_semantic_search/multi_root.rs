@@ -455,8 +455,16 @@ pub(crate) fn hybrid_results_for_root(
         .is_active()
         .then_some(&filter_fn as &dyn Fn(&str) -> bool);
     let candidate_k = filtered_candidate_k(top_k, filter.is_active());
-    let graph_ranks = graph_rrf_ranks_for_search_root(root);
+    // Interleave keeps each retriever's order; the session graph, SPLADE and
+    // complexity boosts would reorder it, so none applies there.
+    let interleave = cfg.fusion == lean_ctx::core::hybrid_search::FusionMode::Interleave;
+    let graph_ranks = if interleave {
+        None
+    } else {
+        graph_rrf_ranks_for_search_root(root)
+    };
     let graph_ranks_ref = graph_ranks.as_ref();
+
     let mut results = lean_ctx_ext::core::dense_backend::hybrid_results(
         backend,
         root,
@@ -471,15 +479,16 @@ pub(crate) fn hybrid_results_for_root(
         graph_ranks_ref,
     )?;
 
-    if cfg.splade_weight > 0.0 {
-        let splade =
-            lean_ctx_ext::core::splade_retrieval::hybrid_retrieve(query, index, candidate_k);
-        if !splade.is_empty() {
-            boost_with_splade(&mut results, &splade, cfg.splade_weight);
+    if !interleave {
+        if cfg.splade_weight > 0.0 {
+            let splade =
+                lean_ctx_ext::core::splade_retrieval::hybrid_retrieve(query, index, candidate_k);
+            if !splade.is_empty() {
+                boost_with_splade(&mut results, &splade, cfg.splade_weight);
+            }
         }
+        boost_with_complexity(&mut results, root.to_str().unwrap_or(""), 0.3);
     }
-
-    boost_with_complexity(&mut results, root.to_str().unwrap_or(""), 0.3);
 
     results.truncate(top_k);
     Ok((results, coverage))
@@ -549,9 +558,28 @@ pub(crate) fn label_for_root(root: &Path) -> String {
         .unwrap_or_else(|| root.to_string_lossy().to_string())
 }
 
+/// Env switch for the session-graph boost in semantic search.
+///
+/// A host that serves several people through one long-lived MCP session
+/// (an embedded assistant) sets `LEAN_CTX_SEARCH_SESSION_BOOST=0` so that the
+/// files one person read never reorder another person's results.
+pub(crate) const SESSION_BOOST_ENV: &str = "LEAN_CTX_SEARCH_SESSION_BOOST";
+
+pub(crate) fn session_boost_disabled(value: Option<&str>) -> bool {
+    value.is_some_and(|v| {
+        matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "0" | "false" | "off" | "no"
+        )
+    })
+}
+
 pub(crate) fn graph_rrf_ranks_for_search_root(
     root: &Path,
 ) -> Option<std::collections::HashMap<String, usize>> {
+    if session_boost_disabled(std::env::var(SESSION_BOOST_ENV).ok().as_deref()) {
+        return None;
+    }
     let root_s = root.to_string_lossy().to_string();
     // The caller's own working set, never another agent's (I07/S03).
     let recent: Vec<String> =

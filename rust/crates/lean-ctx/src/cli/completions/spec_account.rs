@@ -79,6 +79,44 @@ pub(super) const DOCS: CommandNode = CommandNode {
     hidden: false,
 };
 
+pub(super) const SOURCE: CommandNode = CommandNode {
+    name: "source",
+    aliases: &[],
+    description: "Keep the linked vault in step with a knowledge source (source contract v1)",
+    subcommands: &[
+        CommandNode {
+            name: "run",
+            aliases: &[],
+            description: "Exchange items, handoffs and answers with the source",
+            subcommands: &[],
+            flags: &[],
+            positional: None,
+            hidden: false,
+        },
+        CommandNode {
+            name: "learn",
+            aliases: &[],
+            description: "Send a learning anchored on a source item",
+            subcommands: &[],
+            flags: &[],
+            positional: None,
+            hidden: false,
+        },
+        CommandNode {
+            name: "answer",
+            aliases: &[],
+            description: "Ask the source one question",
+            subcommands: &[],
+            flags: &[],
+            positional: None,
+            hidden: false,
+        },
+    ],
+    flags: &[],
+    positional: None,
+    hidden: false,
+};
+
 pub(super) const DECISIONS: CommandNode = CommandNode {
     name: "decisions",
     aliases: &[],

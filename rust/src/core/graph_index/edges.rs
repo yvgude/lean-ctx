@@ -501,7 +501,7 @@ fn collect_barrel_edges_cached(
 /// then skips the co-change layer (same as a failed invocation). See
 /// [`build_edges_cached`] for the overlap rationale (#934).
 fn spawn_cochange_git(project_root: &str) -> Option<std::process::Child> {
-    std::process::Command::new("git")
+    crate::core::git::read_only_command()
         .args([
             "log",
             "--name-only",

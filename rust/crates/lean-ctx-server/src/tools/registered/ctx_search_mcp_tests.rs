@@ -19,7 +19,7 @@ fn search_policy(extra: &str) -> lean_ctx::core::policy::ResolvedPolicy {
     .unwrap()
 }
 
-fn semantic_bm25(root: &std::path::Path, query: &str) -> String {
+fn semantic_bm25_result(root: &std::path::Path, query: &str) -> Result<String, rmcp::ErrorData> {
     let ctx = ToolContext {
         project_root: root.to_string_lossy().into_owned(),
         ..ToolContext::default()
@@ -29,8 +29,11 @@ fn semantic_bm25(root: &std::path::Path, query: &str) -> String {
             &args(&[("query", json!(query)), ("mode", json!("bm25"))]),
             &ctx,
         )
-        .unwrap()
-        .text
+        .map(|out| out.text)
+}
+
+fn semantic_bm25(root: &std::path::Path, query: &str) -> String {
+    semantic_bm25_result(root, query).expect("semantic bm25 search")
 }
 
 /// #2063: the MCP tool and the CLI rank the same admitted sources.
@@ -105,7 +108,11 @@ fn registered_mcp_search_fails_closed_when_policy_denies_tool() {
     )
     .unwrap();
 
-    let mcp = semantic_bm25(root.path(), "denied_search_canary_2063");
+    // A denied search is a tool error (isError), never an empty-looking result.
+    let err = semantic_bm25_result(root.path(), "denied_search_canary_2063")
+        .expect_err("policy-denied search must fail");
+    assert_eq!(err.code, crate::server::tool_trait::TOOL_EXECUTION_ERROR);
+    let mcp = err.message.into_owned();
 
     assert!(mcp.contains("source search is not authorized"), "{mcp}");
     assert!(!mcp.contains("denied_search_canary_2063"), "{mcp}");

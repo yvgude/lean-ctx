@@ -6,6 +6,58 @@ Current positioning: [LeanCTX Engine — Context Gateway for AI Systems](docs/PO
 
 ## [Unreleased]
 
+## [3.12.21] — 2026-12-16
+
+### Added
+
+- **`lean-ctx source run`, `source learn`, `source answer`.** A connector
+  keeps the vault linked to a checkout in step with an external knowledge
+  source that speaks the source contract v1, such as GTS: item deltas plus a
+  full reconcile every 60 s, tombstones for withdrawn items, mirrors of shared
+  vault pages back to the source, and the source's event stream as a trigger.
+  Handoffs from the source become vault agent tasks; progress and verified
+  results go back to it. `source learn` sends a learning, `source answer` asks
+  the source a question. Everything sent passes the installation screening;
+  the source key comes only from `LEAN_CTX_SOURCE_KEY` or a 0600 key file,
+  never from argv. Shell completions list the new subcommands.
+- **Search tuning for embedded use.** `[search] fusion = "interleave"`
+  (opt-in; the default stays RRF) alternates BM25 and dense ranks.
+  `LEAN_CTX_EMBEDDING_POOLING=mean|cls`, `LEAN_CTX_EMBEDDING_EXTRA_FILES` (ONNX
+  external data, e.g. bge-m3), `LEAN_CTX_EMBEDDING_QUERY_PREFIX` /
+  `_DOC_PREFIX`, and SentencePiece Unigram tokenizers.
+  `LEAN_CTX_SEARCH_SESSION_BOOST=0` turns off the session-graph boost, so one
+  shared MCP session does not carry one user's reads into another user's
+  ranking. Read-only git calls run with `GIT_OPTIONAL_LOCKS=0`.
+
+### Changed
+
+- **Much faster fresh source search.** A fresh `ctx_search` or semantic scan
+  resolves the PathJail's fixed inputs and the configuration once per scan
+  instead of once per file, and resolves candidate paths on the scan's own
+  thread instead of through the bounded canonicalisation pool. A fresh
+  500-page scan drops from about 1 s to about 76 ms. Each candidate path is
+  still checked on every scan, including the post-open escape check.
+
+### Fixed
+
+- **BM25 finds prose again.** Capitalised prose words (e.g. "Vertrag") are no
+  longer treated as identifiers, every lexical match is kept, and snippets
+  snap to word boundaries. An incremental rebuild no longer drops the terms of
+  reused chunks past their 10-line snippet. Existing indexes rebuild once
+  (chunker version 4).
+- **Semantic search failures are tool errors.** `ctx_search action=semantic`
+  returns `isError: true` instead of an `ERR:` text result, so clients can
+  tell a failed embedding load from an empty result. A short memory spike no
+  longer fails the call at once: the dense path waits up to 7 s and names
+  `mode=bm25` as fallback when it does not clear.
+  `index build-semantic` exits non-zero when the model fails to load.
+- **Source connector.** Pages no longer carry person metadata (owner, editor
+  and creator e-mails), items held under an older rendering are offered
+  again, and a handoff's requester role no longer restricts which agent may
+  take the task. A stale hold whose page is already current is cleared, so it
+  no longer forces a full source listing on every pass. The agent registry is
+  updated under its lock.
+
 ## [3.12.20] — 2026-12-14
 
 ### Fixed

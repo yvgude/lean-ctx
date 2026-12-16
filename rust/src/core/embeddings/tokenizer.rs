@@ -8,6 +8,9 @@
 //!
 //! Optimized for code search: handles camelCase, snake_case, and common
 //! programming punctuation correctly.
+//!
+//! HuggingFace `tokenizer.json` files with a SentencePiece Unigram model
+//! (XLM-R, multilingual-e5, bge-m3) run through [`UnigramTokenizer`] instead.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -297,11 +300,18 @@ fn is_bert_punctuation(ch: char) -> bool {
 
 /// Wrapper for HuggingFace `tokenizer.json` files.
 ///
-/// Parses the JSON to extract the vocabulary map, then delegates to
-/// the existing `WordPieceTokenizer` for actual tokenization.
-/// Supports both WordPiece and BPE vocab formats (both map tokens → IDs).
+/// WordPiece and BPE files: parses the vocabulary map and delegates to the
+/// existing `WordPieceTokenizer`. Unigram files (SentencePiece models such as
+/// XLM-R, multilingual-e5, bge-m3): runs [`UnigramTokenizer`], a Viterbi
+/// segmenter over the piece scores with the file's own normalizer,
+/// Metaspace pre-tokenizer and post-processor framing.
 pub struct HfTokenizerWrapper {
-    inner: WordPieceTokenizer,
+    inner: HfModel,
+}
+
+enum HfModel {
+    WordPiece(WordPieceTokenizer),
+    Unigram(UnigramTokenizer),
 }
 
 impl HfTokenizerWrapper {
@@ -326,11 +336,28 @@ impl HfTokenizerWrapper {
         let parsed: serde_json::Value = serde_json::from_str(json_str)
             .map_err(|e| anyhow::anyhow!("Invalid tokenizer.json: {e}"))?;
 
+        let model_type = parsed
+            .get("model")
+            .and_then(|m| m.get("type"))
+            .and_then(|t| t.as_str());
+        if model_type == Some("Unigram") {
+            let inner = UnigramTokenizer::from_hf_json(&parsed, require_markers)?;
+            return Ok(Self {
+                inner: HfModel::Unigram(inner),
+            });
+        }
+
         let vocab_obj = parsed
             .get("model")
             .and_then(|m| m.get("vocab"))
             .and_then(|v| v.as_object())
-            .ok_or_else(|| anyhow::anyhow!("tokenizer.json missing model.vocab object"))?;
+            .ok_or_else(|| match model_type {
+                Some(ty) => anyhow::anyhow!(
+                    "tokenizer.json missing model.vocab object (model.type {ty:?}; \
+                     supported: WordPiece, BPE, Unigram)"
+                ),
+                None => anyhow::anyhow!("tokenizer.json missing model.vocab object"),
+            })?;
 
         let mut vocab_lines: Vec<(String, i32)> = vocab_obj
             .iter()
@@ -363,19 +390,629 @@ impl HfTokenizerWrapper {
             .join("\n");
 
         let inner = WordPieceTokenizer::build(&vocab_str, require_markers)?;
-        Ok(Self { inner })
+        Ok(Self {
+            inner: HfModel::WordPiece(inner),
+        })
     }
 
     pub fn encode_plain(&self, text: &str, max_tokens: usize) -> Vec<i32> {
-        self.inner.encode_plain(text, max_tokens)
+        match &self.inner {
+            HfModel::WordPiece(wp) => wp.encode_plain(text, max_tokens),
+            HfModel::Unigram(ug) => ug.encode_plain(text, max_tokens),
+        }
     }
 
     pub fn vocab_size(&self) -> usize {
-        self.inner.vocab_size()
+        match &self.inner {
+            HfModel::WordPiece(wp) => wp.vocab_size(),
+            HfModel::Unigram(ug) => ug.vocab_size(),
+        }
     }
 
     pub fn encode(&self, text: &str, max_len: usize) -> TokenizedInput {
-        self.inner.encode(text, max_len)
+        match &self.inner {
+            HfModel::WordPiece(wp) => wp.encode(text, max_len),
+            HfModel::Unigram(ug) => ug.encode(text, max_len),
+        }
+    }
+}
+
+/// Score penalty below the lowest piece score for an unknown character —
+/// the `kUnkPenalty` of SentencePiece and HuggingFace `tokenizers`.
+const UNIGRAM_UNK_PENALTY: f64 = 10.0;
+
+/// One normalizer step of a `tokenizer.json` `normalizer` (Sequence flattened).
+enum NormStep {
+    Nfc,
+    Nfd,
+    Nfkc,
+    Nfkd,
+    Lowercase,
+    StripAccents,
+    Strip {
+        left: bool,
+        right: bool,
+    },
+    Replace {
+        pattern: ReplacePattern,
+        content: String,
+    },
+    /// SentencePiece `Precompiled` charsmap, approximated — see
+    /// [`approximate_precompiled`].
+    Precompiled,
+}
+
+enum ReplacePattern {
+    Literal(String),
+    Regex(regex::Regex),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PrependScheme {
+    Always,
+    First,
+    Never,
+}
+
+/// Metaspace pre-tokenizer settings (`▁` word boundaries).
+struct Metaspace {
+    replacement: char,
+    prepend: PrependScheme,
+    split: bool,
+}
+
+/// SentencePiece Unigram tokenizer loaded from a HuggingFace `tokenizer.json`.
+///
+/// Pipeline (mirrors `tokenizers`): normalizer → Metaspace pre-tokenizer →
+/// Viterbi segmentation over the piece log-probabilities → post-processor
+/// framing (`<s> … </s>` for XLM-R). Unknown characters become `unk_id`
+/// (consecutive ones fused into one, like `tokenizers`), or `<0xNN>` byte
+/// pieces when the model enables `byte_fallback`.
+pub struct UnigramTokenizer {
+    pieces: HashMap<String, (i32, f64)>,
+    vocab_size: usize,
+    max_piece_chars: usize,
+    unk_id: i32,
+    unk_score: f64,
+    /// `<0x00>`..`<0xFF>` ids when `byte_fallback` is on and all 256 exist.
+    byte_ids: Option<Vec<i32>>,
+    normalizers: Vec<NormStep>,
+    whitespace_split: bool,
+    metaspace: Metaspace,
+    /// `(id, type_id)` framing before / after the sequence.
+    prefix: Vec<(i32, i32)>,
+    suffix: Vec<(i32, i32)>,
+    sequence_type_id: i32,
+}
+
+impl UnigramTokenizer {
+    /// `require_markers`: transformer inputs need the post-processor framing
+    /// (`<s>`/`</s>`); static models encode plain pieces and may lack it.
+    pub fn from_hf_json(parsed: &serde_json::Value, require_markers: bool) -> anyhow::Result<Self> {
+        let model = parsed
+            .get("model")
+            .ok_or_else(|| anyhow::anyhow!("tokenizer.json missing model object"))?;
+        let vocab = model
+            .get("vocab")
+            .and_then(|v| v.as_array())
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "Unigram tokenizer.json missing model.vocab array of [piece, score]"
+                )
+            })?;
+
+        let mut pieces: HashMap<String, (i32, f64)> = HashMap::with_capacity(vocab.len());
+        let mut max_piece_chars = 1;
+        let mut min_score = f64::INFINITY;
+        for (i, entry) in vocab.iter().enumerate() {
+            let pair = entry.as_array().filter(|a| a.len() == 2);
+            let (Some(piece), Some(score)) = (
+                pair.and_then(|a| a[0].as_str()),
+                pair.and_then(|a| a[1].as_f64()),
+            ) else {
+                anyhow::bail!("Unigram model.vocab[{i}] is not a [piece, score] pair");
+            };
+            let id = i32::try_from(i).map_err(|_| anyhow::anyhow!("Unigram vocab too large"))?;
+            max_piece_chars = max_piece_chars.max(piece.chars().count());
+            min_score = min_score.min(score);
+            // First occurrence wins, like `tokenizers`' token→id map.
+            pieces.entry(piece.to_string()).or_insert((id, score));
+        }
+        if pieces.is_empty() {
+            anyhow::bail!("Unigram model.vocab is empty");
+        }
+
+        let unk_id = match model.get("unk_id").and_then(serde_json::Value::as_i64) {
+            Some(id) if (0..vocab.len() as i64).contains(&id) => id as i32,
+            Some(id) => anyhow::bail!("Unigram unk_id {id} outside the vocabulary"),
+            None => anyhow::bail!("Unigram tokenizer.json has no unk_id"),
+        };
+
+        let byte_fallback = model
+            .get("byte_fallback")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        let byte_ids = if byte_fallback {
+            (0..=255u8)
+                .map(|b| pieces.get(&format!("<0x{b:02X}>")).map(|(id, _)| *id))
+                .collect::<Option<Vec<i32>>>()
+        } else {
+            None
+        };
+
+        let mut normalizers = Vec::new();
+        if let Some(n) = parsed.get("normalizer").filter(|n| !n.is_null()) {
+            collect_normalizers(n, &mut normalizers)?;
+        }
+
+        let (whitespace_split, metaspace) = parse_pre_tokenizer(parsed.get("pre_tokenizer"));
+
+        let lookup = |token: &str| -> Option<i32> {
+            added_token_id(parsed, token).or_else(|| pieces.get(token).map(|(id, _)| *id))
+        };
+        let (prefix, suffix, sequence_type_id) =
+            match parse_post_processor(parsed.get("post_processor"), &lookup)? {
+                Some(framing) => framing,
+                None => match (lookup("<s>"), lookup("</s>")) {
+                    // No post-processor: frame like XLM-R when its markers exist.
+                    (Some(cls), Some(sep)) => (vec![(cls, 0)], vec![(sep, 0)], 0),
+                    _ if require_markers => anyhow::bail!(
+                        "Unigram tokenizer.json has no post_processor and no <s>/</s> tokens"
+                    ),
+                    _ => (Vec::new(), Vec::new(), 0),
+                },
+            };
+
+        Ok(Self {
+            pieces,
+            vocab_size: vocab.len(),
+            max_piece_chars,
+            unk_id,
+            unk_score: min_score - UNIGRAM_UNK_PENALTY,
+            byte_ids,
+            normalizers,
+            whitespace_split,
+            metaspace,
+            prefix,
+            suffix,
+            sequence_type_id,
+        })
+    }
+
+    pub fn vocab_size(&self) -> usize {
+        self.vocab_size
+    }
+
+    /// Ids framed by the post-processor and truncated to `max_len` in total.
+    pub fn encode(&self, text: &str, max_len: usize) -> TokenizedInput {
+        let budget = max_len.saturating_sub(self.prefix.len() + self.suffix.len());
+        let body = self.piece_ids(text, budget);
+        let mut input_ids = Vec::with_capacity(body.len() + self.prefix.len() + self.suffix.len());
+        let mut token_type_ids = Vec::with_capacity(input_ids.capacity());
+        for &(id, type_id) in &self.prefix {
+            input_ids.push(id);
+            token_type_ids.push(type_id);
+        }
+        for id in body {
+            input_ids.push(id);
+            token_type_ids.push(self.sequence_type_id);
+        }
+        for &(id, type_id) in &self.suffix {
+            input_ids.push(id);
+            token_type_ids.push(type_id);
+        }
+        let len = input_ids.len();
+        TokenizedInput {
+            input_ids,
+            attention_mask: vec![1; len],
+            token_type_ids,
+        }
+    }
+
+    /// Piece ids without framing and without `unk_id` (static models).
+    pub fn encode_plain(&self, text: &str, max_tokens: usize) -> Vec<i32> {
+        let mut ids = self.piece_ids(text, usize::MAX);
+        ids.retain(|&id| id != self.unk_id);
+        ids.truncate(max_tokens);
+        ids
+    }
+
+    /// Normalize, pre-tokenize and segment `text`; stops after `limit` ids.
+    fn piece_ids(&self, text: &str, limit: usize) -> Vec<i32> {
+        let normalized = self.normalize(text);
+        let mut ids = Vec::new();
+        if limit == 0 {
+            return ids;
+        }
+        let sections: Vec<&str> = if self.whitespace_split {
+            normalized.split_whitespace().collect()
+        } else {
+            vec![normalized.as_str()]
+        };
+        for (i, section) in sections.into_iter().enumerate() {
+            for word in self.metaspace_words(section, i == 0) {
+                self.viterbi(&word, &mut ids);
+                if ids.len() >= limit {
+                    ids.truncate(limit);
+                    return ids;
+                }
+            }
+        }
+        ids
+    }
+
+    fn normalize(&self, text: &str) -> String {
+        use unicode_normalization::UnicodeNormalization as _;
+        let mut s = text.to_string();
+        for step in &self.normalizers {
+            s = match step {
+                NormStep::Nfc => s.nfc().collect(),
+                NormStep::Nfd => s.nfd().collect(),
+                NormStep::Nfkc => s.nfkc().collect(),
+                NormStep::Nfkd => s.nfkd().collect(),
+                NormStep::Lowercase => s.to_lowercase(),
+                NormStep::StripAccents => s
+                    .nfd()
+                    .filter(|c| !unicode_normalization::char::is_combining_mark(*c))
+                    .collect(),
+                NormStep::Strip { left, right } => {
+                    let t = if *left { s.trim_start() } else { s.as_str() };
+                    let t = if *right { t.trim_end() } else { t };
+                    t.to_string()
+                }
+                NormStep::Replace { pattern, content } => match pattern {
+                    ReplacePattern::Literal(p) if !p.is_empty() => s.replace(p.as_str(), content),
+                    ReplacePattern::Literal(_) => s,
+                    ReplacePattern::Regex(re) => re.replace_all(&s, content.as_str()).into_owned(),
+                },
+                NormStep::Precompiled => approximate_precompiled(&s),
+            };
+        }
+        s
+    }
+
+    /// Metaspace: spaces → `▁`, optional leading `▁`, and (with `split`)
+    /// one word per `▁`-started run, the `▁` merged with the next word.
+    fn metaspace_words(&self, section: &str, first_section: bool) -> Vec<String> {
+        let r = self.metaspace.replacement;
+        let mut s: String = section
+            .chars()
+            .map(|c| if c == ' ' { r } else { c })
+            .collect();
+        let prepend = match self.metaspace.prepend {
+            PrependScheme::Always => true,
+            PrependScheme::First => first_section,
+            PrependScheme::Never => false,
+        };
+        if prepend && !s.is_empty() && !s.starts_with(r) {
+            s.insert(0, r);
+        }
+        if !self.metaspace.split {
+            return if s.is_empty() { Vec::new() } else { vec![s] };
+        }
+        let mut words = Vec::new();
+        let mut current = String::new();
+        for c in s.chars() {
+            if c == r && !current.is_empty() {
+                words.push(std::mem::take(&mut current));
+            }
+            current.push(c);
+        }
+        if !current.is_empty() {
+            words.push(current);
+        }
+        words
+    }
+
+    /// Best-scoring segmentation of one word (Viterbi over the piece lattice).
+    fn viterbi(&self, word: &str, out: &mut Vec<i32>) {
+        let bounds: Vec<usize> = word
+            .char_indices()
+            .map(|(b, _)| b)
+            .chain(std::iter::once(word.len()))
+            .collect();
+        let n = bounds.len() - 1;
+        if n == 0 {
+            return;
+        }
+        // best[j] = (score, start char index, piece id or None for an unknown char)
+        let mut best: Vec<Option<(f64, usize, Option<i32>)>> = vec![None; n + 1];
+        best[0] = Some((0.0, 0, None));
+        for i in 0..n {
+            let Some((base, _, _)) = best[i] else {
+                continue;
+            };
+            let mut single_char_piece = false;
+            for j in (i + 1)..=n.min(i + self.max_piece_chars) {
+                let Some(&(id, score)) = self.pieces.get(&word[bounds[i]..bounds[j]]) else {
+                    continue;
+                };
+                if j == i + 1 {
+                    single_char_piece = true;
+                }
+                let candidate = base + score;
+                if best[j].is_none_or(|(s, _, _)| candidate > s) {
+                    best[j] = Some((candidate, i, Some(id)));
+                }
+            }
+            if !single_char_piece {
+                let candidate = base + self.unk_score;
+                if best[i + 1].is_none_or(|(s, _, _)| candidate > s) {
+                    best[i + 1] = Some((candidate, i, None));
+                }
+            }
+        }
+
+        let mut path: Vec<(usize, usize, Option<i32>)> = Vec::new();
+        let mut j = n;
+        while j > 0 {
+            let Some((_, i, id)) = best[j] else {
+                // Unreachable: every position has at least the unknown edge.
+                return;
+            };
+            path.push((i, j, id));
+            j = i;
+        }
+        path.reverse();
+
+        let mut previous_unk = false;
+        for (i, j, id) in path {
+            match id {
+                Some(id) if id != self.unk_id => {
+                    out.push(id);
+                    previous_unk = false;
+                }
+                _ => {
+                    if let Some(bytes) = &self.byte_ids {
+                        out.extend(
+                            word[bounds[i]..bounds[j]]
+                                .bytes()
+                                .map(|b| bytes[usize::from(b)]),
+                        );
+                        previous_unk = false;
+                    } else if !previous_unk {
+                        out.push(self.unk_id);
+                        previous_unk = true;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Approximation of SentencePiece's `Precompiled` charsmap (the `nmt_nfkc`
+/// map shipped by XLM-R and most multilingual models): Unicode NFKC, every
+/// whitespace character mapped to an ASCII space, other control characters
+/// dropped. The real charsmap is a trie of explicit replacements that is
+/// mostly NFKC; rare characters it maps differently can tokenize differently.
+fn approximate_precompiled(s: &str) -> String {
+    use unicode_normalization::UnicodeNormalization as _;
+    s.nfkc()
+        .filter_map(|c| {
+            if c.is_whitespace() {
+                Some(' ')
+            } else if c.is_control() {
+                None
+            } else {
+                Some(c)
+            }
+        })
+        .collect()
+}
+
+fn collect_normalizers(n: &serde_json::Value, out: &mut Vec<NormStep>) -> anyhow::Result<()> {
+    let ty = n.get("type").and_then(|t| t.as_str()).unwrap_or("");
+    let flag = |key: &str, default: bool| {
+        n.get(key)
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(default)
+    };
+    match ty {
+        "Sequence" => {
+            for child in n
+                .get("normalizers")
+                .and_then(|v| v.as_array())
+                .into_iter()
+                .flatten()
+            {
+                collect_normalizers(child, out)?;
+            }
+        }
+        "NFC" => out.push(NormStep::Nfc),
+        "NFD" => out.push(NormStep::Nfd),
+        "NFKC" => out.push(NormStep::Nfkc),
+        "NFKD" => out.push(NormStep::Nfkd),
+        "Lowercase" => out.push(NormStep::Lowercase),
+        "StripAccents" => out.push(NormStep::StripAccents),
+        "Strip" => out.push(NormStep::Strip {
+            left: flag("strip_left", true),
+            right: flag("strip_right", true),
+        }),
+        "Precompiled" => out.push(NormStep::Precompiled),
+        "Replace" => {
+            let content = n
+                .get("content")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let pattern = n.get("pattern");
+            let pattern = if let Some(lit) = pattern
+                .and_then(|p| p.get("String"))
+                .and_then(|v| v.as_str())
+            {
+                ReplacePattern::Literal(lit.to_string())
+            } else if let Some(re) = pattern
+                .and_then(|p| p.get("Regex"))
+                .and_then(|v| v.as_str())
+            {
+                ReplacePattern::Regex(
+                    regex::Regex::new(re)
+                        .map_err(|e| anyhow::anyhow!("tokenizer.json Replace regex {re:?}: {e}"))?,
+                )
+            } else {
+                anyhow::bail!("tokenizer.json Replace normalizer without a pattern");
+            };
+            out.push(NormStep::Replace { pattern, content });
+        }
+        other => tracing::warn!(
+            normalizer = other,
+            "Unigram tokenizer.json: unsupported normalizer ignored"
+        ),
+    }
+    Ok(())
+}
+
+/// `(whitespace_split, metaspace)` from `pre_tokenizer`. Without a Metaspace
+/// entry, SentencePiece defaults apply (`▁`, always prepend, split).
+fn parse_pre_tokenizer(p: Option<&serde_json::Value>) -> (bool, Metaspace) {
+    let mut whitespace_split = false;
+    let mut metaspace = Metaspace {
+        replacement: '\u{2581}',
+        prepend: PrependScheme::Always,
+        split: true,
+    };
+    let mut stack: Vec<&serde_json::Value> = p.into_iter().collect();
+    while let Some(v) = stack.pop() {
+        match v.get("type").and_then(|t| t.as_str()) {
+            Some("Sequence") => {
+                if let Some(children) = v.get("pretokenizers").and_then(|c| c.as_array()) {
+                    stack.extend(children.iter());
+                }
+            }
+            Some("WhitespaceSplit" | "Whitespace") => whitespace_split = true,
+            Some("Metaspace") => {
+                if let Some(c) = v
+                    .get("replacement")
+                    .and_then(|r| r.as_str())
+                    .and_then(|r| r.chars().next())
+                {
+                    metaspace.replacement = c;
+                }
+                metaspace.prepend = match v.get("prepend_scheme").and_then(|s| s.as_str()) {
+                    Some("first") => PrependScheme::First,
+                    Some("never") => PrependScheme::Never,
+                    Some(_) => PrependScheme::Always,
+                    None => match v
+                        .get("add_prefix_space")
+                        .and_then(serde_json::Value::as_bool)
+                    {
+                        Some(false) => PrependScheme::Never,
+                        _ => PrependScheme::Always,
+                    },
+                };
+                metaspace.split = v
+                    .get("split")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(true);
+            }
+            Some(other) => tracing::warn!(
+                pre_tokenizer = other,
+                "Unigram tokenizer.json: unsupported pre_tokenizer ignored"
+            ),
+            None => {}
+        }
+    }
+    (whitespace_split, metaspace)
+}
+
+/// Id of `token` among `added_tokens`.
+fn added_token_id(parsed: &serde_json::Value, token: &str) -> Option<i32> {
+    parsed
+        .get("added_tokens")?
+        .as_array()?
+        .iter()
+        .find(|t| t.get("content").and_then(|c| c.as_str()) == Some(token))?
+        .get("id")?
+        .as_i64()
+        .and_then(|id| i32::try_from(id).ok())
+}
+
+type Framing = (Vec<(i32, i32)>, Vec<(i32, i32)>, i32);
+
+/// Single-sequence framing from `post_processor`: TemplateProcessing,
+/// RobertaProcessing / BertProcessing, or the first of those in a Sequence.
+/// `Ok(None)` when there is no usable post-processor.
+fn parse_post_processor(
+    p: Option<&serde_json::Value>,
+    lookup: &dyn Fn(&str) -> Option<i32>,
+) -> anyhow::Result<Option<Framing>> {
+    let Some(p) = p.filter(|p| !p.is_null()) else {
+        return Ok(None);
+    };
+    match p.get("type").and_then(|t| t.as_str()) {
+        Some("Sequence") => {
+            for child in p
+                .get("processors")
+                .and_then(|c| c.as_array())
+                .into_iter()
+                .flatten()
+            {
+                if let Some(framing) = parse_post_processor(Some(child), lookup)? {
+                    return Ok(Some(framing));
+                }
+            }
+            Ok(None)
+        }
+        Some("RobertaProcessing" | "BertProcessing") => {
+            let marker = |key: &str| -> anyhow::Result<i32> {
+                p.get(key)
+                    .and_then(|v| v.as_array())
+                    .and_then(|a| a.get(1))
+                    .and_then(serde_json::Value::as_i64)
+                    .and_then(|id| i32::try_from(id).ok())
+                    .ok_or_else(|| anyhow::anyhow!("tokenizer.json post_processor missing {key}"))
+            };
+            Ok(Some((
+                vec![(marker("cls")?, 0)],
+                vec![(marker("sep")?, 0)],
+                0,
+            )))
+        }
+        Some("TemplateProcessing") => {
+            let single = p
+                .get("single")
+                .and_then(|s| s.as_array())
+                .ok_or_else(|| anyhow::anyhow!("TemplateProcessing without a single template"))?;
+            let specials = p.get("special_tokens");
+            let (mut prefix, mut suffix) = (Vec::new(), Vec::new());
+            let mut sequence_type_id = None;
+            for item in single {
+                let type_id = |v: &serde_json::Value| {
+                    v.get("type_id")
+                        .and_then(serde_json::Value::as_i64)
+                        .and_then(|t| i32::try_from(t).ok())
+                        .unwrap_or(0)
+                };
+                if let Some(seq) = item.get("Sequence") {
+                    sequence_type_id = Some(type_id(seq));
+                } else if let Some(special) = item.get("SpecialToken") {
+                    let name = special.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                    let ids: Vec<i32> = match specials
+                        .and_then(|s| s.get(name))
+                        .and_then(|s| s.get("ids"))
+                        .and_then(|ids| ids.as_array())
+                    {
+                        Some(ids) => ids
+                            .iter()
+                            .filter_map(serde_json::Value::as_i64)
+                            .filter_map(|id| i32::try_from(id).ok())
+                            .collect(),
+                        None => lookup(name).into_iter().collect(),
+                    };
+                    if ids.is_empty() {
+                        anyhow::bail!("TemplateProcessing special token {name:?} has no id");
+                    }
+                    let target = if sequence_type_id.is_some() {
+                        &mut suffix
+                    } else {
+                        &mut prefix
+                    };
+                    target.extend(ids.into_iter().map(|id| (id, type_id(special))));
+                }
+            }
+            Ok(Some((prefix, suffix, sequence_type_id.unwrap_or(0))))
+        }
+        _ => Ok(None),
     }
 }
 
@@ -571,5 +1208,118 @@ mod tests {
             let found = &tok.encode_plain("", 64);
             assert!(found.is_empty(), "{found:?}");
         }
+    }
+
+    /// A tiny XLM-R-shaped Unigram `tokenizer.json`: SentencePiece pieces with
+    /// log-probability scores, the Precompiled + whitespace-collapse
+    /// normalizer, Metaspace and `<s> … </s>` TemplateProcessing.
+    const UNIGRAM_FIXTURE: &str = r#"{
+        "version": "1.0",
+        "added_tokens": [
+            {"id": 0, "content": "<s>", "special": true},
+            {"id": 1, "content": "<pad>", "special": true},
+            {"id": 2, "content": "</s>", "special": true},
+            {"id": 3, "content": "<unk>", "special": true},
+            {"id": 16, "content": "<mask>", "special": true}
+        ],
+        "normalizer": {"type": "Sequence", "normalizers": [
+            {"type": "Precompiled", "precompiled_charsmap": "AAAA"},
+            {"type": "Replace", "pattern": {"Regex": " {2,}"}, "content": " "}
+        ]},
+        "pre_tokenizer": {"type": "Metaspace", "replacement": "▁",
+                          "prepend_scheme": "always", "split": true},
+        "post_processor": {
+            "type": "TemplateProcessing",
+            "single": [
+                {"SpecialToken": {"id": "<s>", "type_id": 0}},
+                {"Sequence": {"id": "A", "type_id": 0}},
+                {"SpecialToken": {"id": "</s>", "type_id": 0}}
+            ],
+            "pair": [],
+            "special_tokens": {
+                "<s>": {"id": "<s>", "ids": [0], "tokens": ["<s>"]},
+                "</s>": {"id": "</s>", "ids": [2], "tokens": ["</s>"]}
+            }
+        },
+        "model": {
+            "type": "Unigram",
+            "unk_id": 3,
+            "vocab": [
+                ["<s>", 0.0], ["<pad>", 0.0], ["</s>", 0.0], ["<unk>", 0.0],
+                ["▁", -2.0], ["▁Grüße", -3.0], ["▁aus", -2.5],
+                ["▁Zürich", -4.0], ["▁Zü", -5.0], ["rich", -5.0],
+                ["▁Gr", -6.0], ["ü", -4.0], ["ße", -6.0], ["ö", -3.5],
+                ["▁sch", -4.0], ["ön", -4.5], ["<mask>", 0.0]
+            ]
+        }
+    }"#;
+
+    fn unigram_fixture() -> HfTokenizerWrapper {
+        HfTokenizerWrapper::from_json(UNIGRAM_FIXTURE, true).unwrap()
+    }
+
+    /// German umlauts through the whole Unigram pipeline: NFKC composes the
+    /// decomposed `u + U+0308`, the double space collapses, Viterbi prefers the
+    /// whole-word piece `▁Zürich` (-4) over `▁Zü` + `rich` (-10), unknown
+    /// punctuation becomes `<unk>`, and the template frames `<s> … </s>`.
+    #[test]
+    fn unigram_encodes_german_umlauts() {
+        let tok = unigram_fixture();
+        let input = tok.encode("Gru\u{308}ße  aus Zürich, schön!", 512);
+        assert_eq!(input.input_ids, vec![0, 5, 6, 7, 3, 14, 15, 3, 2]);
+        assert!(input.attention_mask.iter().all(|&m| m == 1));
+        assert!(input.token_type_ids.iter().all(|&t| t == 0));
+        assert_eq!(tok.vocab_size(), 17);
+    }
+
+    #[test]
+    fn unigram_fuses_consecutive_unknowns_and_truncates_inside_framing() {
+        let tok = unigram_fixture();
+        // "!?" are two unknown chars in one word: one fused <unk>.
+        assert_eq!(tok.encode("aus!?", 512).input_ids, vec![0, 6, 3, 2]);
+        // max_len counts the framing; </s> survives truncation.
+        assert_eq!(tok.encode("aus aus aus aus", 4).input_ids, vec![0, 6, 6, 2]);
+        assert_eq!(tok.encode("", 512).input_ids, vec![0, 2]);
+        // Static/plain encoding: no framing, no <unk>.
+        assert_eq!(tok.encode_plain("Grüße, aus", 64), vec![5, 6]);
+    }
+
+    /// Older exports: RobertaProcessing + `add_prefix_space`, no normalizer,
+    /// and `byte_fallback` pieces for characters outside the vocabulary.
+    #[test]
+    fn unigram_roberta_processing_and_byte_fallback() {
+        let mut vocab = vec![
+            r#"["<s>", 0.0]"#.to_string(),
+            r#"["<pad>", 0.0]"#.to_string(),
+            r#"["</s>", 0.0]"#.to_string(),
+            r#"["<unk>", 0.0]"#.to_string(),
+            r#"["▁ä", -1.0]"#.to_string(),
+        ];
+        vocab.extend((0..=255u8).map(|b| format!(r#"["<0x{b:02X}>", -8.0]"#)));
+        let json = format!(
+            r#"{{"pre_tokenizer": {{"type": "Metaspace", "replacement": "▁", "add_prefix_space": true}},
+                "post_processor": {{"type": "RobertaProcessing", "sep": ["</s>", 2], "cls": ["<s>", 0]}},
+                "model": {{"type": "Unigram", "unk_id": 3, "byte_fallback": true, "vocab": [{}]}}}}"#,
+            vocab.join(",")
+        );
+        let tok = HfTokenizerWrapper::from_json(&json, true).unwrap();
+        // "▁äß": ▁ä is a piece, ß (0xC3 0x9F) falls back to its UTF-8 bytes.
+        assert_eq!(
+            tok.encode("äß", 512).input_ids,
+            vec![0, 4, 5 + 0xC3, 5 + 0x9F, 2]
+        );
+    }
+
+    #[test]
+    fn unigram_rejects_malformed_vocab() {
+        let missing_unk = r#"{"model": {"type": "Unigram", "vocab": [["a", -1.0]]}}"#;
+        assert!(HfTokenizerWrapper::from_json(missing_unk, false).is_err());
+        let object_vocab = r#"{"model": {"type": "Unigram", "unk_id": 0, "vocab": {"a": 0}}}"#;
+        assert!(HfTokenizerWrapper::from_json(object_vocab, false).is_err());
+        // Transformer framing needs markers: no post-processor and no <s>/</s>.
+        let no_markers =
+            r#"{"model": {"type": "Unigram", "unk_id": 0, "vocab": [["<unk>", 0.0]]}}"#;
+        assert!(HfTokenizerWrapper::from_json(no_markers, true).is_err());
+        assert!(HfTokenizerWrapper::from_json(no_markers, false).is_ok());
     }
 }

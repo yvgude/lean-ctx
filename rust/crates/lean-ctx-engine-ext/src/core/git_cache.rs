@@ -84,7 +84,7 @@ pub fn git_cached(args: &[&str], cwd: &str, ttl: Duration) -> Option<String> {
         return Some(cached.to_string());
     }
 
-    let output = std::process::Command::new("git")
+    let output = lean_ctx::core::git::command_for(args)
         .args(args)
         .current_dir(cwd)
         .output()

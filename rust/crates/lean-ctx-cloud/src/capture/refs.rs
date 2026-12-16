@@ -6,7 +6,6 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 /// A parsed reference.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -214,7 +213,7 @@ impl Checkout {
     }
 
     fn git(&self, args: &[&str]) -> Option<Vec<u8>> {
-        let out = Command::new("git")
+        let out = lean_ctx::core::git::command_for(args)
             .arg("-C")
             .arg(&self.root)
             .args(args)

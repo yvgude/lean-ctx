@@ -346,7 +346,7 @@ fn open_store() -> Result<Store, Failure> {
 
 /// `git -C <dir> <args>`: its trimmed stdout, or its stderr as the error.
 pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
-    let output = Command::new("git")
+    let output = lean_ctx::core::git::command_for(args)
         .arg("-C")
         .arg(dir)
         .args(args)

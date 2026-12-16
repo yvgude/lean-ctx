@@ -25,7 +25,7 @@ detects the mismatch automatically — no manual steps).
 | File | Purpose |
 |---|---|
 | `onnx/model.onnx` | The ONNX export of the encoder |
-| `tokenizer.json` | HuggingFace fast-tokenizer config (WordPiece/BPE) |
+| `tokenizer.json` | HuggingFace fast-tokenizer config (WordPiece, BPE or SentencePiece Unigram) |
 
 Most `sentence-transformers`-compatible repos already publish both (look for the
 `onnx/` folder on the model page). If yours doesn't, export it once:
@@ -53,6 +53,60 @@ hf:<org>/<repo>[@<revision>]
 model = "hf:org/repo@v1.2"
 dimensions = 1024   # optional fallback, probed value wins
 ```
+
+## Multilingual SentencePiece models (Unigram)
+
+XLM-R based models — `paraphrase-multilingual-*`, `multilingual-e5-*`, `bge-m3` — ship a
+`tokenizer.json` with `model.type = "Unigram"`. lean-ctx segments those with its own
+Viterbi tokenizer over the piece scores, honouring the file's normalizer, Metaspace
+pre-tokenizer (`▁`, `prepend_scheme` / `add_prefix_space`) and post-processor framing
+(`<s> … </s>`). One approximation: SentencePiece's `Precompiled` character map is
+replaced by Unicode NFKC plus mapping every whitespace character to a space and dropping
+control characters; rare characters the real map treats differently can tokenize
+differently from Python `tokenizers`.
+
+## Query and document prefixes
+
+Some models are trained with instruction prefixes — e5 expects `query: ` on searches and
+`passage: ` on indexed text. Set them per shell:
+
+```bash
+export LEAN_CTX_EMBEDDING_MODEL="hf:intfloat/multilingual-e5-small@<commit>"
+export LEAN_CTX_EMBEDDING_QUERY_PREFIX="query: "
+export LEAN_CTX_EMBEDDING_DOC_PREFIX="passage: "
+```
+
+| Variable | Applied to | Default |
+|---|---|---|
+| `LEAN_CTX_EMBEDDING_QUERY_PREFIX` | search queries | the model's built-in prefix (none for `hf:` models) |
+| `LEAN_CTX_EMBEDDING_DOC_PREFIX` | indexed code chunks | the model's built-in prefix (none for `hf:` models) |
+
+Unset or empty means no change. A prefix that differs from the model's built-in one is
+recorded in the vector index's model id, so changing it re-indexes once on the next build
+or search, like a model switch.
+
+### Pooling and external ONNX data
+
+lean-ctx mean-pools token states by default (sentence-transformers style). Models trained
+with CLS pooling, such as `BAAI/bge-m3`, need the first token instead. Large ONNX exports
+keep their weights in separate files next to `model.onnx`; list them so they are
+downloaded and pinned in `model.lock.json` too:
+
+```bash
+export LEAN_CTX_EMBEDDING_MODEL="hf:BAAI/bge-m3@<commit>"
+export LEAN_CTX_EMBEDDING_POOLING=cls
+export LEAN_CTX_EMBEDDING_EXTRA_FILES="onnx/model.onnx_data,onnx/Constant_7_attr__value"
+```
+
+| Variable | Effect | Default |
+|---|---|---|
+| `LEAN_CTX_EMBEDDING_POOLING` | `mean` or `cls`; other values are ignored | `mean` |
+| `LEAN_CTX_EMBEDDING_EXTRA_FILES` | comma-separated repo paths, stored under their file name next to `model.onnx` | none |
+
+A pooling that differs from the model's built-in one is part of the index identity, so
+switching it re-indexes once. Repo paths that are absolute or contain `..` are ignored.
+Missing extra files are fetched on the next load and added to `model.lock.json`; files
+already on disk are used as they are.
 
 ## Static embeddings: model2vec (GL #452)
 
@@ -108,7 +162,7 @@ To intentionally accept new upstream content: delete the model directory (or jus
 |---|---|---|
 | `Unknown embedding model 'hf:…'` | Typo in repo id (must be exactly `org/repo`) | Check the repo URL on huggingface.co |
 | `Download … returned HTTP 404` | Repo has no `onnx/model.onnx` at that revision | Export with `optimum-cli` (see above) or pick a repo with an ONNX export |
-| `Failed to load tokenizer.json` | Repo ships no fast-tokenizer config or uses an unsupported model type | Re-export the tokenizer (`AutoTokenizer.from_pretrained(...).save_pretrained()` writes `tokenizer.json`) |
+| `Failed to load tokenizer.json` | Repo ships no fast-tokenizer config or uses an unsupported model type (`lean-ctx index build-semantic` exits non-zero) | Re-export the tokenizer (`AutoTokenizer.from_pretrained(...).save_pretrained()` writes `tokenizer.json`) |
 | `SHA-256 mismatch` | Upstream changed bytes under the same revision | Verify upstream intent, then delete `model.lock.json` to re-pin |
 | Search results look wrong after switch | Old index still loading in a long-running daemon | `lean-ctx restart` — the re-index happens on the next search |
 

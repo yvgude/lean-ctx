@@ -90,6 +90,14 @@ fn canonicalize_bounded_in(
 ) -> PathBuf {
     use super::io_health;
 
+    // A source scan reaches every candidate through its own direct, unbounded
+    // syscalls (walk, `openat`, read) right after this check, so a hanging
+    // mount would stall the scan there in any case. The pool hand-off only
+    // added a thread round trip per source, about a third of a scan's time.
+    if super::scan_memo::active() {
+        return resolve(path);
+    }
+
     let path_str = path.to_string_lossy();
     if io_health::is_slow_mount(&path_str) && io_health::recent_freeze_count() > 0 {
         return resolve(path);

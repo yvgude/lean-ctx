@@ -46,6 +46,23 @@ pub struct HybridConfig {
     /// explicit `mode=dense` query still forces dense regardless.
     #[serde(default = "default_dense_enabled")]
     pub dense_enabled: bool,
+    /// How the BM25 and dense rankings are merged. `rrf` (default) sums
+    /// reciprocal ranks and then reranks. `interleave` alternates the two
+    /// lists (BM25 #1, dense #1, BM25 #2, …) and keeps the first chunk of each
+    /// file; it skips the post-fusion boosts, so a strong hit of one retriever
+    /// cannot be buried by weak overlap in the other. Suited to small corpora
+    /// (a few hundred chunks) where nearly every chunk lands in both lists.
+    #[serde(default)]
+    pub fusion: FusionMode,
+}
+
+/// Merge strategy for hybrid search (`[search] fusion`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FusionMode {
+    #[default]
+    Rrf,
+    Interleave,
 }
 
 fn default_splade_weight() -> f64 {
@@ -65,6 +82,7 @@ impl Default for HybridConfig {
             dense_candidates: 75,
             splade_weight: 0.5,
             dense_enabled: true,
+            fusion: FusionMode::Rrf,
         }
     }
 }
@@ -87,6 +105,9 @@ pub fn reciprocal_rank_fusion(
     top_k: usize,
     graph_file_ranks: Option<&HashMap<String, usize>>,
 ) -> Vec<HybridResult> {
+    if config.fusion == FusionMode::Interleave {
+        return interleave_fusion(bm25_results, dense_results, top_k);
+    }
     let mut scores: HashMap<String, HybridResult> = HashMap::new();
 
     for (rank, result) in bm25_results.iter().enumerate() {
@@ -150,6 +171,75 @@ pub fn reciprocal_rank_fusion(
     });
     results.truncate(top_k);
     results
+}
+
+/// Alternate the BM25 and dense rankings, keeping the first chunk per file.
+///
+/// The score is a strictly decreasing position score so later stages that
+/// sort by `rrf_score` keep the interleaved order.
+fn interleave_fusion(
+    bm25_results: &[SearchResult],
+    dense_results: &[DenseSearchResult],
+    top_k: usize,
+) -> Vec<HybridResult> {
+    // Collapse each ranking to its first chunk per file first, so a file with
+    // many matching chunks takes one turn, not several.
+    fn first_per_file<T>(items: &[T], file: impl Fn(&T) -> &str) -> Vec<(usize, &T)> {
+        let mut seen = std::collections::HashSet::new();
+        items
+            .iter()
+            .enumerate()
+            .filter(|(_, it)| seen.insert(file(it).to_string()))
+            .collect()
+    }
+    let bm25 = first_per_file(bm25_results, |r| r.file_path.as_str());
+    let dense = first_per_file(dense_results, |r| r.file_path.as_str());
+
+    let mut out: Vec<HybridResult> = Vec::new();
+    let mut by_file: HashMap<String, usize> = HashMap::new();
+    for turn in 0..bm25.len().max(dense.len()) {
+        if let Some(&(rank, r)) = bm25.get(turn) {
+            if let Some(&i) = by_file.get(&r.file_path) {
+                out[i].bm25_rank.get_or_insert(rank + 1);
+                out[i].bm25_score.get_or_insert(r.score);
+            } else {
+                by_file.insert(r.file_path.clone(), out.len());
+                let mut h = HybridResult::from_bm25(r.clone());
+                h.bm25_rank = Some(rank + 1);
+                out.push(h);
+            }
+        }
+        if let Some(&(rank, r)) = dense.get(turn) {
+            if let Some(&i) = by_file.get(&r.file_path) {
+                out[i].dense_rank.get_or_insert(rank + 1);
+                out[i].dense_score.get_or_insert(r.similarity);
+            } else {
+                by_file.insert(r.file_path.clone(), out.len());
+                out.push(HybridResult {
+                    file_path: r.file_path.clone(),
+                    symbol_name: r.symbol_name.clone(),
+                    kind: r.kind.clone(),
+                    start_line: r.start_line,
+                    end_line: r.end_line,
+                    snippet: r.snippet.clone(),
+                    rrf_score: 0.0,
+                    bm25_score: None,
+                    dense_score: Some(r.similarity),
+                    bm25_rank: None,
+                    dense_rank: Some(rank + 1),
+                });
+            }
+        }
+        if out.len() >= top_k {
+            break;
+        }
+    }
+    out.truncate(top_k);
+    let n = out.len() as f64;
+    for (i, h) in out.iter_mut().enumerate() {
+        h.rrf_score = (n - i as f64) / (n + 1.0) / (RRF_K + 1.0);
+    }
+    out
 }
 
 /// Run hybrid search: BM25 + dense retrieval with RRF fusion + post-RRF reranking.
@@ -238,7 +328,11 @@ fn hybrid_search_pinned(
         )
     };
 
-    super::search_reranking::rerank_pipeline(&mut results, query, top_k);
+    if config.fusion == FusionMode::Interleave {
+        results.truncate(top_k);
+    } else {
+        super::search_reranking::rerank_pipeline(&mut results, query, top_k);
+    }
     results
 }
 
@@ -664,5 +758,77 @@ mod tests {
             neighbor.rrf_score > weak.rrf_score,
             "graph neighbor should outrank when it gets a third RRF signal"
         );
+    }
+
+    #[test]
+    fn interleave_alternates_lists_and_keeps_one_chunk_per_file() {
+        let bm25 = vec![
+            make_bm25_result("a.md", "a1", 1, 9.0),
+            make_bm25_result("b.md", "b1", 1, 8.0),
+            make_bm25_result("a.md", "a2", 20, 7.0),
+        ];
+        let dense = vec![
+            make_dense_result("c.md", "c1", 1, 0.9),
+            make_dense_result("a.md", "a3", 40, 0.8),
+            make_dense_result("d.md", "d1", 1, 0.7),
+        ];
+        let config = HybridConfig {
+            fusion: FusionMode::Interleave,
+            ..Default::default()
+        };
+        let results = reciprocal_rank_fusion(&bm25, &dense, &config, 10, None);
+        let files: Vec<&str> = results.iter().map(|r| r.file_path.as_str()).collect();
+        assert_eq!(files, vec!["a.md", "c.md", "b.md", "d.md"]);
+        assert_eq!(results[0].symbol_name, "a1");
+        assert_eq!(results[0].dense_rank, Some(2));
+        assert!(results.windows(2).all(|w| w[0].rrf_score > w[1].rrf_score));
+    }
+
+    #[test]
+    fn interleave_gives_a_many_chunk_file_one_turn() {
+        let bm25 = vec![
+            make_bm25_result("a.md", "a1", 1, 9.0),
+            make_bm25_result("a.md", "a2", 10, 8.0),
+            make_bm25_result("a.md", "a3", 20, 7.0),
+            make_bm25_result("b.md", "b1", 1, 6.0),
+        ];
+        let dense = vec![
+            make_dense_result("a.md", "a4", 30, 0.9),
+            make_dense_result("c.md", "c1", 1, 0.8),
+        ];
+        let config = HybridConfig {
+            fusion: FusionMode::Interleave,
+            ..Default::default()
+        };
+        let results = reciprocal_rank_fusion(&bm25, &dense, &config, 10, None);
+        let files: Vec<&str> = results.iter().map(|r| r.file_path.as_str()).collect();
+        assert_eq!(files, vec!["a.md", "b.md", "c.md"]);
+        assert_eq!(results[1].bm25_rank, Some(4));
+    }
+
+    #[test]
+    fn interleave_honours_top_k_and_empty_lists() {
+        let dense = vec![
+            make_dense_result("x.md", "x", 1, 0.9),
+            make_dense_result("y.md", "y", 1, 0.8),
+        ];
+        let config = HybridConfig {
+            fusion: FusionMode::Interleave,
+            ..Default::default()
+        };
+        let results = reciprocal_rank_fusion(&[], &dense, &config, 1, None);
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].file_path, "x.md");
+        assert!(reciprocal_rank_fusion(&[], &[], &config, 5, None).is_empty());
+    }
+
+    #[test]
+    fn fusion_mode_parses_from_config_and_defaults_to_rrf() {
+        let c: HybridConfig = toml::from_str(
+            "bm25_weight = 1.0\ndense_weight = 1.0\nbm25_candidates = 75\ndense_candidates = 75\nfusion = \"interleave\"\n",
+        )
+        .expect("parse");
+        assert_eq!(c.fusion, FusionMode::Interleave);
+        assert_eq!(HybridConfig::default().fusion, FusionMode::Rrf);
     }
 }
