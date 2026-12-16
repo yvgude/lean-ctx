@@ -39,19 +39,23 @@ fn parallel_admitted_chunks(
     admitted: &[(&str, String)],
 ) -> Vec<(usize, Option<Result<ChunkedFile, String>>)> {
     use rayon::prelude::*;
+    // The workers chunk on the call's behalf (pz21 §1.5 4a), as in build.rs.
+    let carried = crate::core::context_admission::capture::carry();
     admitted
         .par_iter()
         .map(|(path, content)| {
-            let full_allowance =
-                (64 * 1024 * 1024usize).min(content.len().saturating_mul(5).max(64 * 1024));
-            if crate::core::memory_guard::abort_requested() {
-                return (full_allowance, None);
-            }
-            let mut bytes = full_allowance;
-            let mut count = FILE_CHUNK_COUNT;
-            let result = extract_sorted_chunks(path, content, &mut bytes, &mut count)
-                .map(|chunks| (chunks, full_allowance - bytes, FILE_CHUNK_COUNT - count));
-            (full_allowance, Some(result))
+            carried.enter(|| {
+                let full_allowance =
+                    (64 * 1024 * 1024usize).min(content.len().saturating_mul(5).max(64 * 1024));
+                if crate::core::memory_guard::abort_requested() {
+                    return (full_allowance, None);
+                }
+                let mut bytes = full_allowance;
+                let mut count = FILE_CHUNK_COUNT;
+                let result = extract_sorted_chunks(path, content, &mut bytes, &mut count)
+                    .map(|chunks| (chunks, full_allowance - bytes, FILE_CHUNK_COUNT - count));
+                (full_allowance, Some(result))
+            })
         })
         .collect()
 }

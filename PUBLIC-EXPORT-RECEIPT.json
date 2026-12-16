@@ -27491,11 +27491,11 @@
    "size": 11612
   },
   {
-   "blob": "c8a1d2a8d9f34c41f1295680fc564a9125990c9e",
+   "blob": "5fc7a34caa346f4303991ffe59963b0fbf934108",
    "mode": "100644",
    "path": "rust/src/core/bm25_index/admitted_build.rs",
-   "sha256": "c1c5ccb53a2dd67690307c60d8d94764cc0b4a53621814b474b6844bcbecaf1f",
-   "size": 7694
+   "sha256": "f826a330b8b144d197756246dfc275754b86f2712c270a2d40ae1ea5c17b1efc",
+   "size": 7927
   },
   {
    "blob": "01c8d6fa77e637b5ce143ac862f4b920e558281b",
@@ -39774,7 +39774,7 @@
  ],
  "manifest_sha256": "16c59383866c4e40d752f179dcef06821ab0366012078b0ceedb70cdcff87028",
  "schema": 1,
- "source_commit": "7010fe8cb86ab802937dafb25f94bd8a802ce0ed",
+ "source_commit": "ecdc0b7f3cbd3e167db52c3265efec7075d4beac",
  "tool_sha256": "86ea08dc440cce975409b9f805c74bf5beb402284f3200800381def3714c8f3c",
- "tree_sha256": "4340ba48f5e1320b629a8e8b2475f7131d7b56f257edbf8f55bee5a414b316b6"
+ "tree_sha256": "65b7976ddb7df211cd8636e632b9cee810c374ddd2f507ab377c19f8d9e4df71"
 }
