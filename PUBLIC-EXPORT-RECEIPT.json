@@ -18069,11 +18069,11 @@
    "size": 23432
   },
   {
-   "blob": "9b230f5782a882baa35c04eca8d3888c42939560",
+   "blob": "58a7aba27eeae74f9b701044e4cb2d1c2b7f5298",
    "mode": "100644",
    "path": "rust/crates/lean-ctx-server/src/tools/ctx_semantic_search/glossary_tests.rs",
-   "sha256": "63b40f55ba4eac6a0c54e352aa419cd472b223ae521cf6609ab0d37c3ac82ff3",
-   "size": 12725
+   "sha256": "b5291047650360e8d0057bfcd9000d3d3b04b8d2a78bf1c6a0902824aa9b1b3d",
+   "size": 13474
   },
   {
    "blob": "c04a2b8d11531c732b28fd2b13dc94c5f5f4eace",
@@ -39865,7 +39865,7 @@
  ],
  "manifest_sha256": "cacada52d1b925f053f0ed031c1dac80c44d70b5cc71277ea2059927fb7408aa",
  "schema": 1,
- "source_commit": "ac0bfc4bb5c0bbd28620b78163df8bdd6811ba6d",
+ "source_commit": "ffeb2b9b3d6f855519752de38f4a310b2715eb14",
  "tool_sha256": "86ea08dc440cce975409b9f805c74bf5beb402284f3200800381def3714c8f3c",
- "tree_sha256": "1d9a10c51ba68129549b523dd76aedc2f34bf90efe94c2d798db6cf7c89275c2"
+ "tree_sha256": "a4a95689748fa4db106f8eec593de3f24098ff88842eab9919aea5f6bcc4b460"
 }

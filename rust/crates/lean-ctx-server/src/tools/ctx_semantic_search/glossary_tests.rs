@@ -145,6 +145,24 @@ fn search(root: &Path, query: &str, mode: Option<&str>) -> String {
     )
 }
 
+/// Builds `root`'s BM25 index and waits until it is on disk. Every mode
+/// answers "being built" while a root has no persisted index and any build of
+/// the process runs (`index_orchestrator::is_building` is global; with all
+/// features parallel tests keep builds going), so the tests search only once
+/// their own index is persisted, as an agent would retry.
+fn index_persisted(root: &Path) {
+    let text = root.to_string_lossy().into_owned();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    while lean_ctx::core::index_orchestrator::try_load_bm25_index(&text).is_none() {
+        lean_ctx::core::index_orchestrator::ensure_all_background(&text);
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the index of {text} is persisted"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
 /// The default-hybrid path (`mode` omitted with a built dense index).
 ///
 /// `default_hybrid` answers `None` while it has no persisted index for this
@@ -155,14 +173,11 @@ fn search(root: &Path, query: &str, mode: Option<&str>) -> String {
 /// whatever other projects are building.
 fn search_default_hybrid(root: &Path, query: &str) -> String {
     let filter = SearchFilter::new(None, None).expect("no filter");
-    let text = root.to_string_lossy().into_owned();
+    index_persisted(root);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
     loop {
         if let Some(out) = default_hybrid(query, root, 10, false, &filter) {
             return out;
-        }
-        if lean_ctx::core::index_orchestrator::try_load_bm25_index(&text).is_none() {
-            lean_ctx::core::index_orchestrator::ensure_all_background(&text);
         }
         assert!(
             std::time::Instant::now() < deadline,
@@ -174,6 +189,7 @@ fn search_default_hybrid(root: &Path, query: &str) -> String {
 
 /// Every path a semantic search can take, by name.
 fn every_path(root: &Path, query: &str) -> Vec<(&'static str, String)> {
+    index_persisted(root);
     vec![
         ("default", search(root, query, None)),
         ("bm25", search(root, query, Some("bm25"))),
@@ -281,6 +297,7 @@ fn local_checkout() -> (tempfile::TempDir, PathBuf) {
 }
 
 fn local_paths(root: &Path, query: &str) -> Vec<(&'static str, String)> {
+    index_persisted(root);
     vec![
         ("bm25", search(root, query, Some("bm25"))),
         ("hybrid", search(root, query, Some("hybrid"))),
