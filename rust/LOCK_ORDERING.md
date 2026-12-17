@@ -320,6 +320,8 @@ nesting is expected. Within a single tool handler, acquire at most one at a time
 | `SharedProtocol` | `mcp_stdio.rs:30` | `Arc<Mutex<Option<WireProtocol>>>` | MCP stdio wire protocol (std::sync) |
 | `SessionEntry.session` | `core/context_os/shared_sessions.rs:31` | `Arc<tokio::sync::RwLock<SessionState>>` | Shared session state across channels |
 | `RENEWED` | `core/agents/registry.rs:43` | `Mutex<BTreeSet<String>>` | Agents whose expired registration a heartbeat renewed, until reported (leaf, std::sync) |
+| `HEARTBEATS` | `core/agents/registry_throttle.rs:36` | `LazyLock<Mutex<HashMap<(PathBuf, String), Instant>>>` | When this process last persisted a tool-call heartbeat, by registry directory and agent; held only to prune, look up and insert, never while the registry file lock is held; no I/O (leaf, std::sync). Poison is recovered |
+| `CLEANED` | `core/agents/registry_throttle.rs:41` | `LazyLock<Mutex<HashMap<PathBuf, Instant>>>` | When this process last swept stale presences, by registry directory; taken under the registry file lock, held only to look up and insert, released before the sweep runs; no I/O (leaf, std::sync). Poison is recovered |
 | `SUFFIX_CACHE` | `core/agents/directives.rs:415` | `Mutex<Option<(Option<SystemTime>, String, Option<String>)>>` | Pending-directive suffix per agent, keyed by the records' mtime; held only to compare and store, no I/O under it (leaf, std::sync) |
 | `VERDICTS` | `core/knowledge/protection.rs:61` | `LazyLock<Mutex<HashMap<[u8; 32], bool>>>` | Admission verdicts of facts by content key (leaf, std::sync) |
 | `PARSED` | `core/knowledge/persist.rs:91` | `OnceLock<Mutex<HashMap<PathBuf, (Key, ProjectKnowledge)>>>` | Parsed knowledge stores by file identity (leaf, std::sync) |

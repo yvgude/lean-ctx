@@ -316,6 +316,9 @@ mod tests {
     /// command"): it queries the archive and never asks for a re-run.
     #[test]
     fn guidance_queries_the_archive_and_never_asks_for_a_re_run() {
+        // The digest names the archive path under the data dir, which other
+        // tests switch: hold the env lock so both summaries see the same one.
+        let _env_lock = crate::core::data_dir::test_env_lock();
         let skill = include_str!("../templates/SKILL.md");
         assert!(skill.contains("Do not re-run the command"), "{skill}");
         let prose = (0..400).fold(String::new(), |mut s, i| {

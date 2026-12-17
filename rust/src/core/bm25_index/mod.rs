@@ -11,6 +11,7 @@ pub use chunking::*;
 mod coordinator;
 pub mod coverage;
 mod evict;
+mod markdown;
 pub mod near_duplicate;
 // pub only for lean-ctx-engine-ext; not public API
 #[doc(hidden)]
@@ -222,7 +223,9 @@ pub(crate) const WALK_COMPLETE_KEY: &str = "\0walk-complete";
 /// 4: incremental rebuilds keep the previous index terms of unchanged files;
 ///    before, they re-tokenized the 10-line display snippet and lost every
 ///    term past it. Bumped so such indexes are rebuilt once from disk.
-pub const CHUNKER_VERSION: u32 = 4;
+/// 5: markdown files are cut at their headings (sections of at most 40 lines
+///    or 4 KiB); prose files never run the code-symbol detection.
+pub const CHUNKER_VERSION: u32 = 5;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SearchResult {

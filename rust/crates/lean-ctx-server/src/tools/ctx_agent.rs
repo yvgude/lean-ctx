@@ -443,7 +443,7 @@ pub fn register(
     let atype = agent_type.unwrap_or("unknown");
     let (role, name, warnings) = role_and_name(role, name);
     let stored = AgentRegistry::mutate_locked(|registry| {
-        registry.cleanup_stale(presence_ttl_hours());
+        registry.cleanup_stale_throttled(presence_ttl_hours());
         let agent_id =
             registry.register(atype, role.as_deref(), project_root, durable_identity_id)?;
         if let Some(name) = &name {
@@ -682,7 +682,7 @@ fn handle_action(
 
         "list" => {
             let registry = match AgentRegistry::mutate_locked(|registry| {
-                registry.cleanup_stale(presence_ttl_hours());
+                registry.cleanup_stale_throttled(presence_ttl_hours());
             }) {
                 Ok((registry, ())) => registry,
                 Err(e) => {
@@ -884,7 +884,7 @@ fn handle_action(
 
         "info" => {
             let registry = AgentRegistry::mutate_locked(|registry| {
-                registry.cleanup_stale(presence_ttl_hours());
+                registry.cleanup_stale_throttled(presence_ttl_hours());
             })
             .map(|(registry, ())| registry)
             .unwrap_or_else(|_| AgentRegistry::load_or_create());
@@ -1107,7 +1107,7 @@ fn handle_action(
 
         "sync" => {
             let registry = AgentRegistry::mutate_locked(|registry| {
-                registry.cleanup_stale(presence_ttl_hours());
+                registry.cleanup_stale_throttled(presence_ttl_hours());
             })
             .map(|(registry, ())| registry)
             .unwrap_or_else(|_| AgentRegistry::load_or_create());

@@ -145,14 +145,51 @@ fn search(root: &Path, query: &str, mode: Option<&str>) -> String {
     )
 }
 
+/// Builds `root`'s BM25 index and waits until it is on disk. Every mode
+/// answers "being built" while a root has no persisted index and any build of
+/// the process runs (`index_orchestrator::is_building` is global; with all
+/// features parallel tests keep builds going), so the tests search only once
+/// their own index is persisted, as an agent would retry.
+fn index_persisted(root: &Path) {
+    let text = root.to_string_lossy().into_owned();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    while lean_ctx::core::index_orchestrator::try_load_bm25_index(&text).is_none() {
+        lean_ctx::core::index_orchestrator::ensure_all_background(&text);
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the index of {text} is persisted"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
 /// The default-hybrid path (`mode` omitted with a built dense index).
+///
+/// `default_hybrid` answers `None` while it has no persisted index for this
+/// root and any background index build of the process runs
+/// (`index_orchestrator::is_building` is global, and with all features
+/// parallel tests keep graph/dense builds going without pause). So build this
+/// root's index first and wait until it is on disk: a persisted index answers
+/// whatever other projects are building.
 fn search_default_hybrid(root: &Path, query: &str) -> String {
     let filter = SearchFilter::new(None, None).expect("no filter");
-    default_hybrid(query, root, 10, false, &filter).expect("default hybrid answers")
+    index_persisted(root);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    loop {
+        if let Some(out) = default_hybrid(query, root, 10, false, &filter) {
+            return out;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "default hybrid answers once background builds settle"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
 }
 
 /// Every path a semantic search can take, by name.
 fn every_path(root: &Path, query: &str) -> Vec<(&'static str, String)> {
+    index_persisted(root);
     vec![
         ("default", search(root, query, None)),
         ("bm25", search(root, query, Some("bm25"))),
@@ -210,4 +247,106 @@ fn a_value_expands_to_its_key_case_insensitively() {
     let project = linked_checkout(Some(GLOSSARY));
     // `ferien` is the value of `urlaub: ferien`; the answer says "Urlaub".
     assert_finds(&project.root, "Wann darf ich in die FERIEN?", ABWESENHEIT);
+}
+
+// ─── local glossary file (`[search] glossary`) ───────────────────────────────
+
+const LOCAL_ANSWER: &str = "brains/weiterbildung.md";
+
+/// Community mode with dense off and `[search] glossary = <setting>`.
+fn community_with_glossary(
+    setting: &str,
+) -> (
+    lean_ctx::core::data_dir::IsolatedDataDir,
+    lean_ctx::core::policy::runtime::TestPolicyOverride,
+) {
+    let config = format!("[search]\ndense_enabled = false\nglossary = \"{setting}\"\n");
+    let data = lean_ctx::core::data_dir::isolated_data_dir_with(|dir| {
+        std::fs::write(dir.join("config.toml"), &config).expect("config");
+    });
+    (
+        data,
+        lean_ctx::core::policy::runtime::TestPolicyOverride::set(None),
+    )
+}
+
+/// A checkout with no vault: the answer and a local glossary file. The
+/// same glossary also lies next to the checkout, outside its root.
+fn local_checkout() -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().expect("project");
+    let outside = dir.path().canonicalize().expect("canonical parent");
+    std::fs::write(
+        outside.join("glossar.md"),
+        "| Kurs | Weiterbildung, Schulung |\n",
+    )
+    .expect("outside glossary");
+    let root = outside.join("project");
+    std::fs::create_dir_all(root.join(".git")).expect("git dir");
+    std::fs::create_dir_all(root.join("brains")).expect("brains");
+    std::fs::write(
+        root.join(LOCAL_ANSWER),
+        "# Weiterbildung\n\nFür Weiterbildung zahlen wir bis 2000 Franken im Jahr.\n",
+    )
+    .expect("answer");
+    std::fs::write(
+        root.join("brains/glossar.md"),
+        "# Glossar\n\n| Begriff | Synonyme |\n|---|---|\n| Kurs | Weiterbildung, Schulung |\n",
+    )
+    .expect("glossary");
+    (dir, root)
+}
+
+fn local_paths(root: &Path, query: &str) -> Vec<(&'static str, String)> {
+    index_persisted(root);
+    vec![
+        ("bm25", search(root, query, Some("bm25"))),
+        ("hybrid", search(root, query, Some("hybrid"))),
+        ("default-hybrid", search_default_hybrid(root, query)),
+    ]
+}
+
+/// [`local_paths`] with `/` separators: results name files with the
+/// platform's separator.
+fn local_paths_slashed(root: &Path, query: &str) -> Vec<(&'static str, String)> {
+    local_paths(root, query)
+        .into_iter()
+        .map(|(path, out)| (path, out.replace('\\', "/")))
+        .collect()
+}
+
+#[test]
+fn a_local_glossary_file_expands_every_search_path() {
+    let (_data, _community) = community_with_glossary("brains/glossar.md");
+    let (_dir, root) = local_checkout();
+    let first = local_paths_slashed(&root, KURS);
+    for (path, out) in &first {
+        assert!(
+            out.contains(LOCAL_ANSWER),
+            "{path}: {KURS} finds the answer:\n{out}"
+        );
+        let head = out.lines().next().unwrap_or_default();
+        assert!(
+            head.contains(&format!("\"{KURS}\"")),
+            "{path}: asked query shown:\n{out}"
+        );
+    }
+    assert_eq!(
+        first,
+        local_paths_slashed(&root, KURS),
+        "deterministic (#498)"
+    );
+}
+
+#[test]
+fn a_missing_or_escaping_local_glossary_expands_nothing() {
+    for setting in ["brains/missing.md", "../glossar.md", "/etc/hosts", ""] {
+        let (_data, _community) = community_with_glossary(setting);
+        let (_dir, root) = local_checkout();
+        for (path, out) in local_paths(&root, KURS) {
+            assert!(
+                !out.contains(LOCAL_ANSWER),
+                "{setting:?} {path}: no expansion, no answer:\n{out}"
+            );
+        }
+    }
 }

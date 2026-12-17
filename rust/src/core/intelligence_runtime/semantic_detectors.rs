@@ -746,6 +746,9 @@ mod tests {
     /// check is not what kept the stage away.
     #[test]
     fn a_runtime_that_does_not_offer_the_capability_is_not_attached() {
+        // The permission check resolves the data directory; other tests
+        // point it at their own temporary directories meanwhile.
+        let _env_lock = crate::core::data_dir::test_env_lock();
         let directory = tempfile::tempdir().expect("runtime root");
         let root = std::fs::canonicalize(directory.path()).expect("canonical runtime root");
         let config = crate::core::config::Config {

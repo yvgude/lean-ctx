@@ -27,19 +27,34 @@ fn write_config(raw: &str) -> std::path::PathBuf {
     path
 }
 
+/// One command: parse the config as it is on disk now, then migrate it.
+///
 /// Windows CI refused the config replace now and then (write-refused): a
 /// scanner held the freshly written temp config longer than the one-second
 /// retry in `windows_move`. The product answer is the documented one — the
 /// interrupted journal resumes on the next command — so the helper takes that
 /// next command once.
-fn load_and_migrate(raw: &str) -> Config {
-    let mut cfg: Config = toml::from_str(raw).expect("config parses");
-    cfg.migrate_v4_config_on_disk();
+///
+/// Every run parses the file on disk, like a real command, not a copy held by
+/// the test: a load from another test thread outside the env lock (or an
+/// interrupted first attempt) may already have persisted the migration and
+/// the legacy telemetry reset. Re-parsing the pre-reset bytes then reported
+/// `enabled = false` although the file said otherwise (Windows CI, "the
+/// persisted reset applies").
+fn load_and_migrate() -> Config {
+    let mut cfg = migrate_on_disk_config();
     if cfg!(windows) && refused_by_a_transient_write_error() {
         std::thread::sleep(std::time::Duration::from_secs(2));
-        cfg = toml::from_str(raw).expect("config parses");
-        cfg.migrate_v4_config_on_disk();
+        cfg = migrate_on_disk_config();
     }
+    cfg
+}
+
+fn migrate_on_disk_config() -> Config {
+    let path = Config::path().expect("isolated config path");
+    let raw = std::fs::read_to_string(&path).expect("config on disk");
+    let mut cfg: Config = toml::from_str(&raw).expect("config parses");
+    cfg.migrate_v4_config_on_disk();
     cfg
 }
 
@@ -85,7 +100,7 @@ fn journal_left_by_3_11_0_no_longer_blocks_the_next_migration() {
     let sibling_lock = path.with_file_name("config.toml.v4-migration.lock");
     std::fs::write(&sibling_lock, "").unwrap();
 
-    let cfg = load_and_migrate(MIGRATED_BY_3_11_0);
+    let cfg = load_and_migrate();
 
     let migrated = std::fs::read_to_string(&path).unwrap();
     assert!(!migrated.contains("[cloud]"), "{migrated}");
@@ -99,7 +114,7 @@ fn journal_left_by_3_11_0_no_longer_blocks_the_next_migration() {
     assert_eq!(std::fs::read_to_string(&backup).unwrap(), PRE_V4);
 
     // Stable afterwards: the next load proposes nothing.
-    load_and_migrate(&migrated);
+    load_and_migrate();
     assert_eq!(std::fs::read_to_string(&path).unwrap(), migrated);
 
     // The extended journal still restores the user's original pre-v4 bytes.
@@ -130,7 +145,7 @@ fn refused_persist_keeps_the_saved_opt_out_and_reports_once() {
     let (backup, receipt) = journal_paths(&path);
     assert!(crate::core::telemetry_consent::legacy_opt_out_reset_pending());
 
-    let cfg = load_and_migrate(raw);
+    let cfg = load_and_migrate();
 
     assert!(
         !cfg.telemetry.enabled,
@@ -141,19 +156,19 @@ fn refused_persist_keeps_the_saved_opt_out_and_reports_once() {
     let first = std::fs::read_to_string(pause_marker()).expect("reported once");
 
     // Same state: same fingerprint, no new report.
-    let cfg = load_and_migrate(raw);
+    let cfg = load_and_migrate();
     assert!(!cfg.telemetry.enabled);
     assert_eq!(std::fs::read_to_string(pause_marker()).unwrap(), first);
 
     // A changed journal is a new state and is reported again.
     std::fs::write(&backup, "tampered = false\n").unwrap();
-    load_and_migrate(raw);
+    load_and_migrate();
     assert_ne!(std::fs::read_to_string(pause_marker()).unwrap(), first);
 
     // Once the user moves the journal away, the migration and the reset run.
     std::fs::remove_file(&backup).unwrap();
     std::fs::remove_file(&receipt).unwrap();
-    let cfg = load_and_migrate(raw);
+    let cfg = load_and_migrate();
     assert_migration_persisted(&path);
     assert!(cfg.telemetry.enabled, "the persisted reset applies");
     assert!(!crate::core::telemetry_consent::legacy_opt_out_reset_pending());
@@ -277,7 +292,7 @@ fn pause_marker_is_keyed_by_config_path() {
     assert!(marker.exists() && other_marker.exists());
 
     // The real config migrates; only its marker goes.
-    load_and_migrate("terse_agent = \"full\"\n");
+    load_and_migrate();
     assert_migration_persisted(&path);
     assert!(!marker.exists());
     assert!(other_marker.exists());
@@ -296,7 +311,7 @@ fn pause_message_names_the_original_pre_v4_archive() {
     // A user edit supersedes the 3.11.0 journal; the next migration archives it.
     let edited = format!("{MIGRATED_BY_3_11_0}\n# edited\n");
     std::fs::write(&path, &edited).unwrap();
-    load_and_migrate(&edited);
+    load_and_migrate();
 
     let original = crate::config_io::original_config_migration_backup(&path)
         .expect("the 3.11.0 journal is the original archive");

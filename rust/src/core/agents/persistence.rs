@@ -83,9 +83,48 @@ pub(super) fn mutate_persistent<T>(
     let _lock = FileLock::acquire(&dir.join("registry.lock"))?;
     let path = dir.join("registry.json");
     let mut registry = load_registry_file(&path)?.unwrap_or_default();
+    let snapshot = Snapshot::of(&registry)?;
     let result = mutate(&mut registry);
-    save_registry_file(&path, &registry)?;
+    snapshot.save_if_changed(&path, &mut registry)?;
     Ok(result)
+}
+
+/// The registry as loaded under the lock, to tell a mutation that changed
+/// nothing from one that must be written. Many agents on one machine call
+/// `read` and send heartbeats far more often than anything changes; each
+/// rewrite of the whole file holds the lock every other agent waits for.
+pub(super) struct Snapshot {
+    json: String,
+    updated_at: lean_ctx_time::UtcDateTime,
+}
+
+impl Snapshot {
+    pub(super) fn of(registry: &AgentRegistry) -> Result<Self, String> {
+        Ok(Self {
+            json: serde_json::to_string_pretty(registry).map_err(|error| error.to_string())?,
+            updated_at: registry.updated_at,
+        })
+    }
+
+    /// Write `registry` unless it equals the snapshot apart from its
+    /// `updated_at` stamp, which every mutation bumps. An unchanged registry
+    /// keeps the loaded stamp, so the caller sees what is on disk. `true`
+    /// when it was written.
+    pub(super) fn save_if_changed(
+        &self,
+        path: &std::path::Path,
+        registry: &mut AgentRegistry,
+    ) -> Result<bool, String> {
+        let mutated_at = registry.updated_at;
+        registry.updated_at = self.updated_at;
+        let json = serde_json::to_string_pretty(registry).map_err(|error| error.to_string())?;
+        if json == self.json {
+            return Ok(false);
+        }
+        registry.updated_at = mutated_at;
+        save_registry_file(path, registry)?;
+        Ok(true)
+    }
 }
 
 /// A missing registry is the normal first-run case. A malformed registry is a
