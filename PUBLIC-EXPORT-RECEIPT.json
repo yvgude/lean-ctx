@@ -27302,11 +27302,11 @@
    "size": 53817
   },
   {
-   "blob": "fb9c4579e0127dc2b5678f350ccfe1af2099c633",
+   "blob": "f91fb21c1d33021a1d0f298e90728670d184d695",
    "mode": "100644",
    "path": "rust/src/core/agents/registry_throttle.rs",
-   "sha256": "fdc00fad2096e262d3f2181dee3a6633bab2ea0570b7c3e937398abccc6f2409",
-   "size": 6782
+   "sha256": "e85fe2ca9cccb2aca7107c544696a7575c6a1000b5bf9cb0e9925051598c1f97",
+   "size": 6780
   },
   {
    "blob": "ca7362008d34269e33054959cb1850210858f6da",
@@ -39865,7 +39865,7 @@
  ],
  "manifest_sha256": "cacada52d1b925f053f0ed031c1dac80c44d70b5cc71277ea2059927fb7408aa",
  "schema": 1,
- "source_commit": "1c84895e15f14a439f53edb57b1db37928bce323",
+ "source_commit": "62ee213dc9b3e604d112f0cf490c84c10a7b9980",
  "tool_sha256": "86ea08dc440cce975409b9f805c74bf5beb402284f3200800381def3714c8f3c",
- "tree_sha256": "960bd50847b7c53e11b7ea76829132e6f1ead0ea68d7be44d1d9e78499e62889"
+ "tree_sha256": "e05683d0341e5ebb9846b60c45eb8928cb16d59672cc31ae8ecc5834120ae641"
 }

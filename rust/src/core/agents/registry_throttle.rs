@@ -99,7 +99,7 @@ impl AgentRegistry {
         })
     }
 
-    /// [`Self::cleanup_stale`] at most once per [`CLEANUP_INTERVAL`] per
+    /// [`Self::cleanup_stale`] at most once per `CLEANUP_INTERVAL` per
     /// registry and process; the first call of a process always sweeps.
     /// `true` when it swept. The background reaper sweeps regardless.
     pub fn cleanup_stale_throttled(&mut self, max_age_hours: u64) -> bool {
