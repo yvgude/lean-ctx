@@ -146,9 +146,24 @@ fn search(root: &Path, query: &str, mode: Option<&str>) -> String {
 }
 
 /// The default-hybrid path (`mode` omitted with a built dense index).
+///
+/// `default_hybrid` answers `None` while any background index build of the
+/// process runs (`index_orchestrator::is_building` is global, and with all
+/// features parallel tests keep graph/dense builds going), so wait the way
+/// an agent retries instead of failing on another test's build.
 fn search_default_hybrid(root: &Path, query: &str) -> String {
     let filter = SearchFilter::new(None, None).expect("no filter");
-    default_hybrid(query, root, 10, false, &filter).expect("default hybrid answers")
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    loop {
+        if let Some(out) = default_hybrid(query, root, 10, false, &filter) {
+            return out;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "default hybrid answers once background builds settle"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
 }
 
 /// Every path a semantic search can take, by name.
