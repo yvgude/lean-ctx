@@ -19,6 +19,7 @@ pub mod registry;
 pub mod scaffold;
 pub mod selected_gitlab;
 pub mod snapshot_projection;
+pub mod vault_pages;
 
 pub use provider_trait::{ContextPacket, ContextProvider, ProviderParams};
 pub use registry::{ProviderRegistry, global_registry};

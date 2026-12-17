@@ -6,6 +6,71 @@ Current positioning: [LeanCTX Engine — Context Gateway for AI Systems](docs/PO
 
 ## [Unreleased]
 
+## [3.12.22] — 2026-12-17
+
+### Added
+
+- **Vault pages are searchable.** `ctx_search action=semantic` and `ctx_read`
+  hints find passages of the pages in the linked vault's local replica (for
+  example GTS knowledge pages), cited by page and line range. Only the local
+  replica is read, never the network. Every page passes admission before it is
+  cut into passages or indexed and again when served; pages withheld by
+  admission and deleted pages (tombstones) are never indexed, and a withdrawn
+  or unlinked page leaves the index. The GTS metadata section is never
+  indexed. Only changed pages are re-indexed, at most once per 60 s.
+- **Glossary expansion for vault pages.** A vault glossary page (slug segment
+  starting with `glossar`) adds its synonyms to a semantic query: `A = B, C`
+  lines, Markdown list entries `- a: b, c` (the form GTS uses), table rows
+  and `Synonyme:` lists, case-insensitive and in both
+  directions, at most 8 added terms in a fixed order. Only admitted text
+  expands a query, and the output shows the query as asked. Glossary passages
+  are kept whole in the index so every entry counts; existing vault pages are
+  re-indexed once after the update.
+
+### Changed
+
+- **Semantic search defaults to hybrid once a dense index is finished (fixes
+  #2339).** `ctx_search action=semantic` without a `mode` always ran BM25,
+  even with a built dense index. It now runs `hybrid` when a finished dense
+  index exists (no build in progress, dense enabled, no memory pressure), and
+  BM25 otherwise or when the hybrid run fails. An explicit `mode=bm25` is
+  unchanged. The `mode` parameter and the docs name the default. Vectors are
+  pruned together with their pages, so a withdrawn page no longer leaves
+  stale vectors behind.
+- **Near-duplicate passages are demoted.** Templated pages that repeat one
+  sentence with small changes no longer take every top slot: a passage that
+  brings no new evidence line follows the distinct passages, in BM25, dense
+  and hybrid rankings. Nothing is dropped and the order stays deterministic.
+- **Faster large source searches under the memory guard.** Admission runs
+  once per batch before chunking and charges the text once; a refused batch
+  reclaims memory and then chunks sequentially instead of failing. A search is
+  withheld only at the guard's hard level. On a 2000-page corpus the median
+  search drops from about 4.9 s to about 1.0 s, and "source search exceeds
+  available memory headroom" no longer appears.
+
+### Fixed
+
+- **Hybrid search on a truncated resident index.** After a dense or hybrid run
+  without vectors, every later hybrid or dense query failed with "embedding
+  alignment failed on truncated resident index" or came back empty. Only a run
+  whose vectors align now shrinks the resident index, and a truncated index
+  without matching vectors is reloaded in full before the query runs.
+- **Untrusted-input header names the right source.** When one call admitted
+  text from several sources (for example several vault pages), the
+  untrusted-input fence was labelled with the source whose reference sorts
+  first, not the top-ranked hit. One source is still named exactly; several
+  are now summarised by count and kind (`wiki 3 sources`,
+  `2 sources: issue, wiki`). The session still records every origin.
+- **The provenance store is bounded (fixes #2334).** `provenance.jsonl` grew
+  forever. The store now enforces the existing `[provenance] retention_days`
+  (default 90, 0 = no age limit) plus an 8 MiB ceiling, oldest first.
+  Checkpoints and the touches they reference are pruned only as a whole
+  group, and records linked to a decision or ledger event are never pruned.
+  A longer policy `audit_retention_days` wins, and when the policy cannot be
+  resolved nothing is pruned. Pruning runs only on a write that happens
+  anyway, or when the store is over the ceiling. Existing stores with records
+  older than 90 days shrink on the first write after the update.
+
 ## [3.12.21] — 2026-12-16
 
 ### Added

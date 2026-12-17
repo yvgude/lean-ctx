@@ -80,6 +80,7 @@ pub mod usage;
 pub use lean_ctx::core::untrusted;
 pub mod vault;
 pub mod vault_address;
+pub mod vault_pages;
 pub mod worker;
 pub mod workers;
 #[cfg(any(test, feature = "test-support"))]
@@ -118,6 +119,8 @@ pub fn register_hooks() {
     runtime_lease::ensure_registered();
     models_access::ensure_registered();
     lean_ctx::core::agents::register_announce(bus::presence::request_announce);
+    // The vault-pages provider reads the linked vault's local replica.
+    vault_pages::register();
     // Signal recording and knowledge bookkeeping.
     lean_ctx::core::cloud_signals::register_signal_recorder(
         lean_ctx::core::cloud_signals::SignalRecorder {

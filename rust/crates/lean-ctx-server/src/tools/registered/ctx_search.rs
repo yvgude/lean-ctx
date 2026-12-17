@@ -97,7 +97,11 @@ impl McpTool for CtxSearchTool {
                         "description": "shared across queries"
                     },
                     "top_k": { "type": "integer" },
-                    "mode": { "type": "string", "enum": ["bm25", "dense", "hybrid"] },
+                    "mode": {
+                        "type": "string",
+                        "enum": ["bm25", "dense", "hybrid"],
+                        "description": "default: hybrid once a finished dense index exists, else bm25"
+                    },
                     "file": { "type": "string" },
                     "kind": { "type": "string" },
                     "file_path": { "type": "string" },

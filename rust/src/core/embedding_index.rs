@@ -522,6 +522,38 @@ impl EmbeddingIndex {
         }
     }
 
+    /// Drops the vectors and file hashes of every source starting with one
+    /// of `prefixes` or equal to one of `sources`: the chunks they were
+    /// embedded from left the BM25 index (a pruned external source, a page
+    /// withdrawn or dropped from a vault replica), so their vectors must not
+    /// outlive them. Returns the number of vectors dropped.
+    pub fn remove_sources(
+        &mut self,
+        prefixes: &[&str],
+        sources: &std::collections::HashSet<&str>,
+    ) -> usize {
+        let gone =
+            |path: &str| sources.contains(path) || prefixes.iter().any(|p| path.starts_with(p));
+        let before = self.entries.len();
+        self.entries.retain(|e| !gone(&e.file_path));
+        self.file_hashes.retain(|path, _| !gone(path));
+        before - self.entries.len()
+    }
+
+    /// Whether an embedding exists for every chunk, keyed like
+    /// [`Self::get_aligned_flat`] by `(path, start, end)` but without building
+    /// the vector matrix.
+    pub fn covers(&self, chunks: &[CodeChunk]) -> bool {
+        let keys: std::collections::HashSet<(&str, usize, usize)> = self
+            .entries
+            .iter()
+            .map(|e| (e.file_path.as_str(), e.start_line, e.end_line))
+            .collect();
+        chunks
+            .iter()
+            .all(|c| keys.contains(&(c.file_path.as_str(), c.start_line, c.end_line)))
+    }
+
     /// Get all embeddings in chunk order (aligned with BM25Index.chunks) as a
     /// single contiguous [`FlatEmbeddings`] allocation. Returns None if the index
     /// doesn't cover all chunks.
@@ -615,6 +647,40 @@ pub fn partial_progress(root: &Path) -> Option<(u64, u64)> {
         (Some(Ok(done)), Some(Ok(total))) => Some((done, total)),
         _ => None,
     }
+}
+
+/// Drops the persisted vectors of sources whose chunks just left the BM25
+/// index of `root` ([`EmbeddingIndex::remove_sources`]). Nothing to do
+/// without a persisted index; skipped under memory pressure (loading the
+/// vectors costs their size): a vector without a chunk is never served
+/// (`get_aligned_flat` aligns by chunk) and the next embedding pass drops it
+/// (`files_needing_update` flags a source no chunk has).
+pub fn prune_persisted(
+    root: &Path,
+    prefixes: &[&str],
+    sources: &std::collections::HashSet<&str>,
+) -> usize {
+    if prefixes.is_empty() && sources.is_empty() {
+        return 0;
+    }
+    if !index_dir(root).join("embeddings.bin").exists() {
+        return 0;
+    }
+    if crate::core::memory_guard::abort_requested()
+        || crate::core::memory_guard::is_under_pressure()
+    {
+        tracing::info!("[embeddings] vector prune deferred: memory pressure");
+        return 0;
+    }
+    let Some(mut idx) = EmbeddingIndex::load(root) else {
+        return 0;
+    };
+    let hashes = idx.file_hashes.len();
+    let removed = idx.remove_sources(prefixes, sources);
+    if (removed > 0 || idx.file_hashes.len() != hashes) && idx.save(root).is_err() {
+        tracing::warn!("[embeddings] save after vector prune failed");
+    }
+    removed
 }
 
 /// Drop the partial marker once a caller has persisted a fully covering index.
@@ -731,6 +797,21 @@ pub mod tests {
         assert!(idx.entries.is_empty());
         assert!(idx.file_hashes.is_empty());
         assert_eq!(idx.dimensions, 384);
+    }
+
+    #[test]
+    fn covers_requires_an_entry_for_every_chunk() {
+        let chunks = vec![
+            make_chunk("a.rs", "fn_a", "fn a() {}", 1, 3),
+            make_chunk("b.rs", "fn_b", "fn b() {}", 1, 3),
+        ];
+        let mut idx = EmbeddingIndex::new(4);
+        assert!(!idx.covers(&chunks));
+        idx.update(&chunks, &[(0, dummy_embedding(4))], &["a.rs".into()], None);
+        assert!(!idx.covers(&chunks));
+        idx.update(&chunks, &[(1, dummy_embedding(4))], &["b.rs".into()], None);
+        assert!(idx.covers(&chunks));
+        assert_eq!(idx.covers(&chunks), idx.get_aligned_flat(&chunks).is_some());
     }
 
     #[test]

@@ -361,38 +361,48 @@ fn dense_results_local(
     // be the nearest one, but its chunk is not served. A gated search fetches
     // a bounded surplus and cuts after the gate, so such a chunk neither
     // occupies a slot nor moves the cut.
+    // Near-duplicate passages follow the distinct ones (`near_duplicate`),
+    // so the fetch covers its window too.
     let mut gate = index.source_gate();
+    let window = crate::core::bm25_index::near_duplicate::window(top_k);
     let fetch = if gate.is_some() {
-        crate::core::bm25_index::source_gate::overfetch(top_k)
+        crate::core::bm25_index::source_gate::overfetch(window)
     } else {
-        top_k
+        window
     };
     let top = top_k_by_similarity(&query_embedding, aligned_embeddings, fetch, |i| {
         let Some(pred) = filter else { return true };
         index.chunks.get(i).is_some_and(|c| pred(&c.file_path))
     });
 
-    Ok(top
-        .into_iter()
-        .filter_map(|(idx, sim)| {
-            let chunk = index.chunks.get(idx)?;
-            if !crate::core::bm25_index::source_gate::chunk_served(&mut gate, chunk) {
-                return None;
-            }
-            let snippet = chunk.content.lines().take(5).collect::<Vec<_>>().join("\n");
-            Some(DenseSearchResult {
-                chunk_idx: idx,
-                similarity: sim,
-                file_path: chunk.file_path.clone(),
-                symbol_name: chunk.symbol_name.clone(),
-                kind: chunk.kind.clone(),
-                start_line: chunk.start_line,
-                end_line: chunk.end_line,
-                snippet,
-            })
+    let mut served = top.into_iter().filter_map(|(idx, sim)| {
+        let chunk = index.chunks.get(idx)?;
+        if !crate::core::bm25_index::source_gate::chunk_served(&mut gate, chunk) {
+            return None;
+        }
+        let snippet = chunk.content.lines().take(5).collect::<Vec<_>>().join("\n");
+        Some(DenseSearchResult {
+            chunk_idx: idx,
+            similarity: sim,
+            file_path: chunk.file_path.clone(),
+            symbol_name: chunk.symbol_name.clone(),
+            kind: chunk.kind.clone(),
+            start_line: chunk.start_line,
+            end_line: chunk.end_line,
+            snippet,
         })
-        .take(top_k)
-        .collect())
+    });
+    let weights = index.query_term_weights(query);
+    let (mut ordered, copies) =
+        crate::core::bm25_index::near_duplicate::split(&mut served, top_k, &weights, |result| {
+            index
+                .chunks
+                .get(result.chunk_idx)
+                .map_or("", |chunk| chunk.content.as_str())
+        });
+    ordered.extend(copies);
+    ordered.truncate(top_k);
+    Ok(ordered)
 }
 
 /// Min-heap based Top-K selection over a flat embedding buffer.

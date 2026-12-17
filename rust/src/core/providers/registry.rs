@@ -221,7 +221,7 @@ pub fn capability_matrix_markdown() -> String {
         CapabilityLevel::Partial => "partial",
         CapabilityLevel::Unsupported => "no",
     };
-    let rows: [(&str, ConnectorDescriptor); 8] = [
+    let rows: [(&str, ConnectorDescriptor); 9] = [
         (
             "GitLab (project configured)",
             super::gitlab::descriptor(true),
@@ -231,6 +231,10 @@ pub fn capability_matrix_markdown() -> String {
         ("Jira", super::jira::descriptor()),
         ("MCP bridge", super::mcp_bridge::descriptor()),
         ("Emspace", super::emspace::descriptor()),
+        (
+            "Vault pages (local replica)",
+            super::vault_pages::descriptor(),
+        ),
         (
             "Config provider (GET resources)",
             super::config_provider::descriptor(false),
@@ -353,6 +357,14 @@ pub(crate) fn builtin_for_reuse(id: &str) -> Option<Arc<dyn ContextProvider>> {
         "gitlab" => Some(Arc::new(super::gitlab::GitLabProvider::new())),
         "github" => Some(Arc::new(super::github::GitHubProvider::new())),
         "jira" => Some(Arc::new(super::jira::JiraProvider::new())),
+        // The vault linked to the project of this request, read again from
+        // its local replica.
+        super::vault_pages::PROVIDER_ID => {
+            crate::core::policy::diagnostics::request_project().map(|root| {
+                Arc::new(super::vault_pages::VaultPagesProvider::new(&root))
+                    as Arc<dyn ContextProvider>
+            })
+        }
         _ => None,
     }
 }

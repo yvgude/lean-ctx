@@ -11,6 +11,7 @@ pub use chunking::*;
 mod coordinator;
 pub mod coverage;
 mod evict;
+pub mod near_duplicate;
 // pub only for lean-ctx-engine-ext; not public API
 #[doc(hidden)]
 pub mod external_origin;
@@ -98,6 +99,14 @@ pub struct CodeChunk {
     /// written before it reads `None`: the chunk is then unknown.
     #[serde(default)]
     pub input_origin: Option<crate::core::context_admission::origin::InputOrigin>,
+}
+
+/// Whether `chunk` keeps its whole body in the index instead of the display
+/// snippet (#790): a vault glossary passage, whose every line can expand a
+/// query (`vault_pages::glossary`). Only glossary pages, so the resident
+/// memory stays bounded by what a vault keeps as its glossary.
+pub(crate) fn keeps_whole_body(chunk: &CodeChunk) -> bool {
+    crate::core::providers::vault_pages::glossary::is_glossary_chunk(chunk)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -399,7 +408,7 @@ impl BM25Index {
         for chunk in &mut self.chunks {
             // Cheap line-count gate: only allocate a new string when the body is
             // actually longer than the snippet window.
-            if chunk.content.lines().nth(keep_lines).is_some() {
+            if chunk.content.lines().nth(keep_lines).is_some() && !keeps_whole_body(chunk) {
                 let trimmed: String = chunk
                     .content
                     .lines()
@@ -686,7 +695,9 @@ impl BM25Index {
 
         // #790: truncate content to snippet AFTER tokenization — full text was
         // used for BM25 scoring above; stored content is only for result display.
-        if let Some(keep_lines) = keep_lines.filter(|&n| chunk.content.lines().nth(n).is_some()) {
+        if let Some(keep_lines) = keep_lines
+            .filter(|&n| chunk.content.lines().nth(n).is_some() && !keeps_whole_body(&chunk))
+        {
             chunk.content = chunk
                 .content
                 .lines()
@@ -831,6 +842,20 @@ impl BM25Index {
                 .then_with(|| a.end_line.cmp(&b.end_line))
         });
         results
+    }
+
+    /// [`Self::rank`] for a result list of `top_k`: near-duplicate passages
+    /// among the first candidates follow the distinct ones
+    /// (`near_duplicate`), so a group of copies cannot take every slot from
+    /// the passage that differs.
+    fn rank_top(&self, query: &str, excluded: Option<&[bool]>, top_k: usize) -> Vec<SearchResult> {
+        let ranked = self.rank(query, excluded);
+        let weights = self.query_term_weights(query);
+        near_duplicate::demote(ranked, top_k, &weights, |result| {
+            self.chunks
+                .get(result.chunk_idx)
+                .map_or("", |chunk| chunk.content.as_str())
+        })
     }
 
     pub fn save(&self, root: &Path) -> std::io::Result<SaveOutcome> {

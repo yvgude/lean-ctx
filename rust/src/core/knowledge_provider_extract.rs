@@ -38,7 +38,9 @@ pub fn extract_facts(chunks: &[ContentChunk]) -> Vec<ExtractedFact> {
         // facts would duplicate the space without its freshness (a page goes
         // stale there, its fact copy would not), and `documented_files` keyed
         // by path kept only the last page of several documenting one file.
-        if provider == "emspace" {
+        // Vault pages likewise: the vault is the curated source, indexed as
+        // passages that a withdrawn or changed page replaces.
+        if provider == "emspace" || provider == crate::core::providers::vault_pages::PROVIDER_ID {
             continue;
         }
         let start = facts.len();

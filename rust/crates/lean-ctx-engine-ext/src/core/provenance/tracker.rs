@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 
 use super::{
     CheckpointId, CheckpointLinkState, CheckpointRecord, DecisionId, ObservationConfidence,
-    ProvenanceId, ProvenanceRecord, ProvenanceStore,
+    ProvenanceId, ProvenanceRecord, ProvenanceStore, Retention,
 };
 
 /// High-level provenance operations for a single project root.
@@ -22,10 +22,13 @@ impl ProvenanceTracker {
     /// (`project_hash::hash_project_root`: normalized path plus project identity).
     pub fn new(project_root: impl AsRef<Path>) -> Result<Self, String> {
         let data_dir = crate::core::data_dir::lean_ctx_data_dir()?;
-        Self::open_in(&data_dir, project_root)
+        let mut tracker = Self::open_in(&data_dir, project_root)?;
+        tracker.store = tracker.store.with_retention(Retention::configured());
+        Ok(tracker)
     }
 
-    /// [`Self::new`] below an explicit data directory. Releases up to 3.12.0
+    /// [`Self::new`] below an explicit data directory, with the default
+    /// [`Retention`] and the project's policy pack as the audit floor. Releases up to 3.12.0
     /// keyed the store by a SHA-256 of the raw path; such a store is moved to
     /// the new key on first open, and read in place if the move fails.
     pub fn open_in(data_dir: &Path, project_root: impl AsRef<Path>) -> Result<Self, String> {
@@ -45,7 +48,7 @@ impl ProvenanceTracker {
             _ => store,
         };
         Ok(Self {
-            store,
+            store: store.with_policy_root(&project_root),
             project_root,
         })
     }

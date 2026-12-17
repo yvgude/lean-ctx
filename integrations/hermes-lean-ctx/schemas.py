@@ -29,7 +29,7 @@ CTX_SEARCH: Dict[str, Any] = {
             "mode": {
                 "type": "string",
                 "enum": ["bm25", "dense", "hybrid"],
-                "description": "Semantic ranking (default hybrid)",
+                "description": "Semantic ranking (default hybrid once a dense index is built, else bm25)",
             },
             "max_results": {"type": "integer", "description": "Default 20"},
             "top_k": {"type": "integer", "description": "Semantic result count (default 10)"},

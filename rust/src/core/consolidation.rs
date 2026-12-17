@@ -246,6 +246,10 @@ pub struct PrunePrior {
     pub edge_uri_prefix: Option<String>,
     /// Remove knowledge facts of this `category` (e.g. `code_health`).
     pub fact_category: Option<String>,
+    /// Remove BM25 chunks and cross-source edges under each of these URI
+    /// prefixes: an incremental source replaces only the items it re-read
+    /// or lost (e.g. one vault page's passages), in the same store write.
+    pub uri_prefixes: Vec<String>,
 }
 
 /// Persist consolidation artifacts into the on-disk stores (BM25 index, property
@@ -342,13 +346,17 @@ pub(crate) fn apply_artifacts_to_stores_with_origins(
     // (`ctx_semantic_search::scope`), and a root reached through a symlink
     // (macOS `/var` → `/private/var`) would otherwise index where no search looks.
     let bm25_prefix = prune.bm25_prefix.as_deref();
-    if bm25_prefix.is_some() || !artifacts.bm25_chunks.is_empty() {
+    if bm25_prefix.is_some() || !prune.uri_prefixes.is_empty() || !artifacts.bm25_chunks.is_empty()
+    {
         let canonical =
             crate::core::pathutil::safe_canonicalize_or_self(std::path::Path::new(project_root));
         let root_path = canonical.as_path();
         let _write = crate::core::bm25_index::persist_lock();
         let mut index = crate::core::bm25_index::BM25Index::load_or_build(root_path);
         let mut removed = bm25_prefix.map_or(0, |p| index.remove_chunks_with_prefix(p));
+        for prefix in &prune.uri_prefixes {
+            removed += index.remove_chunks_with_prefix(prefix);
+        }
         // An item ingested again (the same issue from a second query) replaces
         // its earlier chunk instead of standing beside it.
         let incoming: std::collections::HashSet<&str> = artifacts
@@ -364,17 +372,36 @@ pub(crate) fn apply_artifacts_to_stores_with_origins(
         if (removed > 0 || ingested > 0) && index.save(root_path).is_err() {
             tracing::warn!("[consolidation] BM25 save failed");
         }
+        drop(_write);
+        // The vectors of the pruned chunks go with them (a withdrawn or
+        // dropped vault page, a replaced source). A chunk ingested again keeps
+        // its vector until the next embedding pass finds its text changed.
+        if removed > 0 {
+            let prefixes: Vec<&str> = bm25_prefix
+                .into_iter()
+                .chain(prune.uri_prefixes.iter().map(String::as_str))
+                .collect();
+            crate::core::embedding_index::prune_persisted(
+                root_path,
+                &prefixes,
+                &std::collections::HashSet::new(),
+            );
+        }
     }
 
     // Cross-source edges → property graph (#682). Evict prior edges of this kind
     // first so a replace-source's resolved links disappear from `ctx_read` hints.
-    if prune.edge_kind.is_some() || prune.edge_uri_prefix.is_some() || !artifacts.edges.is_empty() {
+    if prune.edge_kind.is_some()
+        || prune.edge_uri_prefix.is_some()
+        || !prune.uri_prefixes.is_empty()
+        || !artifacts.edges.is_empty()
+    {
         match crate::core::property_graph::CodeGraph::open(project_root) {
             Ok(pg) => {
                 if let Some(kind) = &prune.edge_kind {
                     let _ = pg.delete_cross_source_edges_by_kind(kind);
                 }
-                if let Some(prefix) = &prune.edge_uri_prefix {
+                for prefix in prune.edge_uri_prefix.iter().chain(&prune.uri_prefixes) {
                     let _ = pg.delete_cross_source_edges_with_uri_prefix(prefix);
                 }
                 write_edges_to_property_graph(&pg, &artifacts.edges);

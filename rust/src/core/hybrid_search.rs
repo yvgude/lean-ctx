@@ -37,13 +37,15 @@ pub struct HybridConfig {
     #[serde(default = "default_splade_weight")]
     pub splade_weight: f64,
     /// Master switch for the dense (embedding) retrieval path (#686). When
-    /// `false`, the default `hybrid` semantic search skips loading the embedding
-    /// engine and building/persisting `embeddings.json` entirely, and ranks with
-    /// BM25 + graph proximity + reranking (+ SPLADE) only. This is the same
-    /// ranking the pipeline already falls back to when no embeddings are present,
-    /// so results stay coherent while the on-disk vector footprint and per-query
-    /// embed latency disappear. `true` by default (unchanged behavior); an
-    /// explicit `mode=dense` query still forces dense regardless.
+    /// `false`, `hybrid` semantic search skips loading the embedding engine and
+    /// building/persisting the vector index entirely, and ranks with BM25 +
+    /// graph proximity + reranking (+ SPLADE) only, and a search without an
+    /// explicit mode stays `bm25` (with `true`, it runs `hybrid` once a finished
+    /// dense index exists, #2339). This is the same ranking the pipeline already
+    /// falls back to when no embeddings are present, so results stay coherent
+    /// while the on-disk vector footprint and per-query embed latency disappear.
+    /// `true` by default; an explicit `mode=dense` query still forces dense
+    /// regardless.
     #[serde(default = "default_dense_enabled")]
     pub dense_enabled: bool,
     /// How the BM25 and dense rankings are merged. `rrf` (default) sums
@@ -293,6 +295,7 @@ fn hybrid_search_pinned(
             embeddings,
             config.dense_candidates,
             &mut gate,
+            &index.query_term_weights(query),
         ),
         _ => Vec::new(),
     };
@@ -358,6 +361,7 @@ fn dense_search(
     embeddings: &FlatEmbeddings,
     top_k: usize,
     gate: &mut Option<super::bm25_index::source_gate::SourceGate>,
+    weights: &[(String, f64)],
 ) -> Vec<DenseSearchResult> {
     let Ok(query_embedding) = engine.embed_query(query) else {
         return Vec::new();
@@ -367,34 +371,42 @@ fn dense_search(
     // HNSW (sub-linear) once the corpus is large enough to amortize graph build.
     // A gated search fetches a bounded surplus and cuts after the gate: a
     // chunk of a withdrawn source neither occupies a slot nor moves the cut.
+    // Near-duplicate passages follow the distinct ones (`near_duplicate`), so
+    // the fetch covers its window too.
+    let window = super::bm25_index::near_duplicate::window(top_k);
     let fetch = if gate.is_some() {
-        super::bm25_index::source_gate::overfetch(top_k)
+        super::bm25_index::source_gate::overfetch(window)
     } else {
-        top_k
+        window
     };
     let scored = super::ann_cache::topk(embeddings, &query_embedding, fetch);
 
-    scored
-        .into_iter()
-        .filter_map(|(idx, sim)| {
-            let chunk = chunks.get(idx)?;
-            if !super::bm25_index::source_gate::chunk_served(gate, chunk) {
-                return None;
-            }
-            let snippet = chunk.content.lines().take(5).collect::<Vec<_>>().join("\n");
-            Some(DenseSearchResult {
-                chunk_idx: idx,
-                similarity: sim,
-                file_path: chunk.file_path.clone(),
-                symbol_name: chunk.symbol_name.clone(),
-                kind: chunk.kind.clone(),
-                start_line: chunk.start_line,
-                end_line: chunk.end_line,
-                snippet,
-            })
+    let mut served = scored.into_iter().filter_map(|(idx, sim)| {
+        let chunk = chunks.get(idx)?;
+        if !super::bm25_index::source_gate::chunk_served(gate, chunk) {
+            return None;
+        }
+        let snippet = chunk.content.lines().take(5).collect::<Vec<_>>().join("\n");
+        Some(DenseSearchResult {
+            chunk_idx: idx,
+            similarity: sim,
+            file_path: chunk.file_path.clone(),
+            symbol_name: chunk.symbol_name.clone(),
+            kind: chunk.kind.clone(),
+            start_line: chunk.start_line,
+            end_line: chunk.end_line,
+            snippet,
         })
-        .take(top_k)
-        .collect()
+    });
+    let (mut ordered, copies) =
+        super::bm25_index::near_duplicate::split(&mut served, top_k, weights, |result| {
+            chunks
+                .get(result.chunk_idx)
+                .map_or("", |chunk| chunk.content.as_str())
+        });
+    ordered.extend(copies);
+    ordered.truncate(top_k);
+    ordered
 }
 
 fn result_key(file_path: &str, start_line: usize) -> String {

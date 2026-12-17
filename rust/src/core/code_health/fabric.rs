@@ -160,6 +160,7 @@ fn prune_spec() -> PrunePrior {
         edge_kind: Some(EDGE_KIND.to_string()),
         edge_uri_prefix: None,
         fact_category: Some(FACT_CATEGORY.to_string()),
+        uri_prefixes: Vec::new(),
     }
 }
 

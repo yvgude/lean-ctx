@@ -213,10 +213,16 @@ pub fn memory_usage(cache: &SharedBm25Cache) -> usize {
 /// has not yet dropped its clone, or a background refresh is in flight. The next
 /// search call retries against the then-sole-owner cache entry. Returns the bytes
 /// reclaimed (0 if skipped).
+///
+/// `embedded` is the index the vectors were aligned with (`Arc::as_ptr`). A
+/// background refresh or a reload after eviction may have put another index
+/// into the cache since; that one has no proven vectors, so it keeps its full
+/// bodies.
 pub fn shrink_resident_to_snippet(
     cache: &SharedBm25Cache,
     root: &Path,
     keep_lines: usize,
+    embedded: *const BM25Index,
 ) -> usize {
     let mut guard = cache
         .lock()
@@ -224,7 +230,10 @@ pub fn shrink_resident_to_snippet(
     let Some(entry) = guard.as_mut() else {
         return 0;
     };
-    if entry.root != root || entry.index.content_truncated {
+    if entry.root != root
+        || entry.index.content_truncated
+        || !std::ptr::eq(Arc::as_ptr(&entry.index), embedded)
+    {
         return 0;
     }
     // Only mutate when the cache is the sole owner — cloning a multi-MB index
@@ -238,6 +247,22 @@ pub fn shrink_resident_to_snippet(
     let before = index.memory_usage_bytes();
     index.shrink_resident_content_to_snippet(keep_lines);
     before.saturating_sub(index.memory_usage_bytes())
+}
+
+/// Drops the resident entry for `root` if its bodies were shrunk to snippets,
+/// so the next load reads the full-body index from disk again. Returns whether
+/// an entry was dropped.
+pub fn evict_truncated(cache: &SharedBm25Cache, root: &Path) -> bool {
+    let mut guard = cache
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let truncated = guard
+        .as_ref()
+        .is_some_and(|entry| entry.root == root && entry.index.content_truncated);
+    if truncated {
+        *guard = None;
+    }
+    truncated
 }
 
 #[cfg(test)]
@@ -257,6 +282,62 @@ pub mod tests {
 
         let idx2 = get_or_load(&cache, root);
         assert_eq!(idx1.doc_count, idx2.doc_count);
+    }
+
+    fn long_chunk_cache(root: &Path) -> SharedBm25Cache {
+        use crate::core::bm25_index::{ChunkKind, CodeChunk};
+        let index = BM25Index::from_chunks_for_test(vec![CodeChunk {
+            input_origin: None,
+            file_path: "a.md".into(),
+            symbol_name: "a".into(),
+            kind: ChunkKind::Function,
+            start_line: 1,
+            end_line: 12,
+            content: "line\n".repeat(12),
+            tokens: vec!["a".into()],
+            token_count: 1,
+        }]);
+        Arc::new(std::sync::Mutex::new(Some(Bm25CacheEntry {
+            root: root.to_path_buf(),
+            index: Arc::new(index),
+            loaded_at: Instant::now(),
+            fingerprint: IndexFingerprint::default(),
+        })))
+    }
+
+    fn resident_truncated(cache: &SharedBm25Cache) -> Option<bool> {
+        let guard = cache.lock().unwrap();
+        guard.as_ref().map(|entry| entry.index.content_truncated)
+    }
+
+    #[test]
+    fn shrink_only_touches_the_index_the_vectors_were_aligned_with() {
+        let root = Path::new("/tmp/lean-ctx-shrink-identity");
+        let cache = long_chunk_cache(root);
+        let other = BM25Index::new();
+        assert_eq!(
+            shrink_resident_to_snippet(&cache, root, 5, &raw const other),
+            0
+        );
+        assert_eq!(resident_truncated(&cache), Some(false));
+
+        let embedded = Arc::as_ptr(&peek(&cache, root).unwrap());
+        assert!(shrink_resident_to_snippet(&cache, root, 5, embedded) > 0);
+        assert_eq!(resident_truncated(&cache), Some(true));
+    }
+
+    #[test]
+    fn evict_truncated_drops_only_shrunk_entries() {
+        let root = Path::new("/tmp/lean-ctx-evict-truncated");
+        let cache = long_chunk_cache(root);
+        assert!(!evict_truncated(&cache, root));
+        assert_eq!(resident_truncated(&cache), Some(false));
+
+        let embedded = Arc::as_ptr(&peek(&cache, root).unwrap());
+        shrink_resident_to_snippet(&cache, root, 5, embedded);
+        assert!(!evict_truncated(&cache, Path::new("/tmp/elsewhere")));
+        assert!(evict_truncated(&cache, root));
+        assert_eq!(resident_truncated(&cache), None);
     }
 
     #[test]

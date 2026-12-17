@@ -1218,6 +1218,9 @@ impl CtxReadTool {
         if hints_on && lean_ctx::core::providers::emspace::is_linked(&ctx.project_root) {
             lean_ctx::core::providers::emspace::refresh_index_if_due(&ctx.project_root);
         }
+        if hints_on {
+            lean_ctx::core::providers::vault_pages::index::refresh_index_if_due(&ctx.project_root);
+        }
         let hints_suffix = if hints_on {
             let graph_db =
                 lean_ctx::core::property_graph::graph_dir(&ctx.project_root).join("graph.db");

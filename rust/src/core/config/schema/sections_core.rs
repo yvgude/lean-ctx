@@ -1265,7 +1265,7 @@ pub(super) fn build(sections: &mut BTreeMap<String, SectionSchema>) {
         key(
             "u64",
             serde_json::json!(cfg.provenance.retention_days),
-            "Days to retain edit provenance records",
+            "Days to retain edit provenance records (0 = no age limit); a policy audit_retention_days that is longer wins",
         ),
     );
     provenance.insert(

@@ -445,7 +445,7 @@ Edit provenance capture and retention
 - `capture_native_edits` (bool, default `true`) — Capture native editor changes in provenance
 - `checkpoint_on_commit` (bool, default `true`) — Create provenance checkpoints when commits are made
 - `enabled` (bool, default `true`) — Enable edit provenance capture
-- `retention_days` (u64, default `90`) — Days to retain edit provenance records
+- `retention_days` (u64, default `90`) — Days to retain edit provenance records (0 = no age limit); a policy audit_retention_days that is longer wins
 
 ## `[providers]`
 
