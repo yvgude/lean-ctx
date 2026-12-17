@@ -116,7 +116,7 @@ fn prepare_chunk(mut chunk: CodeChunk) -> PreparedChunk {
     // #790: truncate content AFTER tokenization (full text used for BM25 scoring
     // above). Must mirror add_chunk's SNIPPET_LINES to keep parallel ≡ sequential.
     const SNIPPET_LINES: usize = 10;
-    if chunk.content.lines().nth(SNIPPET_LINES).is_some() {
+    if chunk.content.lines().nth(SNIPPET_LINES).is_some() && !super::keeps_whole_body(&chunk) {
         chunk.content = chunk
             .content
             .lines()

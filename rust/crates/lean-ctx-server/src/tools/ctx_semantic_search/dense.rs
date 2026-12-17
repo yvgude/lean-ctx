@@ -60,6 +60,45 @@ pub(crate) fn cold_start_embed_guard(
     exceeds_inline_embed_budget(pending, inline_embed_max_chunks()).then_some(pending)
 }
 
+/// Outcome of one dense or hybrid run against a BM25 index. Only an `Aligned`
+/// run proves that persisted vectors cover every chunk of that index, so only
+/// it may shrink the resident bodies to snippets afterwards.
+#[derive(Debug)]
+pub(crate) enum DenseRun {
+    /// Ranked with vectors aligned to every chunk of the index.
+    Aligned(String),
+    /// Answered without aligned vectors (BM25 fallback, build hint or error):
+    /// the resident bodies must stay full for a later embedding pass.
+    Unaligned(String),
+    /// The index was shrunk to snippets but no persisted vectors cover it. Its
+    /// bodies cannot be embedded, so the caller reloads a full-body index.
+    TruncatedUnaligned,
+}
+
+impl DenseRun {
+    /// The answer text for callers whose index is never the resident one
+    /// (freshly loaded, so never truncated).
+    pub(crate) fn into_text(self) -> String {
+        match self {
+            Self::Aligned(text) | Self::Unaligned(text) => text,
+            Self::TruncatedUnaligned => "ERR: resident index lost its embeddings after \
+                 shrinking to snippets; retry, or use mode=bm25"
+                .to_string(),
+        }
+    }
+}
+
+/// A resident index shrunk to snippets is only usable for dense ranking when
+/// the persisted vectors already cover every chunk; otherwise
+/// `ensure_embeddings` would refuse it (it never embeds snippet bodies).
+#[cfg(feature = "embeddings")]
+pub(crate) fn truncated_resident_without_vectors(
+    embed_idx: &EmbeddingIndex,
+    index: &BM25Index,
+) -> bool {
+    index.content_truncated && !embed_idx.covers(&index.chunks)
+}
+
 /// One-line, deterministic hint pointing at the out-of-band dense build. Shared
 /// by the hybrid fallback and the dense fail-fast so the guidance never drifts.
 #[cfg(feature = "embeddings")]
@@ -95,6 +134,28 @@ pub(crate) fn dense_index_missing(root: &Path) -> bool {
     }
 }
 
+/// Whether a search without a requested mode runs hybrid: dense is enabled,
+/// `build-semantic` left a finished index (`embeddings.bin`, no resumable
+/// `embeddings.partial` checkpoint), and the memory guard allows loading the
+/// vectors. Otherwise the default stays BM25 (#1259 labels the degradation).
+pub(crate) fn dense_index_ready(root: &Path) -> bool {
+    #[cfg(feature = "embeddings")]
+    {
+        HybridConfig::from_config().dense_enabled
+            && lean_ctx::core::index_namespace::vectors_dir(root)
+                .join("embeddings.bin")
+                .exists()
+            && lean_ctx::core::embedding_index::partial_progress(root).is_none()
+            && !lean_ctx::core::memory_guard::abort_requested()
+            && !lean_ctx::core::memory_guard::is_under_pressure()
+    }
+    #[cfg(not(feature = "embeddings"))]
+    {
+        let _ = root;
+        false
+    }
+}
+
 pub(crate) fn hybrid_search_mode(
     query: &str,
     root: &Path,
@@ -102,7 +163,7 @@ pub(crate) fn hybrid_search_mode(
     top_k: usize,
     compact: bool,
     filter: &SearchFilter,
-) -> String {
+) -> DenseRun {
     #[cfg(feature = "embeddings")]
     {
         let cfg = HybridConfig::from_config();
@@ -112,13 +173,19 @@ pub(crate) fn hybrid_search_mode(
         // exact fallback the pipeline uses when embeddings are absent, so results
         // stay coherent while the vector footprint and embed latency disappear.
         if !cfg.dense_enabled {
-            return bm25_graph_search(query, root, index, top_k, compact, filter, &cfg);
+            return DenseRun::Unaligned(bm25_graph_search(
+                query, root, index, top_k, compact, filter, &cfg,
+            ));
         }
 
         let (engine, mut embed_idx) = match load_engine_and_index(root) {
             Ok(v) => v,
-            Err(e) => return format!("ERR: {e}"),
+            Err(e) => return DenseRun::Unaligned(format!("ERR: {e}")),
         };
+
+        if truncated_resident_without_vectors(&embed_idx, index) {
+            return DenseRun::TruncatedUnaligned;
+        }
 
         // #512: cold-start guard. Never embed a large corpus inline under the
         // request watchdog (it produces a runaway the watchdog abandons but
@@ -128,18 +195,18 @@ pub(crate) fn hybrid_search_mode(
         // on a warm index) stay inline and fast.
         if let Some(pending) = cold_start_embed_guard(&embed_idx, index) {
             let base = bm25_graph_search(query, root, index, top_k, compact, filter, &cfg);
-            return format!("{base}\n{}", dense_build_hint(pending, compact));
+            return DenseRun::Unaligned(format!("{base}\n{}", dense_build_hint(pending, compact)));
         }
 
         let (aligned, coverage, changed_files) =
             match ensure_embeddings(root, index, engine, &mut embed_idx) {
                 Ok(v) => v,
-                Err(e) => return format!("ERR: {e}"),
+                Err(e) => return DenseRun::Unaligned(format!("ERR: {e}")),
             };
 
         let backend = match lean_ctx_ext::core::dense_backend::DenseBackendKind::try_from_env() {
             Ok(v) => v,
-            Err(e) => return format!("ERR: {e}"),
+            Err(e) => return DenseRun::Unaligned(format!("ERR: {e}")),
         };
         let filter_fn = |p: &str| filter.matches(p);
         let filter_pred: Option<&dyn Fn(&str) -> bool> = filter
@@ -168,7 +235,7 @@ pub(crate) fn hybrid_search_mode(
             graph_ranks_ref,
         ) {
             Ok(v) => v,
-            Err(e) => return format!("ERR: {e}"),
+            Err(e) => return DenseRun::Unaligned(format!("ERR: {e}")),
         };
 
         if cfg.splade_weight > 0.0 && !interleave {
@@ -198,7 +265,10 @@ pub(crate) fn hybrid_search_mode(
             )
         };
 
-        format!("{header}{}", format_hybrid_results(&results, compact))
+        DenseRun::Aligned(format!(
+            "{header}{}",
+            format_hybrid_results(&results, compact)
+        ))
     }
     #[cfg(not(feature = "embeddings"))]
     {
@@ -239,7 +309,10 @@ pub(crate) fn hybrid_search_mode(
                 lean_ctx::core::pathutil::strip_verbatim(root.to_path_buf()).display(),
             )
         };
-        format!("{header}{}", format_search_results(&results, compact))
+        DenseRun::Unaligned(format!(
+            "{header}{}",
+            format_search_results(&results, compact)
+        ))
     }
 }
 
@@ -250,31 +323,35 @@ pub(crate) fn dense_search_mode(
     top_k: usize,
     compact: bool,
     filter: &SearchFilter,
-) -> String {
+) -> DenseRun {
     #[cfg(feature = "embeddings")]
     {
         let (engine, mut embed_idx) = match load_engine_and_index(root) {
             Ok(v) => v,
-            Err(e) => return format!("ERR: {e}"),
+            Err(e) => return DenseRun::Unaligned(format!("ERR: {e}")),
         };
+
+        if truncated_resident_without_vectors(&embed_idx, index) {
+            return DenseRun::TruncatedUnaligned;
+        }
 
         // #512: explicit dense has no BM25 fallback to degrade into, so fail fast
         // with the same actionable hint rather than embed the whole corpus inline
         // under the watchdog (the cold-start runaway). A warm/incremental index
         // passes through untouched.
         if let Some(pending) = cold_start_embed_guard(&embed_idx, index) {
-            return dense_build_hint(pending, compact);
+            return DenseRun::Unaligned(dense_build_hint(pending, compact));
         }
 
         let (aligned, coverage, changed_files) =
             match ensure_embeddings(root, index, engine, &mut embed_idx) {
                 Ok(v) => v,
-                Err(e) => return format!("ERR: {e}"),
+                Err(e) => return DenseRun::Unaligned(format!("ERR: {e}")),
             };
 
         let backend = match lean_ctx_ext::core::dense_backend::DenseBackendKind::try_from_env() {
             Ok(v) => v,
-            Err(e) => return format!("ERR: {e}"),
+            Err(e) => return DenseRun::Unaligned(format!("ERR: {e}")),
         };
 
         let filter_fn = |p: &str| filter.matches(p);
@@ -295,7 +372,7 @@ pub(crate) fn dense_search_mode(
             filter_pred,
         ) {
             Ok(v) => v,
-            Err(e) => return format!("ERR: {e}"),
+            Err(e) => return DenseRun::Unaligned(format!("ERR: {e}")),
         };
         results.truncate(top_k);
 
@@ -317,12 +394,15 @@ pub(crate) fn dense_search_mode(
             )
         };
 
-        format!("{header}{}", format_hybrid_results(&results, compact))
+        DenseRun::Aligned(format!(
+            "{header}{}",
+            format_hybrid_results(&results, compact)
+        ))
     }
     #[cfg(not(feature = "embeddings"))]
     {
         let _ = (query, root, index, top_k, compact, filter);
-        "ERR: embeddings feature not enabled".to_string()
+        DenseRun::Unaligned("ERR: embeddings feature not enabled".to_string())
     }
 }
 
@@ -438,6 +518,8 @@ pub(crate) fn ensure_embeddings(
     // not content — so we just re-align here. If a file genuinely changed, the
     // BM25 cache fingerprint goes stale and a fresh full-content index (reloaded
     // from disk) replaces this one, restoring the normal re-embed path.
+    // The MCP modes check `truncated_resident_without_vectors` first and reload
+    // a full-body index instead of reaching this refusal.
     if index.content_truncated {
         let aligned = embed_idx.get_aligned_flat(&index.chunks).ok_or_else(|| {
             "embedding alignment failed on truncated resident index; \

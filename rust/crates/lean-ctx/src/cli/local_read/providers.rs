@@ -56,6 +56,8 @@ pub(crate) fn source_of(
         ("mcp_bridge", None)
     } else if id == "emspace" {
         ("space", None)
+    } else if id == lean_ctx::core::providers::vault_pages::PROVIDER_ID {
+        ("vault", None)
     } else if BUILTIN.contains(&id) {
         ("builtin", None)
     } else {

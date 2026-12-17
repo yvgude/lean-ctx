@@ -31,6 +31,48 @@ fn extract_sorted_chunks(
     Ok(chunks)
 }
 
+/// One file's own chunk byte allowance in a fresh view: five times its
+/// text, at least 64 KiB and at most 64 MiB.
+fn file_allowance(content: &str) -> usize {
+    (64 * 1024 * 1024usize).min(content.len().saturating_mul(5).max(64 * 1024))
+}
+
+/// How one batch of admitted sources is chunked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BatchPlan {
+    /// The batch's estimated peak fits the headroom: chunk it in parallel.
+    Parallel,
+    /// It does not, but the process is below the hard level: chunk one file
+    /// after the other, so the view adds no parallel working set.
+    Sequential,
+    /// The process is at the hard level after freed pages were returned.
+    Withhold,
+}
+
+/// Plan a batch whose admitted text is `batch_bytes`. The admission estimate
+/// charges that text once (`admit` applies the BM25 expansion factor). A
+/// refusal is a reason to return freed pages and measure again, then to
+/// degrade to sequential chunking — not to fail the search: only the hard
+/// level, measured after that reclaim, withholds it.
+fn plan_batch(
+    batch_bytes: u64,
+    admit: impl Fn(u64) -> bool,
+    reclaim: impl FnOnce(),
+    abort_requested: impl Fn() -> bool,
+) -> BatchPlan {
+    if admit(batch_bytes) {
+        return BatchPlan::Parallel;
+    }
+    reclaim();
+    if abort_requested() {
+        BatchPlan::Withhold
+    } else if admit(batch_bytes) {
+        BatchPlan::Parallel
+    } else {
+        BatchPlan::Sequential
+    }
+}
+
 /// Each admitted file's own byte allowance and its chunks under that
 /// allowance and the per-file chunk count, computed in parallel: chunking is
 /// a pure function of path and text. `None` for a file the memory guard
@@ -45,8 +87,7 @@ fn parallel_admitted_chunks(
         .par_iter()
         .map(|(path, content)| {
             carried.enter(|| {
-                let full_allowance =
-                    (64 * 1024 * 1024usize).min(content.len().saturating_mul(5).max(64 * 1024));
+                let full_allowance = file_allowance(content);
                 if crate::core::memory_guard::abort_requested() {
                     return (full_allowance, None);
                 }
@@ -117,17 +158,39 @@ impl BM25Index {
                 }
                 admitted.push((path.as_str(), content));
             }
-            let chunked = parallel_admitted_chunks(&admitted);
-            for ((path, content), (full_allowance, unbounded)) in admitted.iter().zip(chunked) {
-                let allowance = chunk_bytes.min(full_allowance);
-                if !crate::core::index_admission::admit(
-                    crate::core::index_admission::BuildKind::Bm25,
-                    allowance as u64,
-                )
-                .parallel_ok
-                {
-                    return Err("source search exceeds available memory headroom".into());
+            let batch_bytes = admitted
+                .iter()
+                .map(|(_, content)| content.len() as u64)
+                .sum();
+            let plan = plan_batch(
+                batch_bytes,
+                |bytes| {
+                    crate::core::index_admission::admit(
+                        crate::core::index_admission::BuildKind::Bm25,
+                        bytes,
+                    )
+                    .parallel_ok
+                },
+                || {
+                    crate::core::memory_guard::reclaim_now();
+                },
+                crate::core::memory_guard::abort_requested,
+            );
+            let chunked = match plan {
+                BatchPlan::Withhold => {
+                    return Err("source search withheld under memory pressure".into());
                 }
+                BatchPlan::Parallel => parallel_admitted_chunks(&admitted),
+                BatchPlan::Sequential => admitted
+                    .iter()
+                    .map(|(_, content)| (file_allowance(content), None))
+                    .collect(),
+            };
+            for ((path, content), (full_allowance, unbounded)) in admitted.iter().zip(chunked) {
+                if crate::core::memory_guard::abort_requested() {
+                    return Err("source search withheld under memory pressure".into());
+                }
+                let allowance = chunk_bytes.min(full_allowance);
                 let count_allowance = chunk_count.min(FILE_CHUNK_COUNT);
                 // The parallel result holds only where this file's budgets
                 // were not capped by what earlier files used; otherwise it is
@@ -173,5 +236,66 @@ impl BM25Index {
         }
         index.finalize();
         Ok(index)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn a_batch_within_the_headroom_is_chunked_in_parallel_without_reclaim() {
+        let reclaimed = Cell::new(false);
+        let plan = plan_batch(1024, |_| true, || reclaimed.set(true), || false);
+        assert_eq!(plan, BatchPlan::Parallel);
+        assert!(!reclaimed.get());
+    }
+
+    #[test]
+    fn a_refused_estimate_reclaims_then_degrades_instead_of_failing() {
+        // The process sits near the hard line (e.g. a resident embedding
+        // runtime): the estimate is refused before and after the reclaim, but
+        // the guard is not at the hard level, so the search still runs.
+        let reclaimed = Cell::new(0);
+        let plan = plan_batch(
+            1024,
+            |_| false,
+            || reclaimed.set(reclaimed.get() + 1),
+            || false,
+        );
+        assert_eq!(plan, BatchPlan::Sequential);
+        assert_eq!(reclaimed.get(), 1);
+    }
+
+    #[test]
+    fn freed_pages_returned_by_the_reclaim_restore_the_parallel_path() {
+        let reclaimed = Cell::new(false);
+        let plan = plan_batch(1024, |_| reclaimed.get(), || reclaimed.set(true), || false);
+        assert_eq!(plan, BatchPlan::Parallel);
+    }
+
+    #[test]
+    fn the_hard_level_after_the_reclaim_still_withholds_the_search() {
+        let plan = plan_batch(1024, |_| false, || {}, || true);
+        assert_eq!(plan, BatchPlan::Withhold);
+    }
+
+    #[test]
+    fn the_estimate_charges_the_batch_text_once() {
+        // Before the fix each file was charged as 5 × its text (at least
+        // 64 KiB), which `admit` multiplied by 5 again; the plan now passes
+        // the admitted text itself.
+        let seen = Cell::new(0u64);
+        let _ = plan_batch(
+            3 * 700,
+            |bytes| {
+                seen.set(bytes);
+                true
+            },
+            || {},
+            || false,
+        );
+        assert_eq!(seen.get(), 2100);
     }
 }

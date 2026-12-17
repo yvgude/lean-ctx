@@ -93,14 +93,14 @@ impl BM25Index {
         gate: &mut Option<SourceGate>,
     ) -> Vec<SearchResult> {
         let Some(gate) = gate.as_mut() else {
-            let mut ranked = self.rank(query, None);
+            let mut ranked = self.rank_top(query, None, top_k);
             ranked.truncate(top_k);
             return ranked;
         };
         if gate.protected() {
             return self.search_admitted_corpus(query, top_k, gate);
         }
-        let mut ranked = self.rank(query, None);
+        let mut ranked = self.rank_top(query, None, top_k);
         let mut refused: HashSet<usize> = HashSet::new();
         for _ in 0..MAX_RANKINGS {
             let known = refused.len();
@@ -124,7 +124,7 @@ impl BM25Index {
                         || gate.decided(&chunk.file_path, &chunk.content) == Some(false)
                 })
                 .collect();
-            ranked = self.rank(query, Some(&excluded));
+            ranked = self.rank_top(query, Some(&excluded), top_k);
         }
         tracing::debug!("[bm25] search withheld: ranking bound reached while sources changed");
         Vec::new()
@@ -177,7 +177,7 @@ impl BM25Index {
         if refused {
             self.evict_gone(gate);
         }
-        let mut ranked = self.rank(query, Some(&excluded));
+        let mut ranked = self.rank_top(query, Some(&excluded), top_k);
         ranked.truncate(top_k);
         // Only what the result carries is noted in the call's origin ledger.
         for result in &ranked {

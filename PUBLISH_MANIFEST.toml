@@ -206,6 +206,8 @@ new_paths = [
   "rust/crates/lean-ctx-engine-ext/src/core/prospective_memory.rs",
   "rust/crates/lean-ctx-engine-ext/src/core/protected_execution.rs",
   "rust/crates/lean-ctx-engine-ext/src/core/provenance/mod.rs",
+  "rust/crates/lean-ctx-engine-ext/src/core/provenance/retention.rs",
+  "rust/crates/lean-ctx-engine-ext/src/core/provenance/retention_tests.rs",
   "rust/crates/lean-ctx-engine-ext/src/core/provenance/store.rs",
   "rust/crates/lean-ctx-engine-ext/src/core/provenance/tests.rs",
   "rust/crates/lean-ctx-engine-ext/src/core/provenance/tracker.rs",
@@ -628,6 +630,7 @@ new_paths = [
   "rust/src/core/bm25_index/carry_over.rs",
   "rust/src/core/bm25_index/evict.rs",
   "rust/src/core/bm25_index/external_origin.rs",
+  "rust/src/core/bm25_index/near_duplicate.rs",
   "rust/src/core/bm25_index/provider_origin.rs",
   "rust/src/core/bm25_index/served_ranking.rs",
   "rust/src/core/bm25_index/source_gate.rs",
@@ -885,6 +888,13 @@ new_paths = [
   # Scan memo: resolve the PathJail's fixed inputs once per source scan (own work, Apache-2.0).
   "rust/src/core/scan_memo.rs",
   "rust/src/core/bm25_index/admitted_build.rs",
+  # Vault pages: index the linked vault's local replica pages as passages (own work, Apache-2.0).
+  "rust/src/core/providers/vault_pages/mod.rs",
+  "rust/src/core/providers/vault_pages/index.rs",
+  "rust/src/core/providers/vault_pages/glossary.rs",
+  "rust/src/core/providers/vault_pages/glossary_tests.rs",
+  "rust/src/core/providers/vault_pages/tests.rs",
+  "rust/crates/lean-ctx-cloud/src/vault_pages.rs",
   # Source run: keep a vault in step with a knowledge source over the source contract v1 (own work, Apache-2.0).
   "rust/crates/lean-ctx-cloud/src/source/agents.rs",
   "rust/crates/lean-ctx-cloud/src/source/agents_tests.rs",
@@ -2978,6 +2988,7 @@ new_paths = [
   "rust/crates/lean-ctx-server/src/tools/ctx_search/tests.rs",
   "rust/crates/lean-ctx-server/src/tools/ctx_semantic_search/admitted.rs",
   "rust/crates/lean-ctx-server/src/tools/ctx_semantic_search/dense.rs",
+  "rust/crates/lean-ctx-server/src/tools/ctx_semantic_search/glossary_tests.rs",
   "rust/crates/lean-ctx-server/src/tools/ctx_semantic_search/mod.rs",
   "rust/crates/lean-ctx-server/src/tools/ctx_semantic_search/multi_root.rs",
   "rust/crates/lean-ctx-server/src/tools/ctx_semantic_search/scope.rs",

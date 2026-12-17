@@ -72,6 +72,7 @@ fn provider_entry(id: &str) -> SourceManifestEntry {
         "gitlab" => entry(id, "GitLab", &["issue", "pull_request"], CostClass::Low),
         "postgres" => entry(id, "PostgreSQL", &["schema", "table"], CostClass::Medium),
         "emspace" => entry(id, "Emspace", &["page", "task"], CostClass::Low),
+        "vault" => entry(id, "Vault pages", &["page"], CostClass::Low),
         _ => entry(id, id, &["external"], CostClass::Medium),
     }
 }

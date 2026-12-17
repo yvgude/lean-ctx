@@ -149,7 +149,9 @@ output are redacted when `[secret_detection]` is on (default). Set
 **Regex vs. semantic:** use `ctx_search`/`grep` when you know the string; use
 `ctx_search action="semantic"` when you know the *concept* ("where do we validate auth
 tokens?"). Semantic search needs an index — it builds on first use and updates
-in the background.
+in the background. Without an explicit `mode`, semantic search runs `hybrid`
+(BM25 + embeddings) once a finished dense index exists
+(`lean-ctx index build-semantic`), otherwise `bm25`.
 
 > **One call instead of three:** when you're exploring ("where is X handled?"),
 > `ctx_compose` answers in a single call — keywords + ranked files + matches +

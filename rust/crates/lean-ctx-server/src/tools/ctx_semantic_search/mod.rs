@@ -80,6 +80,14 @@ fn handle_inner(
     };
     let root = root_buf.as_path();
 
+    // The linked vault's pages are indexed as passages in the background
+    // (detached, local replica only); a later search finds what changed.
+    if !lean_ctx::core::policy::runtime::is_active() {
+        lean_ctx::core::providers::vault_pages::index::refresh_index_if_due(
+            &root.to_string_lossy(),
+        );
+    }
+
     // Query-conditioned IB (#542): remember the latest search query as a
     // fallback relevance signal for subsequent compressed reads — in the
     // caller's own session only, never the project's latest saved one, which
@@ -117,6 +125,18 @@ fn handle_inner(
         return workspace_search(query, root, top_k, compact, &filter, &mode);
     }
 
+    // With a built dense index, the default mode is hybrid: what
+    // `build-semantic` embedded (code and the stored vault passages) is then
+    // used. Every candidate passes the serve-time gate there as well (#2063).
+    // An index still building, or a hybrid run that fails, answers in BM25.
+    if mode_defaulted
+        && !lean_ctx::core::policy::runtime::is_active()
+        && dense_index_ready(root)
+        && let Some(answer) = default_hybrid(query, root, top_k, compact, &filter)
+    {
+        return answer;
+    }
+
     // #2063: the two branches are different work. `bm25` (also the default
     // mode) reads and admits every source now; the other modes load the
     // persisted index. One shared label sent a stalled source scan to the
@@ -131,20 +151,21 @@ fn handle_inner(
         let _index_phase = lean_ctx::core::phase_timing::enter("semantic: BM25 index load");
         match load_or_refresh_bm25(root) {
             Bm25LoadResult::Ready(idx) => idx,
-            Bm25LoadResult::Building => {
-                return "BM25 index is being built in the background. \
-                    Run ctx_search(action=\"semantic\") again in ~30s, or ctx_index(action=\"build\") to wait for completion."
-                .to_string();
-            }
+            Bm25LoadResult::Building => return BM25_BUILDING.to_string(),
         }
     };
     if index.doc_count == 0 {
         return "No admitted text chunks available for local search.".to_string();
     }
+    // A vault glossary's synonyms join the query (admitted text only); the
+    // output shows the query as asked.
+    let expanded = lean_ctx::core::providers::vault_pages::glossary::expand_query(&index, query);
+    let searched = expanded.as_deref().unwrap_or(query);
 
     match mode.as_str() {
         "bm25" => {
-            let mut results = index.search(query, filtered_candidate_k(top_k, filter.is_active()));
+            let mut results =
+                index.search(searched, filtered_candidate_k(top_k, filter.is_active()));
             if filter.is_active() {
                 results.retain(|x| filter.matches(&x.file_path));
             }
@@ -184,16 +205,121 @@ fn handle_inner(
             };
             format!("{header}{}", format_search_results(&results, compact))
         }
-        "dense" => {
-            let out = dense_search_mode(query, root, &index, top_k, compact, &filter);
+        "dense" => show_asked(
+            run_dense_mode(
+                root,
+                index,
+                |idx| dense_search_mode(searched, root, idx, top_k, compact, &filter),
+                || load_or_refresh_bm25(root),
+            ),
+            searched,
+            query,
+        ),
+        _ => show_asked(
+            run_dense_mode(
+                root,
+                index,
+                |idx| hybrid_search_mode(searched, root, idx, top_k, compact, &filter),
+                || load_or_refresh_bm25(root),
+            ),
+            searched,
+            query,
+        ),
+    }
+}
+
+/// The default-mode hybrid run over the persisted index, or `None` to answer
+/// in BM25 instead (index still building, empty, or the run failed).
+fn default_hybrid(
+    query: &str,
+    root: &Path,
+    top_k: usize,
+    compact: bool,
+    filter: &SearchFilter,
+) -> Option<String> {
+    let index = {
+        let _index_phase = lean_ctx::core::phase_timing::enter("semantic: BM25 index load");
+        match load_or_refresh_bm25(root) {
+            Bm25LoadResult::Ready(idx) => idx,
+            Bm25LoadResult::Building => return None,
+        }
+    };
+    if index.doc_count == 0 {
+        return None;
+    }
+    let expanded = lean_ctx::core::providers::vault_pages::glossary::expand_query(&index, query);
+    let searched = expanded.as_deref().unwrap_or(query);
+    let out = run_dense_mode(
+        root,
+        index,
+        |idx| hybrid_search_mode(searched, root, idx, top_k, compact, filter),
+        || load_or_refresh_bm25(root),
+    );
+    (!out.starts_with("ERR:") && out != BM25_BUILDING).then(|| show_asked(out, searched, query))
+}
+
+/// `out` with its header echoing the query as asked instead of the
+/// glossary-expanded one that was searched: the added terms are page text
+/// and only ever steer the ranking.
+fn show_asked(out: String, searched: &str, asked: &str) -> String {
+    if searched == asked {
+        return out;
+    }
+    let echoed = format!("\"{}\"", truncate_query(searched, 60));
+    let (head, rest) = out.split_once('\n').unwrap_or((out.as_str(), ""));
+    if !head.contains(&echoed) {
+        return out;
+    }
+    let head = head.replacen(&echoed, &format!("\"{}\"", truncate_query(asked, 60)), 1);
+    if out.contains('\n') {
+        format!("{head}\n{rest}")
+    } else {
+        head
+    }
+}
+
+const BM25_BUILDING: &str = "BM25 index is being built in the background. \
+    Run ctx_search(action=\"semantic\") again in ~30s, or ctx_index(action=\"build\") to wait for completion.";
+
+/// Runs one dense or hybrid search and settles the resident cache afterwards.
+///
+/// Only a run whose vectors were aligned with `index` shrinks the resident
+/// bodies to snippets. A resident index that was shrunk but has no vectors (an
+/// earlier run degraded, or the vectors were removed since) is evicted and the
+/// same query runs once more against a full-body index from `reload`, so the
+/// search keeps working instead of refusing every later query.
+fn run_dense_mode(
+    root: &Path,
+    index: std::sync::Arc<BM25Index>,
+    run: impl Fn(&BM25Index) -> DenseRun,
+    reload: impl FnOnce() -> Bm25LoadResult,
+) -> String {
+    let settle = |index: std::sync::Arc<BM25Index>, outcome: DenseRun| match outcome {
+        DenseRun::Aligned(out) => {
             shrink_resident_after_embedding(root, index);
             out
         }
-        _ => {
-            let out = hybrid_search_mode(query, root, &index, top_k, compact, &filter);
-            shrink_resident_after_embedding(root, index);
-            out
+        other => other.into_text(),
+    };
+    match run(&index) {
+        DenseRun::TruncatedUnaligned => {}
+        outcome => return settle(index, outcome),
+    }
+    drop(index);
+    if let Some(cache) = get_thread_cache() {
+        lean_ctx::core::bm25_cache::evict_truncated(&cache, root);
+    }
+    tracing::info!(
+        "[bm25_cache] resident index was shrunk without aligned embeddings; \
+         reloading full bodies"
+    );
+    match reload() {
+        Bm25LoadResult::Ready(fresh) if !fresh.content_truncated => {
+            let outcome = run(&fresh);
+            settle(fresh, outcome)
         }
+        Bm25LoadResult::Ready(_) => DenseRun::TruncatedUnaligned.into_text(),
+        Bm25LoadResult::Building => BM25_BUILDING.to_string(),
     }
 }
 
@@ -211,9 +337,11 @@ fn shrink_resident_after_embedding(root: &Path, index: std::sync::Arc<BM25Index>
     {
         // Release our clone so the cache is the sole Arc owner; otherwise the
         // in-place trim is skipped and retried on the next search.
+        let embedded = std::sync::Arc::as_ptr(&index);
         drop(index);
         if let Some(cache) = get_thread_cache() {
-            let freed = lean_ctx::core::bm25_cache::shrink_resident_to_snippet(&cache, root, 5);
+            let freed =
+                lean_ctx::core::bm25_cache::shrink_resident_to_snippet(&cache, root, 5, embedded);
             if freed > 0 {
                 tracing::info!(
                     "[bm25_cache] reclaimed ~{:.1}MB of resident chunk bodies post-embedding",
@@ -496,7 +624,7 @@ fn find_related_internal(
     let Ok(filter) = SearchFilter::new(None, None) else {
         return vec!["ERR: filter init failed\n".to_string()];
     };
-    let output = hybrid_search_mode(query, root, index, top_k, compact, &filter);
+    let output = hybrid_search_mode(query, root, index, top_k, compact, &filter).into_text();
     output.lines().map(|l| format!("{l}\n")).collect()
 }
 
@@ -550,5 +678,7 @@ pub(crate) use dense::*;
 pub(crate) use multi_root::*;
 pub(crate) use scope::*;
 
+#[cfg(test)]
+mod glossary_tests;
 #[cfg(test)]
 mod tests;

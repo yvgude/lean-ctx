@@ -309,6 +309,7 @@ from reuse. The table is rendered from the code; a test keeps it equal.
 | Jira | partial | yes | yes | no | yes | yes | partial | yes |
 | MCP bridge | no | yes | yes | no | no | no | no | no |
 | Emspace | yes | yes | yes | no | no | no | no | no |
+| Vault pages (local replica) | partial | yes | yes | yes | no | yes | yes | no |
 | Config provider (GET resources) | no | yes | partial | no | yes | yes | partial | yes |
 | Other providers (default) | no | yes | no | no | no | no | no | no |
 
@@ -318,6 +319,7 @@ from reuse. The table is rendered from the code; a test keeps it equal.
 - **Jira** — principal: API-token user (Basic) or OAuth 3LO data source, bound with site and deployment; content: untrusted data; writes: none; on failure: deny; no stale or cached answer. search = JQL by validated project key only; issues re-checked per item with the principal's identity (404 incl. issue security = no longer accessible, moved key refused); comments and attachments not fetched; sprints are list-only; rich-text bodies are not rendered
 - **MCP bridge** — principal: none: server identity is its HTTPS host (or loopback); no per-user principal; content: untrusted data; writes: none; on failure: deny; no stale or cached answer. no principal, so no ACL to re-check: personal-local use only, withheld from governed reuse; tool listing does not call tools; stdio transport not implemented
 - **Emspace** — principal: none: the local user's emspace daemon, selected by the project's .emspace link; content: untrusted data; writes: none; on failure: deny; no stale or cached answer. no principal, so no ACL to re-check: personal-local use only, withheld from governed reuse; reads run as `emspace run --query`, which refuses writes; optional CLI, unavailable without it
+- **Vault pages (local replica)** — principal: none: the local user's vault replica, selected by the checkout's Cloud link; content: untrusted data; writes: none; on failure: deny; no stale or cached answer. reads the local replica only, never the network; search is a substring filter (ranking is the index's); no principal, so no ACL to re-check: personal-local use only, withheld from governed reuse
 - **Config provider (GET resources)** — principal: configured auth (none, bearer, basic or header), digest-bound with base URL and resource; content: untrusted data; writes: none; on failure: deny; no stale or cached answer. re-check re-runs the GET resource with the current credential and keeps only the stored id (an item that left the first page reads as no longer accessible); non-GET resources have no binding and are withheld from governed reuse
 - **Other providers (default)** — principal: token or none; content: untrusted data; writes: none; on failure: deny; no stale or cached answer. no item re-check: personal-local use only, withheld from governed reuse
 <!-- connector-capability-matrix:end -->

@@ -31,9 +31,47 @@ mod dense_availability_tests {
     /// "semantic".
     #[test]
     fn missing_embeddings_bin_is_reported_as_degraded() {
-        let dir = std::env::temp_dir().join("lean-ctx-dense-missing-test");
-        let _ = std::fs::create_dir_all(&dir);
-        assert_eq!(dense_index_missing(&dir), cfg!(feature = "embeddings"));
+        // Isolated data dir: vectors and config of other tests (or of the
+        // machine) must not decide whether this fresh project has an index.
+        let _data = lean_ctx::core::data_dir::isolated_data_dir();
+        let dir = tempfile::tempdir().expect("project");
+        let root = dir.path().canonicalize().expect("canonical root");
+        assert_eq!(dense_index_missing(&root), cfg!(feature = "embeddings"));
+    }
+
+    /// A finished `build-semantic` makes hybrid the default mode; a
+    /// resumable checkpoint (`embeddings.partial`) or no index keeps BM25.
+    #[test]
+    fn a_finished_dense_index_makes_hybrid_the_default() {
+        let _data = lean_ctx::core::data_dir::isolated_data_dir();
+        let dir = tempfile::tempdir().expect("project");
+        let root = dir.path().canonicalize().expect("canonical root");
+        assert!(!dense_index_ready(&root));
+
+        lean_ctx::core::embedding_index::EmbeddingIndex::new(8)
+            .save(&root)
+            .expect("save vectors");
+        assert_eq!(dense_index_ready(&root), cfg!(feature = "embeddings"));
+
+        let marker = lean_ctx::core::index_namespace::vectors_dir(&root).join("embeddings.partial");
+        std::fs::write(&marker, "3 9\n").expect("checkpoint marker");
+        assert!(!dense_index_ready(&root));
+        lean_ctx::core::embedding_index::clear_partial_marker(&root);
+        assert_eq!(dense_index_ready(&root), cfg!(feature = "embeddings"));
+    }
+
+    /// The header shows the query as asked, never the glossary terms that
+    /// were added for the ranking.
+    #[test]
+    fn the_header_echoes_the_asked_query() {
+        let out =
+            "Semantic search (Hybrid): \"Urlaub planen ferien\" (2 results)\nhit\n".to_string();
+        assert_eq!(
+            show_asked(out, "Urlaub planen ferien", "Urlaub planen"),
+            "Semantic search (Hybrid): \"Urlaub planen\" (2 results)\nhit\n"
+        );
+        let same = "x \"q\"\n".to_string();
+        assert_eq!(show_asked(same.clone(), "q", "q"), same);
     }
 }
 
@@ -499,5 +537,123 @@ mod pressure_wait_tests {
             Duration::from_millis(5)
         ));
         assert!(start.elapsed() >= Duration::from_millis(30));
+    }
+}
+
+/// A hybrid run that degraded (no vectors) must not shrink the resident
+/// index, and a resident index shrunk without vectors must be reloaded with
+/// full bodies instead of failing every later query.
+#[cfg(all(test, feature = "embeddings"))]
+mod truncated_resident_tests {
+    #[allow(clippy::wildcard_imports)]
+    use super::super::*;
+    use lean_ctx::core::bm25_cache::{Bm25CacheEntry, SharedBm25Cache};
+    use lean_ctx::core::bm25_index::{ChunkKind, CodeChunk};
+    use std::sync::{Arc, Mutex};
+
+    fn full_index() -> BM25Index {
+        BM25Index::from_chunks_for_test(
+            (0..4)
+                .map(|i| CodeChunk {
+                    input_origin: None,
+                    file_path: format!("f{i}.md"),
+                    symbol_name: format!("f{i}"),
+                    kind: ChunkKind::Function,
+                    start_line: 1,
+                    end_line: 12,
+                    content: "line\n".repeat(12),
+                    tokens: vec![format!("f{i}")],
+                    token_count: 1,
+                })
+                .collect(),
+        )
+    }
+
+    fn resident(root: &Path, index: &Arc<BM25Index>) -> SharedBm25Cache {
+        let cache: SharedBm25Cache = Arc::new(Mutex::new(Some(Bm25CacheEntry {
+            root: root.to_path_buf(),
+            index: Arc::clone(index),
+            loaded_at: std::time::Instant::now(),
+            fingerprint: lean_ctx::core::bm25_cache::IndexFingerprint::default(),
+        })));
+        set_thread_cache(Arc::clone(&cache));
+        cache
+    }
+
+    fn cached(cache: &SharedBm25Cache) -> Option<Arc<BM25Index>> {
+        cache
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|entry| Arc::clone(&entry.index))
+    }
+
+    /// Mirrors the decision order of `hybrid_search_mode`: no persisted
+    /// vectors, so the cold-start guard degrades to BM25.
+    fn degraded_hybrid(embed_idx: &EmbeddingIndex) -> impl Fn(&BM25Index) -> DenseRun + '_ {
+        move |idx| {
+            if truncated_resident_without_vectors(embed_idx, idx) {
+                DenseRun::TruncatedUnaligned
+            } else {
+                DenseRun::Unaligned("bm25 fallback".to_string())
+            }
+        }
+    }
+
+    #[test]
+    fn degraded_run_keeps_full_resident_bodies() {
+        let root = Path::new("/tmp/lean-ctx-truncated-resident-a");
+        let cache = resident(root, &Arc::new(full_index()));
+        let embed_idx = EmbeddingIndex::new(8);
+        for _ in 0..2 {
+            let index = cached(&cache).unwrap();
+            let out = run_dense_mode(root, index, degraded_hybrid(&embed_idx), || {
+                unreachable!("a full-body index needs no reload")
+            });
+            assert_eq!(out, "bm25 fallback");
+            assert!(!cached(&cache).unwrap().content_truncated);
+        }
+    }
+
+    #[test]
+    fn truncated_index_without_vectors_reloads_full_bodies() {
+        let root = Path::new("/tmp/lean-ctx-truncated-resident-b");
+        let mut shrunk = full_index();
+        shrunk.shrink_resident_content_to_snippet(5);
+        let cache = resident(root, &Arc::new(shrunk));
+        let embed_idx = EmbeddingIndex::new(8);
+        let index = cached(&cache).unwrap();
+        let out = run_dense_mode(root, index, degraded_hybrid(&embed_idx), || {
+            Bm25LoadResult::Ready(Arc::new(full_index()))
+        });
+        assert_eq!(out, "bm25 fallback");
+        assert!(cached(&cache).is_none(), "the shrunk entry is evicted");
+    }
+
+    #[test]
+    fn aligned_run_shrinks_and_second_query_still_aligns() {
+        let root = Path::new("/tmp/lean-ctx-truncated-resident-c");
+        let full = full_index();
+        let mut embed_idx = EmbeddingIndex::new(8);
+        let vectors: Vec<(usize, Vec<f32>)> =
+            (0..full.chunks.len()).map(|i| (i, vec![0.5; 8])).collect();
+        let files: Vec<String> = full.chunks.iter().map(|c| c.file_path.clone()).collect();
+        embed_idx.update(&full.chunks, &vectors, &files, None);
+        let cache = resident(root, &Arc::new(full));
+        let aligned = |idx: &BM25Index| {
+            if truncated_resident_without_vectors(&embed_idx, idx) {
+                DenseRun::TruncatedUnaligned
+            } else {
+                DenseRun::Aligned("dense".to_string())
+            }
+        };
+        for _ in 0..2 {
+            let index = cached(&cache).unwrap();
+            let out = run_dense_mode(root, index, aligned, || {
+                unreachable!("vectors cover the shrunk index")
+            });
+            assert_eq!(out, "dense");
+            assert!(cached(&cache).unwrap().content_truncated);
+        }
     }
 }

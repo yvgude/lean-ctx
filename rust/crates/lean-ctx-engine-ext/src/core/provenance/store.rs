@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use super::retention::{self, AuditFloor, Retention};
 use super::{CheckpointId, CheckpointRecord, ProvenanceId, ProvenanceRecord};
 
 const PROVENANCE_FILE: &str = "provenance.jsonl";
@@ -14,7 +15,7 @@ const TEMPORARY_SUFFIX: &str = ".tmp";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "record_type", content = "record", rename_all = "snake_case")]
-enum StoredRecord {
+pub(super) enum StoredRecord {
     FileTouch(ProvenanceRecord),
     Checkpoint(CheckpointRecord),
 }
@@ -24,6 +25,8 @@ enum StoredRecord {
 pub struct ProvenanceStore {
     project_hash: String,
     path: PathBuf,
+    retention: Retention,
+    audit_floor: AuditFloor,
 }
 
 impl ProvenanceStore {
@@ -45,7 +48,39 @@ impl ProvenanceStore {
             .join("provenance")
             .join(&project_hash)
             .join(PROVENANCE_FILE);
-        Ok(Self { project_hash, path })
+        Ok(Self {
+            project_hash,
+            path,
+            retention: Retention::default(),
+            audit_floor: AuditFloor::Unknown,
+        })
+    }
+
+    /// The bounds applied whenever the store is rewritten.
+    #[must_use]
+    pub fn with_retention(mut self, retention: Retention) -> Self {
+        self.retention = retention;
+        self
+    }
+
+    /// The project whose active policy pack's `audit_retention_days` the
+    /// store honors. Without it the policy cannot be checked and nothing is
+    /// pruned.
+    #[must_use]
+    pub fn with_policy_root(mut self, project_root: impl Into<PathBuf>) -> Self {
+        self.audit_floor = AuditFloor::Project(project_root.into());
+        self
+    }
+
+    /// A fixed policy `audit_retention_days`, in place of a project's pack.
+    #[cfg(test)]
+    pub(super) fn with_fixed_audit_floor(mut self, days: Option<u32>) -> Self {
+        self.audit_floor = AuditFloor::Fixed(days);
+        self
+    }
+
+    pub fn retention(&self) -> &Retention {
+        &self.retention
     }
 
     pub fn project_hash(&self) -> &str {
@@ -188,6 +223,10 @@ impl ProvenanceStore {
     /// result only when the serialized records differ from the file on disk,
     /// so a callback that changed nothing (a duplicate `operation_id`, an
     /// update that set the same values) leaves the file untouched.
+    ///
+    /// Retention (`super::retention`) rides on the same rewrite: expired
+    /// groups go only when the records changed anyway, and a store over its
+    /// size ceiling is brought under it even by a no-op mutation.
     fn mutate<T>(
         &self,
         update: impl FnOnce(&mut Vec<StoredRecord>) -> Result<T, String>,
@@ -200,12 +239,23 @@ impl ProvenanceStore {
         let existing = self.read_content()?;
         let mut records = parse_records(existing.as_deref().unwrap_or_default())?;
         let result = update(&mut records)?;
-        let serialized = serialize_records(&records)?;
-        let unchanged = match existing.as_deref() {
+        let mut serialized = serialize_records(&records)?;
+        let is_unchanged = |serialized: &str, records: &[StoredRecord]| match existing.as_deref() {
             Some(current) => current == serialized,
             None => records.is_empty(),
         };
-        if !unchanged {
+        let changed = !is_unchanged(&serialized, &records);
+        if retention::prune(
+            &mut records,
+            &self.retention,
+            &self.audit_floor,
+            lean_ctx_time::UtcDateTime::now().timestamp(),
+            changed,
+            serialized.len() as u64,
+        ) {
+            serialized = serialize_records(&records)?;
+        }
+        if !is_unchanged(&serialized, &records) {
             self.write_records_atomic(&serialized)?;
         }
         drop(lock);

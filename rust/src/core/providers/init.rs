@@ -61,6 +61,8 @@ pub fn populate(registry: &ProviderRegistry, project_root: Option<&Path>) {
     // The space a project is linked to (`.emspace`); needs the project root.
     if let Some(root) = project_root {
         registry.register(Arc::new(EmspaceProvider::new(root)));
+        // The pages of the vault the checkout is linked to (local replica).
+        registry.register(Arc::new(super::vault_pages::VaultPagesProvider::new(root)));
     }
 
     // --- MCP Bridge providers (user-defined external MCP servers) ---
