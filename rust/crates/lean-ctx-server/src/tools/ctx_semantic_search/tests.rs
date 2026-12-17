@@ -31,9 +31,12 @@ mod dense_availability_tests {
     /// "semantic".
     #[test]
     fn missing_embeddings_bin_is_reported_as_degraded() {
-        let dir = std::env::temp_dir().join("lean-ctx-dense-missing-test");
-        let _ = std::fs::create_dir_all(&dir);
-        assert_eq!(dense_index_missing(&dir), cfg!(feature = "embeddings"));
+        // Isolated data dir: vectors and config of other tests (or of the
+        // machine) must not decide whether this fresh project has an index.
+        let _data = lean_ctx::core::data_dir::isolated_data_dir();
+        let dir = tempfile::tempdir().expect("project");
+        let root = dir.path().canonicalize().expect("canonical root");
+        assert_eq!(dense_index_missing(&root), cfg!(feature = "embeddings"));
     }
 
     /// A finished `build-semantic` makes hybrid the default mode; a

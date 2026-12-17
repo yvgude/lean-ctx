@@ -93,6 +93,11 @@ pub fn try_acquire_lock(
 
     let deadline = std::time::Instant::now().checked_add(timeout)?;
     let mut sleep_ms: u64 = 10;
+    // A reclaimed lock is retried at once, before the deadline check: with a
+    // zero timeout (build-semantic) the dead owner's lock was removed and the
+    // call still returned `None`, so nobody built. Bounded so a lock file that
+    // keeps reappearing cannot spin.
+    let mut immediate_retries = 3u8;
 
     loop {
         match std::fs::OpenOptions::new()
@@ -107,8 +112,12 @@ pub fn try_acquire_lock(
                 return Some(StartupLockGuard { path });
             }
             Err(_) => {
-                if lock_is_reclaimable(&path, stale_after) {
-                    let _ = std::fs::remove_file(&path);
+                if lock_is_reclaimable(&path, stale_after)
+                    && std::fs::remove_file(&path).is_ok()
+                    && immediate_retries > 0
+                {
+                    immediate_retries -= 1;
+                    continue;
                 }
             }
         }
@@ -290,6 +299,36 @@ mod tests {
             g.is_some(),
             "lock with a dead owner PID must be reclaimable"
         );
+    }
+
+    /// build-semantic asks with a zero timeout: a dead owner's lock must be
+    /// reclaimed and taken in the same call, not only removed.
+    #[test]
+    fn dead_owner_lock_is_taken_with_zero_timeout() {
+        let _env = crate::core::data_dir::test_env_lock();
+        let dir = tempfile::tempdir().unwrap();
+        let _guard = EnvVarGuard::set("LEAN_CTX_DATA_DIR", dir.path());
+
+        let lock_path = dir.path().join(".dead-owner-zero.lock");
+        std::fs::write(&lock_path, "4294967294\n").unwrap();
+
+        let g = try_acquire_lock("dead-owner-zero", Duration::ZERO, Duration::from_secs(30));
+        assert!(g.is_some(), "zero timeout must still take a reclaimed lock");
+        let owner = std::fs::read_to_string(&lock_path).unwrap();
+        assert_eq!(owner.trim(), std::process::id().to_string());
+    }
+
+    /// A live owner still wins against a zero-timeout caller.
+    #[test]
+    fn live_owner_lock_is_not_taken_with_zero_timeout() {
+        let _env = crate::core::data_dir::test_env_lock();
+        let dir = tempfile::tempdir().unwrap();
+        let _guard = EnvVarGuard::set("LEAN_CTX_DATA_DIR", dir.path());
+
+        let held = try_acquire_lock("live-owner-zero", Duration::ZERO, Duration::from_secs(30));
+        assert!(held.is_some());
+        let g = try_acquire_lock("live-owner-zero", Duration::ZERO, Duration::from_secs(30));
+        assert!(g.is_none());
     }
 
     #[test]

@@ -338,11 +338,11 @@
    "size": 1033
   },
   {
-   "blob": "fc3d61574ae68cb66324952b06e212814a52597e",
+   "blob": "5352b1ace57250cdf3cbba282d7074b41a5f42b3",
    "mode": "100644",
    "path": "CHANGELOG.md",
-   "sha256": "815ab060a4656a7c18e4f3b4bcd1b11df3d9afa7e00f79b7e1eabd5aedea9884",
-   "size": 1400234
+   "sha256": "eaaf3876218462840302ee93cff8e3088ced01972480e1f3f5914d40bffc8bc9",
+   "size": 1400630
   },
   {
    "blob": "77a7c7a520af8fc8b4df372eb5bd5fddcefbfecf",
@@ -18097,11 +18097,11 @@
    "size": 8280
   },
   {
-   "blob": "24b354bba02ff124cda3b021ff6f09e5b360f223",
+   "blob": "9b6223a95f74cd10e027429f1aab266e1b7b90d0",
    "mode": "100644",
    "path": "rust/crates/lean-ctx-server/src/tools/ctx_semantic_search/tests.rs",
-   "sha256": "06e983520b075273a59a1dceed313a465028c6df14578451eb1a2662fe9b72fa",
-   "size": 24516
+   "sha256": "9076545b8b81795ff02926efb6fc1ec4253fe9858736f42381978370f9794863",
+   "size": 24741
   },
   {
    "blob": "e4caff991160dd4364da0913e9a040876c1d8c55",
@@ -33112,11 +33112,11 @@
    "size": 1996
   },
   {
-   "blob": "b07619cb1e9f5fec11693c01e30ded5fd29dd4f1",
+   "blob": "a621c1c4655d04f0c5b1b6cbb38fd3e8d6693e92",
    "mode": "100644",
    "path": "rust/src/core/providers/vault_pages/glossary.rs",
-   "sha256": "50f9af770a1a4d4ca80ae9eabaf3b26c609f2b91100c3c9032f3d8bc611d5e2f",
-   "size": 9990
+   "sha256": "e50f6875ea8f56ac0f80bde638ef5512905c2ede9994a75f70c25a087ff1c3bc",
+   "size": 9996
   },
   {
    "blob": "c0a1b279a4c54b9da158a8ac81ee92798704b53a",
@@ -33924,11 +33924,11 @@
    "size": 8533
   },
   {
-   "blob": "613d373b4380c8b1a9f140dacb0b564f85ec8b23",
+   "blob": "82057479d50a9e4098640ae3c61a2b7802d08200",
    "mode": "100644",
    "path": "rust/src/core/startup_guard.rs",
-   "sha256": "2447d8ad8a5d97e962c461b612524d6ab0b3aa48891359158a0fed7c6848cae6",
-   "size": 16376
+   "sha256": "92cf95b6d521e3e2ae9d975a8075cc696074218464b5cc854c46b69191a806e8",
+   "size": 18226
   },
   {
    "blob": "e1ab1629f5cd92ddc58b3f6d33d8ade7ceaec994",
@@ -39844,7 +39844,7 @@
  ],
  "manifest_sha256": "8fcd2622c04283f97ec3e86d6ba9662b4af23152c96eabf125270e0d399b4823",
  "schema": 1,
- "source_commit": "aaf617b0ac8063602e3037f3d3d2726163b9db3b",
+ "source_commit": "dc5658d5d26eb807936d8a57a26381d832313be5",
  "tool_sha256": "86ea08dc440cce975409b9f805c74bf5beb402284f3200800381def3714c8f3c",
- "tree_sha256": "01b3cf8245c5bdff1fea6e2765961e2a0e2035d4dc06a9ce38496ded3dd1be7f"
+ "tree_sha256": "2fb31dd7881b74828195ca6a98963c3b305c902ac6c56dff9a9afeef0e5eea9e"
 }

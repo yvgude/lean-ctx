@@ -20,7 +20,7 @@
 //! - a table row `| Urlaub | Ferien, Freitage |` (separator and header rows skipped);
 //! - `Synonyme: Ferien, Freitage` under a heading `## Urlaub`.
 //!
-//! A term is at most [`MAX_TERM_WORDS`] words: a definition ("Urlaub: Die
+//! A term is at most three words (`MAX_TERM_WORDS`): a definition ("Urlaub: Die
 //! bezahlte Abwesenheit vom Arbeitsplatz") is not a synonym and is skipped.
 
 use std::collections::BTreeSet;

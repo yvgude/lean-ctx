@@ -61,6 +61,12 @@ Current positioning: [LeanCTX Engine — Context Gateway for AI Systems](docs/PO
   first, not the top-ranked hit. One source is still named exactly; several
   are now summarised by count and kind (`wiki 3 sources`,
   `2 sources: issue, wiki`). The session still records every origin.
+- **`build-semantic` after a crash builds on the first call.** A lock left by
+  a killed process (OOM, crash during embedding) was removed, but the
+  zero-wait `build-semantic` call still gave up and reported "another
+  lean-ctx process is already building the semantic index", so only a second
+  call built. A reclaimed lock is now taken in the same call; a lock of a
+  live process still wins.
 - **The provenance store is bounded (fixes #2334).** `provenance.jsonl` grew
   forever. The store now enforces the existing `[provenance] retention_days`
   (default 90, 0 = no age limit) plus an 8 MiB ceiling, oldest first.
