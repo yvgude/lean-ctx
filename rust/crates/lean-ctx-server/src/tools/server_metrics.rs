@@ -134,21 +134,26 @@ impl LeanCtxServer {
         path: Option<&str>,
     ) {
         let presence = self.presence_agent_id.read().await.clone();
-        if let Some(agent_id) = presence.as_deref()
-            && let Err(error) =
-                lean_ctx::core::agents::AgentRegistry::heartbeat_persistent(agent_id)
-        {
-            tracing::warn!("lean-ctx: failed to update MCP agent heartbeat: {error}");
-        }
         // The agent `ctx_agent register` made in this session keeps its
         // worker lease while the session calls tools; one that expired is
-        // renewed (and `read`/`wait` say so once).
-        if let Some(worker) = self.agent_id.read().await.clone()
-            && presence.as_deref() != Some(worker.as_str())
-            && let Err(error) =
-                lean_ctx::core::agents::AgentRegistry::renew_worker_persistent(&worker)
-        {
-            tracing::debug!("lean-ctx: failed to renew agent {worker}: {error}");
+        // renewed (and `read`/`wait` say so once). Both are persisted at most
+        // once per coalescing window per process, in one registry write off
+        // the async runtime, so many agents do not queue on the registry lock.
+        let worker = self.agent_id.read().await.clone();
+        if let Some(due) = lean_ctx::core::agents::AgentRegistry::due_tool_call_heartbeat(
+            presence.as_deref(),
+            worker.as_deref(),
+        ) {
+            tokio::task::spawn_blocking(move || {
+                let worker = due.worker().map(str::to_string);
+                let outcome = due.persist();
+                if let Some(Err(error)) = outcome.presence {
+                    tracing::warn!("lean-ctx: failed to update MCP agent heartbeat: {error}");
+                }
+                if let (Some(worker), Some(Err(error))) = (worker, outcome.worker) {
+                    tracing::debug!("lean-ctx: failed to renew agent {worker}: {error}");
+                }
+            });
         }
         let ts = lean_ctx_time::LocalDateTime::now()
             .format("%Y-%m-%d %H:%M:%S")

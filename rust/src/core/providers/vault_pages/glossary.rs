@@ -22,8 +22,16 @@
 //!
 //! A term is at most three words (`MAX_TERM_WORDS`): a definition ("Urlaub: Die
 //! bezahlte Abwesenheit vom Arbeitsplatz") is not a synonym and is skipped.
+//!
+//! A project may also name a local glossary file (`[search] glossary =
+//! "<path relative to the project root>"`, or `LEAN_CTX_GLOSSARY`, which
+//! wins). It is read like any project file: through the rooted admitted
+//! reader (path jail inside the project root, project policy and gateway on
+//! the original); a missing, refused or out-of-root file expands nothing.
+//! Its groups join the vault glossary's under the same order and cap.
 
 use std::collections::BTreeSet;
+use std::path::{Component, Path};
 
 use crate::core::bm25_index::{BM25Index, CodeChunk, tokenize};
 use crate::core::context_admission::origin::InputKind;
@@ -36,6 +44,12 @@ const MAX_TERM_WORDS: usize = 3;
 const MAX_TERM_CHARS: usize = 48;
 /// At most this many glossary passages are read for one query.
 const MAX_GLOSSARY_CHUNKS: usize = 256;
+/// A local glossary file larger than this is not read.
+const MAX_LOCAL_GLOSSARY_BYTES: usize = 256 * 1024;
+/// Overrides `[search] glossary`; set and empty turns the local glossary off.
+pub const GLOSSARY_ENV: &str = "LEAN_CTX_GLOSSARY";
+/// The tool the local glossary file is read for.
+const GLOSSARY_TOOL: &str = "ctx_search";
 
 /// Left sides that introduce synonyms of the section heading.
 const SYNONYM_KEYS: &[&str] = &[
@@ -60,26 +74,80 @@ const SEPARATORS: &[&str] = &["<->", "->", "=>", "↔", "⇔", "→", "⇒", "="
 /// when no admitted glossary passage of `index` maps any of its words.
 #[must_use]
 pub fn expand_query(index: &BM25Index, query: &str) -> Option<String> {
-    let mut gate = index.source_gate();
-    let groups: Vec<Vec<String>> = {
-        let mut groups = BTreeSet::new();
-        let glossary = index
-            .chunks
-            .iter()
-            .filter(|chunk| is_glossary_chunk(chunk) && admitted_as_wiki(chunk))
-            .take(MAX_GLOSSARY_CHUNKS);
-        for chunk in glossary {
-            let admitted = gate
-                .as_mut()
-                .is_none_or(|gate| gate.admits_unserved(&chunk.file_path, &chunk.content));
-            if admitted {
-                groups.extend(synonym_groups(&chunk.content));
-            }
-        }
-        groups.into_iter().collect()
-    };
+    expand_with(vault_groups(index), query)
+}
+
+/// [`expand_query`] with the groups of the project's local glossary file
+/// (`[search] glossary`, `LEAN_CTX_GLOSSARY`) added to the vault's.
+#[must_use]
+pub fn expand_query_with_local(index: &BM25Index, root: &Path, query: &str) -> Option<String> {
+    let mut groups = vault_groups(index);
+    let configured = crate::core::config::Config::load().search.glossary;
+    let setting = local_glossary_setting(std::env::var(GLOSSARY_ENV).ok(), configured);
+    if let Some(relative) = setting {
+        groups.extend(local_groups(root, &relative));
+    }
+    expand_with(groups, query)
+}
+
+fn expand_with(groups: BTreeSet<Vec<String>>, query: &str) -> Option<String> {
+    let groups: Vec<Vec<String>> = groups.into_iter().collect();
     let added = expansion(&groups, query);
     (!added.is_empty()).then(|| format!("{query} {}", added.join(" ")))
+}
+
+/// The synonym groups of the admitted glossary passages of `index`.
+fn vault_groups(index: &BM25Index) -> BTreeSet<Vec<String>> {
+    let mut gate = index.source_gate();
+    let mut groups = BTreeSet::new();
+    let glossary = index
+        .chunks
+        .iter()
+        .filter(|chunk| is_glossary_chunk(chunk) && admitted_as_wiki(chunk))
+        .take(MAX_GLOSSARY_CHUNKS);
+    for chunk in glossary {
+        let admitted = gate
+            .as_mut()
+            .is_none_or(|gate| gate.admits_unserved(&chunk.file_path, &chunk.content));
+        if admitted {
+            groups.extend(synonym_groups(&chunk.content));
+        }
+    }
+    groups
+}
+
+/// The local glossary path: the environment value when set (empty turns it
+/// off), else the configured one; `None` when neither names a file.
+pub(crate) fn local_glossary_setting(
+    env: Option<String>,
+    configured: Option<String>,
+) -> Option<String> {
+    let value = env.or(configured)?;
+    let value = value.trim();
+    (!value.is_empty()).then(|| value.to_owned())
+}
+
+/// The synonym groups of the local glossary file `relative` under `root`.
+/// Only a relative path that stays inside the root is read, and only
+/// through the rooted admitted reader; anything else gives no groups.
+pub(crate) fn local_groups(root: &Path, relative: &str) -> Vec<Vec<String>> {
+    let path = Path::new(relative);
+    let inside = path
+        .components()
+        .all(|part| matches!(part, Component::Normal(_) | Component::CurDir));
+    if !inside || path.as_os_str().is_empty() {
+        return Vec::new();
+    }
+    let root_text = root.to_string_lossy();
+    let full = root.join(path);
+    let mut remaining = MAX_LOCAL_GLOSSARY_BYTES;
+    let read = crate::core::admitted_sources::read(
+        &full.to_string_lossy(),
+        &root_text,
+        GLOSSARY_TOOL,
+        &mut remaining,
+    );
+    read.text().map(synonym_groups).unwrap_or_default()
 }
 
 /// Whether `chunk` is a passage of a glossary page: a `vault://` page whose

@@ -125,3 +125,67 @@ fn only_glossary_pages_expand_and_the_order_of_the_index_does_not_matter() {
     }
     assert_eq!(expand_query(&index, "Urlaub planen"), None);
 }
+
+// ─── local glossary file ─────────────────────────────────────────────────────
+
+#[test]
+fn the_environment_wins_over_the_configured_glossary() {
+    let configured = Some("brains/glossar.md".to_owned());
+    assert_eq!(
+        local_glossary_setting(Some("gl.md".into()), configured.clone()).as_deref(),
+        Some("gl.md")
+    );
+    assert_eq!(
+        local_glossary_setting(None, configured.clone()).as_deref(),
+        Some("brains/glossar.md")
+    );
+    assert_eq!(local_glossary_setting(Some("  ".into()), configured), None);
+    assert_eq!(local_glossary_setting(None, None), None);
+}
+
+#[test]
+fn a_local_glossary_file_reads_as_synonym_groups() {
+    let dir = tempfile::tempdir().expect("project");
+    let root = dir.path().canonicalize().expect("canonical root");
+    std::fs::create_dir_all(root.join("brains")).expect("brains");
+    std::fs::write(root.join("brains/glossar.md"), GLOSSARY).expect("glossary");
+    let groups = local_groups(&root, "brains/glossar.md");
+    assert_eq!(groups, synonym_groups(GLOSSARY));
+    assert!(groups.contains(&vec![
+        "ferien".to_owned(),
+        "freitage".into(),
+        "urlaub".into()
+    ]));
+    assert_eq!(
+        expansion(&groups, "Wann ist Urlaub?"),
+        vec!["ferien".to_owned(), "freitage".into()]
+    );
+}
+
+#[test]
+fn a_local_glossary_outside_the_root_or_missing_gives_nothing() {
+    let dir = tempfile::tempdir().expect("parent");
+    let parent = dir.path().canonicalize().expect("canonical parent");
+    std::fs::write(parent.join("glossar.md"), GLOSSARY).expect("outside glossary");
+    let root = parent.join("project");
+    std::fs::create_dir_all(&root).expect("root");
+    let outside = parent.join("glossar.md");
+    for relative in [
+        "../glossar.md",
+        outside.to_str().expect("utf-8 path"),
+        "missing.md",
+        "",
+    ] {
+        assert!(local_groups(&root, relative).is_empty(), "{relative:?}");
+    }
+}
+
+#[test]
+fn the_local_cap_matches_the_vault_cap() {
+    let text = (0..20)
+        .map(|i| format!("- alpha = term{i}\n"))
+        .collect::<Vec<_>>()
+        .concat();
+    let groups = synonym_groups(&text);
+    assert_eq!(expansion(&groups, "alpha").len(), MAX_ADDED_TERMS);
+}

@@ -1138,6 +1138,15 @@ pub(super) fn build(sections: &mut BTreeMap<String, SectionSchema>) {
             "Enable the dense (embedding) retrieval path. false → hybrid search ranks with BM25 + graph + rerank (+ SPLADE) only, skipping the embedding engine and the persistent embeddings.json (lighter footprint, no embed latency). An explicit mode=dense query still forces dense.",
         ),
     );
+    search.insert(
+        "glossary".into(),
+        key_with_env(
+            "string?",
+            serde_json::json!(null),
+            "Project glossary file (path relative to the project root, e.g. \"brains/glossar.md\") whose synonym lines expand ctx_search action=semantic queries in bm25, dense and hybrid mode, like a vault glossary page: `Urlaub = Ferien, Freitage`, table rows, or `Synonyme: …` under a heading. Read through the admitted project reader; a missing file or one outside the root expands nothing. At most 8 terms are added. The env value wins; set and empty turns it off.",
+            "LEAN_CTX_GLOSSARY",
+        ),
+    );
     sections.insert("search".into(), SectionSchema {
             description: "Hybrid search weights for ctx_search action=semantic (BM25 + dense vector + SPLADE + graph proximity)".into(),
             keys: search,

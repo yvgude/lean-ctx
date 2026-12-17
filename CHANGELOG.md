@@ -6,6 +6,44 @@ Current positioning: [LeanCTX Engine — Context Gateway for AI Systems](docs/PO
 
 ## [Unreleased]
 
+## [3.12.23] — 2026-12-17
+
+### Added
+
+- **Project glossary for semantic search.** `[search] glossary = "<path
+  relative to the project root>"` (or `LEAN_CTX_GLOSSARY`, which wins; set
+  and empty turns it off) names a glossary file in the project, for example
+  `brains/glossar.md`. Its synonym lines (`Urlaub = Ferien, Freitage`, list
+  entries, table rows, `Synonyme: …` under a heading) expand
+  `ctx_search action=semantic` queries in bm25, dense and hybrid mode,
+  together with a vault glossary under the same order and 8-term cap. The
+  file is read through the admitted project reader and must stay inside the
+  project root; a missing, refused or out-of-root file expands nothing.
+
+### Changed
+
+- **Markdown files are indexed by section.** The search index cuts `.md`,
+  `.markdown` and `.mdx` files at their headings (outside code fences), like
+  vault pages; a section longer than 40 lines or 4 KiB is split at a line end.
+  Prose files (`txt`, `rst`, `org`, `adoc`, `tex` and Markdown) no longer run
+  the code-symbol detection, so a line starting with `class `, `def ` or
+  `function ` no longer makes that block the file's only chunk. Existing
+  indexes are rebuilt once after the update.
+
+### Performance
+
+- **Many agents on one machine no longer queue on the agent registry.** Every
+  tool call of every agent rewrote the whole shared `registry.json` under its
+  file lock, once or twice, on the async runtime. A process now persists an
+  agent's heartbeat at most once per coalescing window (an eighth of the
+  worker lease, at most 15 s, so the 120 s lease is renewed long before it
+  runs out), presence heartbeat and worker renewal in one write, off the
+  async runtime. A registry change that changes nothing (a `read` without
+  unread messages, a heartbeat within the window) no longer rewrites the
+  file. `ctx_agent` `register`, `list`, `info` and `sync` sweep stale
+  presences at most once per 30 s per process; the first call of a process
+  and the background reaper always sweep.
+
 ## [3.12.22] — 2026-12-17
 
 ### Added

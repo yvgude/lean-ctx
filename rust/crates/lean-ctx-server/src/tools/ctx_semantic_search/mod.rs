@@ -157,9 +157,11 @@ fn handle_inner(
     if index.doc_count == 0 {
         return "No admitted text chunks available for local search.".to_string();
     }
-    // A vault glossary's synonyms join the query (admitted text only); the
-    // output shows the query as asked.
-    let expanded = lean_ctx::core::providers::vault_pages::glossary::expand_query(&index, query);
+    // Synonyms of a vault glossary and of the project's local glossary file
+    // join the query (admitted text only); the output shows the query as asked.
+    let expanded = lean_ctx::core::providers::vault_pages::glossary::expand_query_with_local(
+        &index, root, query,
+    );
     let searched = expanded.as_deref().unwrap_or(query);
 
     match mode.as_str() {
@@ -247,7 +249,9 @@ fn default_hybrid(
     if index.doc_count == 0 {
         return None;
     }
-    let expanded = lean_ctx::core::providers::vault_pages::glossary::expand_query(&index, query);
+    let expanded = lean_ctx::core::providers::vault_pages::glossary::expand_query_with_local(
+        &index, root, query,
+    );
     let searched = expanded.as_deref().unwrap_or(query);
     let out = run_dense_mode(
         root,

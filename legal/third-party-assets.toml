@@ -4,11 +4,11 @@ authority = "THIRD_PARTY_NOTICES"
 
 [inputs]
 cargo_lock = "rust/Cargo.lock"
-cargo_lock_sha256 = "5b83ae6f641bc773fc4e90871ea6894872b2f84e56b2bd597d7abd3c1399e82f"
+cargo_lock_sha256 = "189fa17977b2135372b8bb4eae49b3dc6dde06bd2f4ca53caa90eecec6f95851"
 sbom = "SBOM.cdx.json"
-sbom_sha256 = "f283107658faa2cab8a5c4c0cdd1bde5a123d3f32c4ed6e6c15007ac9ed6277f"
+sbom_sha256 = "1a393c9f172b1ce07f8671c91ff6273616e698af71aaaf38e7949e7fa8c12161"
 npm_lock = "packages/pi-lean-ctx/package-lock.json"
-npm_lock_sha256 = "effe625708f4add31d9ae14b8122ecdc5eec1ad51f8d1668c2ea36c9d343efdb"
+npm_lock_sha256 = "7e45181a262b4729d16409833188a81ca5b4a147e6b724dd19ce3ddfa6bcee44"
 
 [license_texts]
 mit = """

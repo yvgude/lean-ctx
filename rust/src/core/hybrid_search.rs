@@ -56,6 +56,11 @@ pub struct HybridConfig {
     /// (a few hundred chunks) where nearly every chunk lands in both lists.
     #[serde(default)]
     pub fusion: FusionMode,
+    /// A glossary file of the project (path relative to the project root)
+    /// whose synonym lines expand semantic-search queries, like a vault
+    /// glossary page. `LEAN_CTX_GLOSSARY` overrides it. Unset: none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub glossary: Option<String>,
 }
 
 /// Merge strategy for hybrid search (`[search] fusion`).
@@ -85,6 +90,7 @@ impl Default for HybridConfig {
             splade_weight: 0.5,
             dense_enabled: true,
             fusion: FusionMode::Rrf,
+            glossary: None,
         }
     }
 }

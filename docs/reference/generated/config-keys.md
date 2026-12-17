@@ -513,6 +513,7 @@ Hybrid search weights for ctx_search action=semantic (BM25 + dense vector + SPLA
 - `dense_enabled` (bool, default `true`) — Enable the dense (embedding) retrieval path. false → hybrid search ranks with BM25 + graph + rerank (+ SPLADE) only, skipping the embedding engine and the persistent embeddings.json (lighter footprint, no embed latency). An explicit mode=dense query still forces dense.
 - `dense_weight` (f64, default `1.0`) — Dense vector search weight in RRF fusion
 - `fusion` (enum: rrf | interleave, default `rrf`) — How BM25 and dense rankings merge. rrf sums reciprocal ranks, then applies SPLADE, session-graph and rerank boosts. interleave alternates the two lists (BM25 #1, dense #1, …), keeps the first chunk per file and skips those boosts; for small corpora where nearly every chunk is in both lists.
+- `glossary` (string?, default `null` — env `LEAN_CTX_GLOSSARY`) — Project glossary file (path relative to the project root, e.g. "brains/glossar.md") whose synonym lines expand ctx_search action=semantic queries in bm25, dense and hybrid mode, like a vault glossary page: `Urlaub = Ferien, Freitage`, table rows, or `Synonyme: …` under a heading. Read through the admitted project reader; a missing file or one outside the root expands nothing. At most 8 terms are added. The env value wins; set and empty turns it off.
 - `splade_weight` (f64, default `0.5`) — SPLADE expansion weight (0.0 to disable)
 
 ## `[secret_detection]`

@@ -211,3 +211,91 @@ fn a_value_expands_to_its_key_case_insensitively() {
     // `ferien` is the value of `urlaub: ferien`; the answer says "Urlaub".
     assert_finds(&project.root, "Wann darf ich in die FERIEN?", ABWESENHEIT);
 }
+
+// ─── local glossary file (`[search] glossary`) ───────────────────────────────
+
+const LOCAL_ANSWER: &str = "brains/weiterbildung.md";
+
+/// Community mode with dense off and `[search] glossary = <setting>`.
+fn community_with_glossary(
+    setting: &str,
+) -> (
+    lean_ctx::core::data_dir::IsolatedDataDir,
+    lean_ctx::core::policy::runtime::TestPolicyOverride,
+) {
+    let config = format!("[search]\ndense_enabled = false\nglossary = \"{setting}\"\n");
+    let data = lean_ctx::core::data_dir::isolated_data_dir_with(|dir| {
+        std::fs::write(dir.join("config.toml"), &config).expect("config");
+    });
+    (
+        data,
+        lean_ctx::core::policy::runtime::TestPolicyOverride::set(None),
+    )
+}
+
+/// A checkout with no vault: the answer and a local glossary file. The
+/// same glossary also lies next to the checkout, outside its root.
+fn local_checkout() -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().expect("project");
+    let outside = dir.path().canonicalize().expect("canonical parent");
+    std::fs::write(
+        outside.join("glossar.md"),
+        "| Kurs | Weiterbildung, Schulung |\n",
+    )
+    .expect("outside glossary");
+    let root = outside.join("project");
+    std::fs::create_dir_all(root.join(".git")).expect("git dir");
+    std::fs::create_dir_all(root.join("brains")).expect("brains");
+    std::fs::write(
+        root.join(LOCAL_ANSWER),
+        "# Weiterbildung\n\nFür Weiterbildung zahlen wir bis 2000 Franken im Jahr.\n",
+    )
+    .expect("answer");
+    std::fs::write(
+        root.join("brains/glossar.md"),
+        "# Glossar\n\n| Begriff | Synonyme |\n|---|---|\n| Kurs | Weiterbildung, Schulung |\n",
+    )
+    .expect("glossary");
+    (dir, root)
+}
+
+fn local_paths(root: &Path, query: &str) -> Vec<(&'static str, String)> {
+    vec![
+        ("bm25", search(root, query, Some("bm25"))),
+        ("hybrid", search(root, query, Some("hybrid"))),
+        ("default-hybrid", search_default_hybrid(root, query)),
+    ]
+}
+
+#[test]
+fn a_local_glossary_file_expands_every_search_path() {
+    let (_data, _community) = community_with_glossary("brains/glossar.md");
+    let (_dir, root) = local_checkout();
+    let first = local_paths(&root, KURS);
+    for (path, out) in &first {
+        assert!(
+            out.contains(LOCAL_ANSWER),
+            "{path}: {KURS} finds the answer:\n{out}"
+        );
+        let head = out.lines().next().unwrap_or_default();
+        assert!(
+            head.contains(&format!("\"{KURS}\"")),
+            "{path}: asked query shown:\n{out}"
+        );
+    }
+    assert_eq!(first, local_paths(&root, KURS), "deterministic (#498)");
+}
+
+#[test]
+fn a_missing_or_escaping_local_glossary_expands_nothing() {
+    for setting in ["brains/missing.md", "../glossar.md", "/etc/hosts", ""] {
+        let (_data, _community) = community_with_glossary(setting);
+        let (_dir, root) = local_checkout();
+        for (path, out) in local_paths(&root, KURS) {
+            assert!(
+                !out.contains(LOCAL_ANSWER),
+                "{setting:?} {path}: no expansion, no answer:\n{out}"
+            );
+        }
+    }
+}

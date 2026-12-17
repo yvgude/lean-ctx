@@ -5,7 +5,7 @@ use std::path::Path;
 #[cfg(test)]
 use super::diary::{AgentDiary, DiaryEntryType};
 use super::persistence::{
-    FileLock, ProcessIdentityIndex, agents_dir, create_agents_dir, generate_short_id,
+    FileLock, ProcessIdentityIndex, Snapshot, agents_dir, create_agents_dir, generate_short_id,
     load_registry_file, mutate_persistent, save_registry_file,
 };
 use super::{
@@ -761,12 +761,24 @@ impl AgentRegistry {
         }
         // Upgrade legacy records only from their owning process. This avoids a
         // migration gap while still rejecting a PID reused by unrelated work.
+        let now = UtcDateTime::now();
+        let fresh = agent.status == AgentStatus::Active
+            && agent.status_message.as_deref() != Some(TRANSPORT_IDLE)
+            && agent.process_identity.as_ref() == Some(&identity)
+            && agent.last_active <= now
+            && agent.last_active
+                > now - lean_ctx_time::Duration::seconds(heartbeat_coalesce_secs());
+        if fresh {
+            // A heartbeat this recent already holds the lease: leaving the
+            // record as it is lets the caller skip rewriting the registry.
+            return Ok(());
+        }
         agent.process_identity = Some(identity);
         agent.status = AgentStatus::Active;
         if agent.status_message.as_deref() == Some(TRANSPORT_IDLE) {
             agent.status_message = None;
         }
-        agent.last_active = UtcDateTime::now();
+        agent.last_active = now;
         Ok(())
     }
 
@@ -1350,8 +1362,9 @@ impl AgentRegistry {
 
         let path = dir.join("registry.json");
         let mut registry = load_registry_file(&path)?.unwrap_or_default();
+        let snapshot = Snapshot::of(&registry)?;
         let out = f(&mut registry);
-        registry.save_locked(&dir)?;
+        snapshot.save_if_changed(&path, &mut registry)?;
         Ok((registry, out))
     }
 }
@@ -1392,3 +1405,11 @@ mod presence_tests;
 
 #[path = "registry_logical_session.rs"]
 mod logical_session;
+
+#[path = "registry_throttle.rs"]
+mod throttle;
+#[cfg(test)]
+#[path = "registry_throttle_tests.rs"]
+mod throttle_tests;
+use throttle::heartbeat_coalesce_secs;
+pub use throttle::{DueHeartbeat, HeartbeatOutcome};

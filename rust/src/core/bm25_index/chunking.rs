@@ -426,6 +426,19 @@ fn extract_chunks_fallback_budgeted(
     if lines.is_empty() {
         return Ok(Vec::new());
     }
+    if super::markdown::is_markdown(file_path) {
+        return markdown_chunks(file_path, &lines, remaining_bytes, remaining_chunks);
+    }
+    if super::markdown::is_prose(file_path) {
+        // Prose has no code symbols: a sentence starting with "class " or
+        // "function " must not make that paragraph the only chunk.
+        return extract_content_defined_windows(
+            file_path,
+            content,
+            remaining_bytes,
+            remaining_chunks,
+        );
+    }
 
     let mut chunks = Vec::new();
     let mut i = 0;
@@ -469,6 +482,44 @@ fn extract_chunks_fallback_budgeted(
             extract_content_defined_windows(file_path, content, remaining_bytes, remaining_chunks)?;
     }
 
+    Ok(chunks)
+}
+
+/// A markdown file cut at its headings (`markdown::sections`). A section
+/// is named by its heading; text before the first heading by its line range.
+fn markdown_chunks(
+    file_path: &str,
+    lines: &[&str],
+    remaining_bytes: &mut usize,
+    remaining_chunks: &mut usize,
+) -> Result<Vec<CodeChunk>, String> {
+    let sections = super::markdown::sections(lines, MAX_FALLBACK_WINDOWS);
+    let mut chunks = Vec::with_capacity(sections.len());
+    for section in sections {
+        let body = &lines[section.start..=section.end];
+        let bytes = body
+            .iter()
+            .map(|line| line.len())
+            .sum::<usize>()
+            .saturating_add(body.len().saturating_sub(1));
+        let name = section
+            .heading
+            .unwrap_or_else(|| format!("{file_path}#L{}-{}", section.start + 1, section.end + 1));
+        charge_chunk(file_path, &name, bytes, remaining_bytes, remaining_chunks)?;
+        let text = body.join("\n");
+        let token_count = tokenize(&text).len();
+        chunks.push(CodeChunk {
+            input_origin: None,
+            file_path: file_path.to_string(),
+            symbol_name: name,
+            kind: ChunkKind::Module,
+            start_line: section.start + 1,
+            end_line: section.end + 1,
+            content: text,
+            tokens: Vec::new(),
+            token_count,
+        });
+    }
     Ok(chunks)
 }
 
@@ -883,7 +934,7 @@ mod fallback_coverage_tests {
             at > 40 * 1024 && at < content.len() - 20 * 1024,
             "needle sits mid-file"
         );
-        let chunks = extract_chunks_fallback("notes/long.md", &content);
+        let chunks = extract_chunks_fallback("notes/long.txt", &content);
         assert!(chunks.len() > 50, "more than the old 50-chunk cut");
         assert!(chunks.len() <= MAX_FALLBACK_WINDOWS);
         let hit = chunks
@@ -901,7 +952,7 @@ mod fallback_coverage_tests {
         // never dropped.
         let content = prose(1536 * 1024);
         assert!(crate::core::rabin_karp::chunk(&content).len() > MAX_FALLBACK_WINDOWS);
-        let chunks = extract_chunks_fallback("notes/book.md", &content);
+        let chunks = extract_chunks_fallback("notes/book.txt", &content);
         assert!(chunks.len() > 200 && chunks.len() <= MAX_FALLBACK_WINDOWS);
         assert_last_line_indexed(&content, &chunks);
         assert_exact_cover(&content, &chunks);
@@ -912,7 +963,7 @@ mod fallback_coverage_tests {
         let content = prose(200 * 1024);
         let segments = crate::core::rabin_karp::chunk(&content).len();
         assert!(segments > 200 && segments <= MAX_FALLBACK_WINDOWS);
-        let chunks = extract_chunks_fallback("notes/mid.md", &content);
+        let chunks = extract_chunks_fallback("notes/mid.txt", &content);
         assert!(chunks.len() > 200);
         assert_last_line_indexed(&content, &chunks);
         assert_exact_cover(&content, &chunks);
@@ -924,7 +975,7 @@ mod fallback_coverage_tests {
     #[test]
     fn fallback_windows_never_split_a_word() {
         let content = prose(64 * 1024);
-        let chunks = extract_chunks_fallback("notes/words.md", &content);
+        let chunks = extract_chunks_fallback("notes/words.txt", &content);
         assert!(chunks.len() > 10);
         for pair in chunks.windows(2) {
             let left = pair[0].content.chars().last().unwrap();
@@ -943,8 +994,8 @@ mod fallback_coverage_tests {
     #[test]
     fn fallback_windows_are_deterministic_and_respect_the_budget() {
         let content = prose(300 * 1024);
-        let a = extract_chunks_fallback("a.md", &content);
-        let b = extract_chunks_fallback("a.md", &content);
+        let a = extract_chunks_fallback("a.txt", &content);
+        let b = extract_chunks_fallback("a.txt", &content);
         assert_eq!(
             a.iter().map(|c| &c.content).collect::<Vec<_>>(),
             b.iter().map(|c| &c.content).collect::<Vec<_>>()
@@ -952,8 +1003,125 @@ mod fallback_coverage_tests {
         let mut bytes = usize::MAX;
         let mut count = 3;
         assert!(
-            extract_chunks_fallback_budgeted("a.md", &content, &mut bytes, &mut count).is_err(),
+            extract_chunks_fallback_budgeted("a.txt", &content, &mut bytes, &mut count).is_err(),
             "an exceeded budget is an error, never a silent truncation"
         );
+    }
+}
+
+#[cfg(test)]
+mod markdown_chunk_tests {
+    use super::*;
+
+    const NOTE: &str = "# Offerte Acme\n\
+Kurzfassung für den Kunden.\n\
+\n\
+## Leistungen\n\
+class A tickets are answered within a day.\n\
+def ault settings stay as they are.\n\
+function owners sign the plan.\n\
+\n\
+## Preise\n\
+CHF 2500 pro Assessment.\n";
+
+    fn identity(chunks: &[CodeChunk]) -> Vec<(String, usize, usize, String)> {
+        chunks
+            .iter()
+            .map(|c| {
+                (
+                    c.symbol_name.clone(),
+                    c.start_line,
+                    c.end_line,
+                    c.content.clone(),
+                )
+            })
+            .collect()
+    }
+
+    /// A markdown line starting with "class ", "def " or "function " is prose:
+    /// before, it became the only chunk of the file and every other section
+    /// was unsearchable.
+    #[test]
+    fn markdown_is_cut_at_headings_not_at_code_words() {
+        let chunks = extract_chunks_fallback("brains/acme.md", NOTE);
+        assert_eq!(
+            identity(&chunks),
+            vec![
+                (
+                    "Offerte Acme".into(),
+                    1,
+                    2,
+                    "# Offerte Acme\nKurzfassung für den Kunden.".into()
+                ),
+                (
+                    "Leistungen".into(),
+                    4,
+                    7,
+                    "## Leistungen\nclass A tickets are answered within a day.\n\
+def ault settings stay as they are.\nfunction owners sign the plan."
+                        .into()
+                ),
+                (
+                    "Preise".into(),
+                    9,
+                    10,
+                    "## Preise\nCHF 2500 pro Assessment.".into()
+                ),
+            ]
+        );
+        assert!(chunks.iter().all(|c| c.kind == ChunkKind::Module));
+        assert!(
+            chunks
+                .iter()
+                .all(|c| c.token_count == tokenize(&c.content).len())
+        );
+    }
+
+    #[test]
+    fn markdown_chunks_are_deterministic_and_admitted_alike() {
+        let a = extract_chunks_fallback("brains/acme.md", NOTE);
+        let b = extract_admitted_chunks("brains/acme.md", NOTE, &mut (1 << 20), &mut 64).unwrap();
+        assert_eq!(identity(&a), identity(&b));
+        let mut bytes = usize::MAX;
+        let mut count = 2;
+        assert!(
+            extract_chunks_fallback_budgeted("brains/acme.md", NOTE, &mut bytes, &mut count)
+                .is_err(),
+            "an exceeded budget is an error, never a silent truncation"
+        );
+    }
+
+    #[test]
+    fn markdown_text_before_any_heading_is_named_by_its_lines() {
+        let text = "plain intro\nsecond line\n## Next\nbody\n";
+        let chunks = extract_chunks_fallback("n.md", text);
+        assert_eq!(chunks[0].symbol_name, "n.md#L1-2");
+        assert_eq!(chunks[1].symbol_name, "Next");
+        assert_eq!((chunks[1].start_line, chunks[1].end_line), (3, 4));
+    }
+
+    #[test]
+    fn long_markdown_sections_split_at_forty_lines() {
+        let mut text = String::from("## Journal\n");
+        for i in 0..90 {
+            text.push_str(&format!("Eintrag {i} ohne Überschrift.\n"));
+        }
+        let chunks = extract_chunks_fallback("journal.md", &text);
+        let ranges: Vec<(usize, usize)> =
+            chunks.iter().map(|c| (c.start_line, c.end_line)).collect();
+        assert_eq!(ranges, vec![(1, 40), (41, 80), (81, 91)]);
+        assert!(chunks.iter().all(|c| c.symbol_name == "Journal"));
+    }
+
+    /// Plain-text prose never runs code-symbol detection either: the whole
+    /// file is windowed, so the paragraph after "function …" stays indexed.
+    #[test]
+    fn plain_text_prose_skips_symbol_detection() {
+        let text =
+            "function of the board: approve budgets.\n\nThe second paragraph names Zermatt.\n";
+        let chunks = extract_chunks_fallback("minutes.txt", text);
+        let joined: String = chunks.iter().map(|c| c.content.as_str()).collect();
+        assert_eq!(joined, text);
+        assert!(chunks.iter().all(|c| c.kind == ChunkKind::Module));
     }
 }

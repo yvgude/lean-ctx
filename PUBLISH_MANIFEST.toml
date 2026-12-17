@@ -610,6 +610,9 @@ new_paths = [
   "rust/src/core/a2a/task/gateway_tests.rs",
   # Split from registry.rs for the LOC gate (3.12.10 release fix; own work, Apache-2.0).
   "rust/src/core/agents/registry_logical_session.rs",
+  # Per-process heartbeat and sweep throttles of the agent registry (own work, Apache-2.0).
+  "rust/src/core/agents/registry_throttle.rs",
+  "rust/src/core/agents/registry_throttle_tests.rs",
   "rust/src/core/agents/types/lineage_tests.rs",
   # Split from pathutil.rs for the LOC gate (#2333 canonicalize pool; 3.12.20 release fix; own work, Apache-2.0).
   "rust/src/core/pathutil/canon_pool.rs",
@@ -634,6 +637,7 @@ new_paths = [
   "rust/src/core/bm25_index/provider_origin.rs",
   "rust/src/core/bm25_index/served_ranking.rs",
   "rust/src/core/bm25_index/source_gate.rs",
+  "rust/src/core/bm25_index/markdown.rs",
   "rust/src/core/config/proxy_upstream.rs",
   "rust/src/core/context_admission/carrier.rs",
   "rust/src/core/context_admission/carrier/tests.rs",
