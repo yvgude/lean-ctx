@@ -305,11 +305,20 @@ fn local_paths(root: &Path, query: &str) -> Vec<(&'static str, String)> {
     ]
 }
 
+/// [`local_paths`] with `/` separators: results name files with the
+/// platform's separator.
+fn local_paths_slashed(root: &Path, query: &str) -> Vec<(&'static str, String)> {
+    local_paths(root, query)
+        .into_iter()
+        .map(|(path, out)| (path, out.replace('\\', "/")))
+        .collect()
+}
+
 #[test]
 fn a_local_glossary_file_expands_every_search_path() {
     let (_data, _community) = community_with_glossary("brains/glossar.md");
     let (_dir, root) = local_checkout();
-    let first = local_paths(&root, KURS);
+    let first = local_paths_slashed(&root, KURS);
     for (path, out) in &first {
         assert!(
             out.contains(LOCAL_ANSWER),
@@ -321,7 +330,11 @@ fn a_local_glossary_file_expands_every_search_path() {
             "{path}: asked query shown:\n{out}"
         );
     }
-    assert_eq!(first, local_paths(&root, KURS), "deterministic (#498)");
+    assert_eq!(
+        first,
+        local_paths_slashed(&root, KURS),
+        "deterministic (#498)"
+    );
 }
 
 #[test]
