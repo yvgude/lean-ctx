@@ -147,16 +147,22 @@ fn search(root: &Path, query: &str, mode: Option<&str>) -> String {
 
 /// The default-hybrid path (`mode` omitted with a built dense index).
 ///
-/// `default_hybrid` answers `None` while any background index build of the
-/// process runs (`index_orchestrator::is_building` is global, and with all
-/// features parallel tests keep graph/dense builds going), so wait the way
-/// an agent retries instead of failing on another test's build.
+/// `default_hybrid` answers `None` while it has no persisted index for this
+/// root and any background index build of the process runs
+/// (`index_orchestrator::is_building` is global, and with all features
+/// parallel tests keep graph/dense builds going without pause). So build this
+/// root's index first and wait until it is on disk: a persisted index answers
+/// whatever other projects are building.
 fn search_default_hybrid(root: &Path, query: &str) -> String {
     let filter = SearchFilter::new(None, None).expect("no filter");
+    let text = root.to_string_lossy().into_owned();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
     loop {
         if let Some(out) = default_hybrid(query, root, 10, false, &filter) {
             return out;
+        }
+        if lean_ctx::core::index_orchestrator::try_load_bm25_index(&text).is_none() {
+            lean_ctx::core::index_orchestrator::ensure_all_background(&text);
         }
         assert!(
             std::time::Instant::now() < deadline,
