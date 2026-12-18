@@ -76,8 +76,9 @@ pub fn on_memory_pressure(level: memory_guard::PressureLevel) -> bool {
         super::content_cache::clear();
         super::ann_cache::clear();
         let search_dropped = super::search_index::clear_resident();
+        let views_dropped = super::bm25_index::clear_admitted_views();
         super::graph_cache::invalidate(None);
-        made_progress |= content_bytes > 0 || ann_bytes > 0 || search_dropped;
+        made_progress |= content_bytes > 0 || ann_bytes > 0 || search_dropped || views_dropped;
     }
 
     made_progress

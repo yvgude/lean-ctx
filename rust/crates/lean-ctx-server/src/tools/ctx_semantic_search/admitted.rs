@@ -127,7 +127,9 @@ pub(super) fn fresh_index_within(
     // Provider items and other external chunks are no files the walk above
     // reads: they join an unscoped view from the persisted index, each only
     // when its source serves it to this caller now (`source_gate`).
-    if filter.is_active() {
+    // Without provider origins on record no stored external chunk is served
+    // (`with_served_external_from`): the stored index need not be loaded.
+    if filter.is_active() || !BM25Index::has_provider_origins(&root) {
         return Ok(built);
     }
     let _external_phase = lean_ctx::core::phase_timing::enter(EXTERNAL_PHASE);

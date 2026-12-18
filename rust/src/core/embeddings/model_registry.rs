@@ -314,8 +314,10 @@ pub struct ModelConfig {
     pub query_prefix: Option<String>,
     /// Optional prefix prepended to documents/code before embedding.
     pub document_prefix: Option<String>,
-    /// Whether the model expects token_type_ids input (BERT-style).
-    /// Some models (e.g. nomic-embed) only use input_ids + attention_mask.
+    /// Whether the model requires a token_type_ids input (BERT-style); loading
+    /// fails when the graph has none. `false` does not skip the input: any
+    /// graph that declares one (nomic-embed's ONNX export does) gets it bound
+    /// by name and fed zeros (GH #2343).
     pub needs_token_type_ids: bool,
     /// How per-token hidden states become one vector (ONNX models only).
     pub pooling: Pooling,

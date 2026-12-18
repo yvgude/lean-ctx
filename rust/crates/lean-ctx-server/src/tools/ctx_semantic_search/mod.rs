@@ -137,6 +137,11 @@ fn handle_inner(
         return answer;
     }
 
+    // Both rankings, each as its own mode ranks, in one call (`rankings`).
+    if mode == "both" {
+        return rankings::both_rankings(tool, query, root, top_k, &filter);
+    }
+
     // #2063: the two branches are different work. `bm25` (also the default
     // mode) reads and admits every source now; the other modes load the
     // persisted index. One shared label sent a stalled source scan to the
@@ -674,6 +679,7 @@ mod admitted;
 pub(crate) use lean_ctx::core::bm25_store;
 mod dense;
 pub(crate) mod multi_root;
+mod rankings;
 mod scope;
 
 pub(crate) use bm25_store::*;
@@ -684,5 +690,9 @@ pub(crate) use scope::*;
 
 #[cfg(test)]
 mod glossary_tests;
+#[cfg(test)]
+mod perf_tests;
+#[cfg(test)]
+mod rankings_tests;
 #[cfg(test)]
 mod tests;

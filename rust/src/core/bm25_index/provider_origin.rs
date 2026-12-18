@@ -160,6 +160,14 @@ impl BM25Index {
         }
     }
 
+    /// Whether the persisted index of `root` has provider origins on record.
+    /// Without them no stored external chunk can be served
+    /// (`with_served_external_from`), so a caller merging served external
+    /// items need not load the stored index at all.
+    pub fn has_provider_origins(root: &Path) -> bool {
+        super::index_dir(root).join(FILE).is_file()
+    }
+
     /// This index with the origins recorded beside the index file in `dir`.
     #[must_use]
     pub(super) fn with_provider_origins(self, dir: &Path) -> Self {

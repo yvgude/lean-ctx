@@ -23,6 +23,8 @@ mod served_ranking;
 pub mod source_gate;
 #[cfg(test)]
 mod tests;
+mod view_cache;
+pub use view_cache::clear as clear_admitted_views;
 mod walk;
 pub use walk::is_code_file;
 use walk::list_code_files;

@@ -369,7 +369,7 @@ fn dense_search(
     gate: &mut Option<super::bm25_index::source_gate::SourceGate>,
     weights: &[(String, f64)],
 ) -> Vec<DenseSearchResult> {
-    let Ok(query_embedding) = engine.embed_query(query) else {
+    let Ok(query_embedding) = engine.embed_query_cached(query) else {
         return Vec::new();
     };
 

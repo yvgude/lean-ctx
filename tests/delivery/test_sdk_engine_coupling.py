@@ -15,6 +15,8 @@ ROW = ('{"agent_tools_interface_version": "%s", "schema_version": 1, "transport_
        ' "engine_version": "%s", %s}')
 LEGACY = '"basis": "exact_legacy", "evidence": null'
 PAIR = ROW % ("1.0.0", "3.11.0", LEGACY)
+ENGINE_SOURCE = ('const SCHEMA_VERSION: u32 = 1;\nconst TRANSPORT_VERSION: u32 = %d;\n'
+                 'const INTERFACE_VERSION: &str = "1.0.0";\n')
 
 
 class CouplingTest(unittest.TestCase):
@@ -23,6 +25,7 @@ class CouplingTest(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         self.write("rust/Cargo.toml", '[package]\nname="test"\nversion="3.11.0"\n')
+        self.write(coupling.ENGINE_SOURCE, ENGINE_SOURCE % 1)
         self.write(coupling.SDK_CONSTANT_PATH, 'SUPPORTED_AGENT_TOOLS_ENGINE_VERSION = "3.11.0"\n')
         self.write(".github/workflows/release.yml",
                    'run: python scripts/verify-engine-agent-tools.py\n'
@@ -34,19 +37,33 @@ class CouplingTest(unittest.TestCase):
                    ' "engine_version": "3.11.0"}')
         self.matrix(PAIR)
         self.mirrors("3.11.0")
+        self.pairs(["3.11.0"])
+
+    def pairs(self, engines):
+        self.write(coupling.PAIRS_FILE, coupling.render_pairs(
+            [("1.0.0", 1, 1, engine) for engine in engines]).decode())
 
     def matrix(self, pairs, declared=TRIPLE):
-        self.write("sdk/" + self.compat.MATRIX, (
-            '{"contract": "leanctx-agent-tools-compatibility", "schema_version": 1,'
-            ' "sdk_version": "1.2.0", "rule": "r",'
-            ' "basis": {"exact_legacy": "l", "tested_pair": "t"},'
-            ' "declared_interfaces": [%s], "pairs": [%s]}' % (declared, pairs)))
+        text = ('{"contract": "leanctx-agent-tools-compatibility", "schema_version": 1,'
+                ' "sdk_version": "1.2.0", "rule": "r",'
+                ' "basis": {"exact_legacy": "l", "tested_pair": "t"},'
+                ' "declared_interfaces": [%s], "pairs": [%s]}' % (declared, pairs))
+        self.write("sdk/" + self.compat.MATRIX, text)
 
     def mirrors(self, engine, differing=None):
         for name, path in self.compat.MIRRORS.items():
             text = ('# agent-tools-compatibility: begin\n("1.0.0", 1, 1, "%s"),\n'
                     '# agent-tools-compatibility: end\n'
                     % ("3.11.1" if name == differing else engine))
+            if "sdk/" + path == coupling.SDK_CONSTANT_PATH:
+                text = 'SUPPORTED_AGENT_TOOLS_ENGINE_VERSION = "3.11.0"\n' + text
+            self.write("sdk/" + path, text)
+
+    def mirrors_for(self, engines):
+        rows = "".join('("1.0.0", 1, 1, "%s"),\n' % engine for engine in engines)
+        for path in self.compat.MIRRORS.values():
+            text = ("# agent-tools-compatibility: begin\n" + rows
+                    + "# agent-tools-compatibility: end\n")
             if "sdk/" + path == coupling.SDK_CONSTANT_PATH:
                 text = 'SUPPORTED_AGENT_TOOLS_ENGINE_VERSION = "3.11.0"\n' + text
             self.write("sdk/" + path, text)
@@ -66,7 +83,30 @@ class CouplingTest(unittest.TestCase):
     def test_engine_only_checkout_needs_no_sdk_but_its_own_gate(self):
         import shutil
         shutil.rmtree(self.root / "sdk")
+        self.assertEqual(coupling.verify(self.root)["engine_pair"], ["1.0.0", 1, 1, "3.11.0"])
+        # Without the SDK, the gate's pairs file still has to admit the pair the
+        # Engine builds: a new Engine version or a new wire is refused, not skipped.
+        self.write("rust/Cargo.toml", '[package]\nname="test"\nversion="3.12.0"\n')
+        with self.assertRaisesRegex(ValueError, "does not admit the pair this Engine builds"):
+            coupling.verify(self.root)
+        self.write("rust/Cargo.toml", '[package]\nname="test"\nversion="3.11.0"\n')
+        self.write(coupling.ENGINE_SOURCE, ENGINE_SOURCE % 2)
+        with self.assertRaisesRegex(ValueError, "does not admit"):
+            coupling.verify(self.root)
+        self.write(coupling.ENGINE_SOURCE, ENGINE_SOURCE % 1)
         self.assertTrue(coupling.verify(self.root)["engine_only"])
+        # The pairs file holds version tuples in one canonical form, nothing else.
+        good = (self.root / coupling.PAIRS_FILE).read_text()
+        for bad in (good.replace("\n", " "), good.replace('"pairs"', '"evidence": 1, "pairs"'),
+                    good.replace(", 1, 1,", ", 1.0, 1,")):
+            self.write(coupling.PAIRS_FILE, bad)
+            with self.assertRaises(ValueError):
+                coupling.verify(self.root)
+        self.write(coupling.PAIRS_FILE, good)
+        (self.root / coupling.PAIRS_FILE).unlink()
+        with self.assertRaises(FileNotFoundError):
+            coupling.verify(self.root)
+        self.write(coupling.PAIRS_FILE, good)
         # Commercial sources without the SDK: incomplete, not Engine-only.
         (self.root / "ee").mkdir()
         with self.assertRaises(FileNotFoundError):
@@ -136,6 +176,23 @@ class CouplingTest(unittest.TestCase):
         self.mirrors("3.11.0")
         self.write(coupling.SDK_VALIDATOR_COPY, "def check(*_, **__):\n    return {}\n")
         with self.assertRaisesRegex(ValueError, "validator differs"):
+            coupling.verify(self.root)
+        self.write(coupling.SDK_VALIDATOR_COPY, coupling._compatibility()[1].decode())
+        # The gate's pairs file fell behind the SDK's matrix; --write-pairs
+        # regenerates it from the matrix.
+        self.matrix(PAIR + ", " + ROW % ("1.0.0", "3.11.1", tested))
+        self.mirrors_for(["3.11.0", "3.11.1"])
+        with self.assertRaisesRegex(ValueError, "differs from the pairs of"):
+            coupling.verify(self.root)
+        coupling.write_pairs(self.root)
+        self.assertEqual(coupling.verify(self.root)["sdk_admitted_pairs"],
+                         [["1.0.0", 1, 1, "3.11.0"], ["1.0.0", 1, 1, "3.11.1"]])
+        # The contract speaks another wire than the Engine source.
+        self.matrix(PAIR)
+        self.mirrors("3.11.0")
+        self.pairs(["3.11.0"])
+        self.write(coupling.ENGINE_SOURCE, ENGINE_SOURCE % 2)
+        with self.assertRaisesRegex(ValueError, "the Engine source"):
             coupling.verify(self.root)
 
     def test_missing_sdk_is_failure(self):

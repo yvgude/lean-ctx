@@ -12,7 +12,8 @@ use lean_ctx::core::embeddings::EmbeddingEngine;
 #[cfg(feature = "embeddings")]
 use lean_ctx::core::hnsw::FlatEmbeddings;
 #[cfg(feature = "embeddings")]
-use lean_ctx::core::hybrid_search::{HybridConfig, format_hybrid_results};
+use lean_ctx::core::hybrid_search::HybridConfig;
+use lean_ctx::core::hybrid_search::format_hybrid_results;
 
 #[allow(clippy::wildcard_imports)]
 use super::*;
@@ -324,15 +325,51 @@ pub(crate) fn dense_search_mode(
     compact: bool,
     filter: &SearchFilter,
 ) -> DenseRun {
+    let (results, coverage) = match dense_hits(query, root, index, top_k, compact, filter) {
+        Ok(ranked) => ranked,
+        Err(answer) => return answer,
+    };
+    let header = if compact {
+        format!(
+            "semantic_search(dense,{top_k}) → {} results, {} chunks, embed_cov={:.0}%\n",
+            results.len(),
+            index.doc_count,
+            coverage * 100.0
+        )
+    } else {
+        format!(
+            "Semantic search (Dense): \"{}\" ({} results from {} indexed chunks in {}, embeddings coverage {:.0}%)\n",
+            truncate_query(query, 60),
+            results.len(),
+            index.doc_count,
+            lean_ctx::core::pathutil::strip_verbatim(root.to_path_buf()).display(),
+            coverage * 100.0
+        )
+    };
+    DenseRun::Aligned(format!(
+        "{header}{}",
+        format_hybrid_results(&results, compact)
+    ))
+}
+
+/// The dense ranking of `mode="dense"` (and of `mode="both"`): the top
+/// `top_k` hits, each with its similarity, and the embeddings coverage; or
+/// the answer to give instead (build hint, error, truncated index).
+pub(crate) fn dense_hits(
+    query: &str,
+    root: &Path,
+    index: &BM25Index,
+    top_k: usize,
+    compact: bool,
+    filter: &SearchFilter,
+) -> Result<(Vec<lean_ctx::core::hybrid_search::HybridResult>, f64), DenseRun> {
     #[cfg(feature = "embeddings")]
     {
-        let (engine, mut embed_idx) = match load_engine_and_index(root) {
-            Ok(v) => v,
-            Err(e) => return DenseRun::Unaligned(format!("ERR: {e}")),
-        };
+        let (engine, mut embed_idx) =
+            load_engine_and_index(root).map_err(|e| DenseRun::Unaligned(format!("ERR: {e}")))?;
 
         if truncated_resident_without_vectors(&embed_idx, index) {
-            return DenseRun::TruncatedUnaligned;
+            return Err(DenseRun::TruncatedUnaligned);
         }
 
         // #512: explicit dense has no BM25 fallback to degrade into, so fail fast
@@ -340,19 +377,15 @@ pub(crate) fn dense_search_mode(
         // under the watchdog (the cold-start runaway). A warm/incremental index
         // passes through untouched.
         if let Some(pending) = cold_start_embed_guard(&embed_idx, index) {
-            return DenseRun::Unaligned(dense_build_hint(pending, compact));
+            return Err(DenseRun::Unaligned(dense_build_hint(pending, compact)));
         }
 
         let (aligned, coverage, changed_files) =
-            match ensure_embeddings(root, index, engine, &mut embed_idx) {
-                Ok(v) => v,
-                Err(e) => return DenseRun::Unaligned(format!("ERR: {e}")),
-            };
+            ensure_embeddings(root, index, engine, &mut embed_idx)
+                .map_err(|e| DenseRun::Unaligned(format!("ERR: {e}")))?;
 
-        let backend = match lean_ctx_ext::core::dense_backend::DenseBackendKind::try_from_env() {
-            Ok(v) => v,
-            Err(e) => return DenseRun::Unaligned(format!("ERR: {e}")),
-        };
+        let backend = lean_ctx_ext::core::dense_backend::DenseBackendKind::try_from_env()
+            .map_err(|e| DenseRun::Unaligned(format!("ERR: {e}")))?;
 
         let filter_fn = |p: &str| filter.matches(p);
         let filter_pred: Option<&dyn Fn(&str) -> bool> = filter
@@ -360,7 +393,7 @@ pub(crate) fn dense_search_mode(
             .then_some(&filter_fn as &dyn Fn(&str) -> bool);
 
         let candidate_k = filtered_candidate_k(top_k, filter.is_active());
-        let mut results = match lean_ctx_ext::core::dense_backend::dense_results_as_hybrid(
+        let mut results = lean_ctx_ext::core::dense_backend::dense_results_as_hybrid(
             backend,
             root,
             index,
@@ -370,39 +403,17 @@ pub(crate) fn dense_search_mode(
             query,
             candidate_k,
             filter_pred,
-        ) {
-            Ok(v) => v,
-            Err(e) => return DenseRun::Unaligned(format!("ERR: {e}")),
-        };
+        )
+        .map_err(|e| DenseRun::Unaligned(format!("ERR: {e}")))?;
         results.truncate(top_k);
-
-        let header = if compact {
-            format!(
-                "semantic_search(dense,{top_k}) → {} results, {} chunks, embed_cov={:.0}%\n",
-                results.len(),
-                index.doc_count,
-                coverage * 100.0
-            )
-        } else {
-            format!(
-                "Semantic search (Dense): \"{}\" ({} results from {} indexed chunks in {}, embeddings coverage {:.0}%)\n",
-                truncate_query(query, 60),
-                results.len(),
-                index.doc_count,
-                lean_ctx::core::pathutil::strip_verbatim(root.to_path_buf()).display(),
-                coverage * 100.0
-            )
-        };
-
-        DenseRun::Aligned(format!(
-            "{header}{}",
-            format_hybrid_results(&results, compact)
-        ))
+        Ok((results, coverage))
     }
     #[cfg(not(feature = "embeddings"))]
     {
         let _ = (query, root, index, top_k, compact, filter);
-        DenseRun::Unaligned("ERR: embeddings feature not enabled".to_string())
+        Err(DenseRun::Unaligned(
+            "ERR: embeddings feature not enabled".to_string(),
+        ))
     }
 }
 

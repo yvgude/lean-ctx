@@ -137,105 +137,141 @@ impl BM25Index {
         }
         let paths = admitted_scoped_source_paths(root, rules, subdir, in_scope)?;
         // Admission runs here, on the request's thread and in its scopes, one
-        // source after the other. Only the chunking of what was admitted — a
-        // pure function of path and text — runs in parallel, per batch; the
-        // fold below applies the budgets in path order exactly as a
+        // source after the other, on every call. Only the chunking of what was
+        // admitted — a pure function of path and text — runs in parallel, per
+        // batch; the fold applies the budgets in path order exactly as a
         // sequential build would, so the view is the same either way.
-        for batch in paths.chunks(ADMITTED_BATCH) {
-            let mut admitted = Vec::with_capacity(batch.len());
-            for path in batch {
-                // The working set of one search is freed when it ends: it is
-                // refused at the hard level, not at the soft target the
-                // guardian keeps idle memory under (the build reclaimed above).
-                if crate::core::memory_guard::abort_requested() {
-                    return Err("source search withheld under memory pressure".into());
-                }
-                let Some(content) = admit(path)? else {
-                    continue;
-                };
-                if looks_minified(&content) {
-                    continue;
-                }
-                admitted.push((path.as_str(), content));
+        //
+        // The view is a pure function of the ordered admitted (path, text)
+        // pairs, so a view built from exactly those pairs before is reused
+        // (`view_cache`): its key is their digest, taken after this call's
+        // admission. A corpus too large to hold is folded batch by batch.
+        let mut key = Some(super::view_cache::ViewKey::new(root));
+        let mut pending: Vec<(&str, String)> = Vec::new();
+        for path in &paths {
+            // The working set of one search is freed when it ends: it is
+            // refused at the hard level, not at the soft target the
+            // guardian keeps idle memory under (the build reclaimed above).
+            if crate::core::memory_guard::abort_requested() {
+                return Err("source search withheld under memory pressure".into());
             }
-            let batch_bytes = admitted
-                .iter()
-                .map(|(_, content)| content.len() as u64)
-                .sum();
-            let plan = plan_batch(
-                batch_bytes,
-                |bytes| {
-                    crate::core::index_admission::admit(
-                        crate::core::index_admission::BuildKind::Bm25,
-                        bytes,
-                    )
-                    .parallel_ok
-                },
-                || {
-                    crate::core::memory_guard::reclaim_now();
-                },
-                crate::core::memory_guard::abort_requested,
-            );
-            let chunked = match plan {
-                BatchPlan::Withhold => {
-                    return Err("source search withheld under memory pressure".into());
-                }
-                BatchPlan::Parallel => parallel_admitted_chunks(&admitted),
-                BatchPlan::Sequential => admitted
-                    .iter()
-                    .map(|(_, content)| (file_allowance(content), None))
-                    .collect(),
+            let Some(content) = admit(path)? else {
+                continue;
             };
-            for ((path, content), (full_allowance, unbounded)) in admitted.iter().zip(chunked) {
-                if crate::core::memory_guard::abort_requested() {
-                    return Err("source search withheld under memory pressure".into());
+            if looks_minified(&content) {
+                continue;
+            }
+            if let Some(view_key) = key.as_mut()
+                && !view_key.add(path, &content)
+            {
+                key = None;
+            }
+            pending.push((path.as_str(), content));
+            if key.is_none() && pending.len() >= ADMITTED_BATCH {
+                for batch in pending.chunks(ADMITTED_BATCH) {
+                    index.fold_admitted_batch(batch, &mut chunk_bytes, &mut chunk_count)?;
                 }
-                let allowance = chunk_bytes.min(full_allowance);
-                let count_allowance = chunk_count.min(FILE_CHUNK_COUNT);
-                // The parallel result holds only where this file's budgets
-                // were not capped by what earlier files used; otherwise it is
-                // recomputed here under the capped budgets.
-                let (chunks, used_bytes, used_count) = match unbounded {
-                    Some(Ok(result))
-                        if allowance == full_allowance && count_allowance == FILE_CHUNK_COUNT =>
-                    {
-                        result
-                    }
-                    Some(Err(error))
-                        if allowance == full_allowance && count_allowance == FILE_CHUNK_COUNT =>
-                    {
-                        return Err(error);
-                    }
-                    _ => {
-                        let mut file_chunk_bytes = allowance;
-                        let mut file_chunk_count = count_allowance;
-                        let chunks = extract_sorted_chunks(
-                            path,
-                            content,
-                            &mut file_chunk_bytes,
-                            &mut file_chunk_count,
-                        )?;
-                        (
-                            chunks,
-                            allowance - file_chunk_bytes,
-                            count_allowance - file_chunk_count,
-                        )
-                    }
-                };
-                chunk_bytes -= used_bytes;
-                chunk_count -= used_count;
-                for chunk in chunks {
-                    if crate::core::memory_guard::abort_requested() {
-                        return Err("source search withheld under memory pressure".into());
-                    }
-                    // This ephemeral view already charges the full admitted chunk
-                    // against its byte budget; retain it for query-centred previews.
-                    index.add_chunk_with_content_limit(chunk, None);
-                }
+                pending.clear();
             }
         }
+        let key = key.map(super::view_cache::ViewKey::finish);
+        if let Some(view) = key.as_ref().and_then(super::view_cache::get) {
+            return Ok(view);
+        }
+        for batch in pending.chunks(ADMITTED_BATCH) {
+            index.fold_admitted_batch(batch, &mut chunk_bytes, &mut chunk_count)?;
+        }
         index.finalize();
+        if let Some(key) = key {
+            super::view_cache::put(key, &index);
+        }
         Ok(index)
+    }
+
+    /// Chunk one batch of admitted sources and add the chunks in path order
+    /// under the view's remaining budgets.
+    fn fold_admitted_batch(
+        &mut self,
+        admitted: &[(&str, String)],
+        chunk_bytes: &mut usize,
+        chunk_count: &mut usize,
+    ) -> Result<(), String> {
+        let batch_bytes = admitted
+            .iter()
+            .map(|(_, content)| content.len() as u64)
+            .sum();
+        let plan = plan_batch(
+            batch_bytes,
+            |bytes| {
+                crate::core::index_admission::admit(
+                    crate::core::index_admission::BuildKind::Bm25,
+                    bytes,
+                )
+                .parallel_ok
+            },
+            || {
+                crate::core::memory_guard::reclaim_now();
+            },
+            crate::core::memory_guard::abort_requested,
+        );
+        let chunked = match plan {
+            BatchPlan::Withhold => {
+                return Err("source search withheld under memory pressure".into());
+            }
+            BatchPlan::Parallel => parallel_admitted_chunks(admitted),
+            BatchPlan::Sequential => admitted
+                .iter()
+                .map(|(_, content)| (file_allowance(content), None))
+                .collect(),
+        };
+        for ((path, content), (full_allowance, unbounded)) in admitted.iter().zip(chunked) {
+            if crate::core::memory_guard::abort_requested() {
+                return Err("source search withheld under memory pressure".into());
+            }
+            let allowance = (*chunk_bytes).min(full_allowance);
+            let count_allowance = (*chunk_count).min(FILE_CHUNK_COUNT);
+            // The parallel result holds only where this file's budgets
+            // were not capped by what earlier files used; otherwise it is
+            // recomputed here under the capped budgets.
+            let (chunks, used_bytes, used_count) = match unbounded {
+                Some(Ok(result))
+                    if allowance == full_allowance && count_allowance == FILE_CHUNK_COUNT =>
+                {
+                    result
+                }
+                Some(Err(error))
+                    if allowance == full_allowance && count_allowance == FILE_CHUNK_COUNT =>
+                {
+                    return Err(error);
+                }
+                _ => {
+                    let mut file_chunk_bytes = allowance;
+                    let mut file_chunk_count = count_allowance;
+                    let chunks = extract_sorted_chunks(
+                        path,
+                        content,
+                        &mut file_chunk_bytes,
+                        &mut file_chunk_count,
+                    )?;
+                    (
+                        chunks,
+                        allowance - file_chunk_bytes,
+                        count_allowance - file_chunk_count,
+                    )
+                }
+            };
+            *chunk_bytes -= used_bytes;
+            *chunk_count -= used_count;
+            for chunk in chunks {
+                if crate::core::memory_guard::abort_requested() {
+                    return Err("source search withheld under memory pressure".into());
+                }
+                // This ephemeral view already charges the full admitted chunk
+                // against its byte budget; retain it for query-centred previews.
+                self.add_chunk_with_content_limit(chunk, None);
+            }
+        }
+        Ok(())
     }
 }
 

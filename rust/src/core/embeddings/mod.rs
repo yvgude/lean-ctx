@@ -17,14 +17,19 @@
 pub mod download;
 #[cfg(all(test, feature = "embeddings"))]
 mod eval;
+#[cfg(feature = "embeddings")]
+mod input_binding;
 pub mod model_registry;
 pub mod pooling;
+mod query_vectors;
 #[cfg(feature = "embeddings")]
 mod static_model;
 pub mod tokenizer;
 
 use std::path::{Path, PathBuf};
 
+#[cfg(feature = "embeddings")]
+use input_binding::bind_transformer_inputs;
 #[cfg(feature = "embeddings")]
 use model_registry::VocabSource;
 use model_registry::{EmbeddingModel, ModelConfig};
@@ -61,6 +66,9 @@ struct OnnxSession {
     session: Mutex<ort::session::Session>,
     graph_inputs: GraphInputs,
     output_name: String,
+    /// Inputs are bound differently than the positional binding before
+    /// GH #2343; the index identity changes so stale vectors are rebuilt.
+    inputs_rebound: bool,
 }
 
 /// Abstraction over different tokenizer backends.
@@ -108,6 +116,11 @@ fn default_embedding_batch_size() -> usize {
 fn is_embedding_bag_signature(input_names: &[String]) -> bool {
     input_names.len() == 2 && input_names[1] == "offsets"
 }
+
+/// Appended to the index identity of a model whose inputs the old positional
+/// binding mis-wired (GH #2343), so its stale vectors are rebuilt once.
+#[cfg(feature = "embeddings")]
+const NAME_BOUND_IDENTITY_SUFFIX: &str = " inputs=by-name";
 
 impl EmbeddingEngine {
     /// Load embedding model and vocabulary from a directory.
@@ -193,30 +206,33 @@ impl EmbeddingEngine {
         // Topology detection (GL #452): model2vec EmbeddingBag graphs expose
         // exactly (input_ids, offsets) — structurally incompatible with the
         // transformer path, so they get their own input adapter.
+        let mut inputs_rebound = false;
         let graph_inputs = if is_embedding_bag_signature(&input_names) {
             GraphInputs::EmbeddingBag {
                 input_ids: input_names[0].clone(),
                 offsets: input_names[1].clone(),
             }
         } else {
-            let token_type_ids = if config.needs_token_type_ids {
-                if input_names.len() < 3 {
-                    anyhow::bail!(
-                        "Model {} requires token_type_ids but only has {} inputs",
-                        config.name,
-                        input_names.len()
-                    );
-                }
-                Some(input_names[2].clone())
-            } else if input_names.len() >= 3 {
-                Some(input_names[2].clone())
-            } else {
-                None
-            };
+            let binding = bind_transformer_inputs(&input_names);
+            if config.needs_token_type_ids && binding.token_type_ids.is_none() {
+                anyhow::bail!(
+                    "Model {} requires token_type_ids but only has {} inputs",
+                    config.name,
+                    input_names.len()
+                );
+            }
+            if binding.differs_from_positional {
+                tracing::info!(
+                    model = %config.name,
+                    inputs = ?input_names,
+                    "ONNX inputs bound by name, not position (GH #2343)"
+                );
+            }
+            inputs_rebound = binding.differs_from_positional;
             GraphInputs::Transformer {
-                input_ids: input_names[0].clone(),
-                attention_mask: input_names[1].clone(),
-                token_type_ids,
+                input_ids: binding.input_ids,
+                attention_mask: binding.attention_mask,
+                token_type_ids: binding.token_type_ids,
             }
         };
 
@@ -257,6 +273,7 @@ impl EmbeddingEngine {
                 session: Mutex::new(session),
                 graph_inputs,
                 output_name,
+                inputs_rebound,
             }),
         })
     }
@@ -365,6 +382,22 @@ impl EmbeddingEngine {
         }
         let input = tokenize(&self.tokenizer, input_text, self.max_seq_len);
         self.run_inference(&input)
+    }
+
+    /// [`Self::embed_query`] through a bounded in-process cache of query
+    /// vectors, keyed by this engine's [`Self::index_identity`] and the exact
+    /// query text (after any glossary expansion the caller applied). A client
+    /// that repeats or re-ranks the same query skips the model run; the
+    /// vector is the one the model returned for that text, so results do not
+    /// change. Failures are not cached.
+    pub fn embed_query_cached(&self, query: &str) -> anyhow::Result<Vec<f32>> {
+        let key = (self.index_identity(), query.to_owned());
+        if let Some(hit) = query_vectors::get(&key) {
+            return Ok(hit);
+        }
+        let vector = self.embed_query(query)?;
+        query_vectors::put(key, &vector);
+        Ok(vector)
     }
 
     /// Generate embedding vectors for multiple texts using true batched ONNX
@@ -488,10 +521,20 @@ impl EmbeddingEngine {
 
     /// The `model_id` a vector index built by this engine records: the model
     /// name plus any query/document prefix override (see
-    /// [`ModelConfig::index_identity`]). Vectors from a different identity
-    /// are rebuilt, never mixed.
+    /// [`ModelConfig::index_identity`]), plus ` inputs=by-name` when the
+    /// graph's inputs are bound differently than before GH #2343 (nomic and
+    /// custom models declaring `token_type_ids` before `attention_mask`), so
+    /// their mis-wired vectors are rebuilt once. Vectors from a different
+    /// identity are rebuilt, never mixed.
     pub fn index_identity(&self) -> String {
-        self.model_config.index_identity()
+        let identity = self.model_config.index_identity();
+        #[cfg(feature = "embeddings")]
+        if let Backend::Onnx(onnx) = &self.backend
+            && onnx.inputs_rebound
+        {
+            return identity + NAME_BOUND_IDENTITY_SUFFIX;
+        }
+        identity
     }
 
     /// Resolve the model directory (respects LEAN_CTX_MODELS_DIR env).

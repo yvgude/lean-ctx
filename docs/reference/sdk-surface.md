@@ -34,9 +34,11 @@ checkout does not make it Apache-licensed or change existing agreements.
 - **Python Preview:** workspace, checkpoint, delta, handoff/fork and other
   interfaces explicitly placed in `leanctx_sdk.preview`.
 
-SDK v1.1.0 is a published release. Use its tagged compatibility contract for that
-artifact. Later main-branch alignment with an Engine version does not, by itself,
-publish updated packages to every registry.
+The latest published SDK is 1.3.0 (PyPI `thinkery-leanctx-sdk`, Engine 3.12.2
+companion wheels). The source in `sdk/` is the unreleased 1.4.0 candidate,
+paired with Engine 3.12.24. Use the tagged compatibility contract of the artifact
+you install; aligning `main` with an Engine version does not, by itself, publish
+updated packages to any registry.
 
 ## Choose your path
 

@@ -533,30 +533,95 @@ const REDIRECT_SKIP_MARKERS: &[&str] = &[
     "lean-ctx hook ",   // lean-ctx's own preToolUse hook commands
 ];
 
-/// Render the guarded non-interactive redirect shared by the zsh and bash
-/// installers. `exec_var` is the host's command variable
-/// (`ZSH_EXECUTION_STRING` / `BASH_EXECUTION_STRING`) and `env_check` is the
-/// agent-detection clause from [`build_env_check`]. The emitted `if` fires only
-/// for genuine agent commands — never for sandbox wrappers or lean-ctx hooks
-/// (see [`REDIRECT_SKIP_MARKERS`]).
-fn redirect_block(exec_var: &str, env_check: &str) -> String {
+/// Shell whose non-interactive startup file carries the redirect.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum RedirectShell {
+    Zsh,
+    Bash,
+}
+
+impl RedirectShell {
+    fn exec_var(self) -> &'static str {
+        match self {
+            Self::Zsh => "ZSH_EXECUTION_STRING",
+            Self::Bash => "BASH_EXECUTION_STRING",
+        }
+    }
+}
+
+/// Render the guarded non-interactive redirect for `~/.zshenv` /
+/// `~/.bashenv`. `env_check` is the agent-detection clause from
+/// [`build_env_check`]. The emitted code fires only for genuine agent commands
+/// (never for sandbox wrappers or lean-ctx hooks, see
+/// [`REDIRECT_SKIP_MARKERS`]) and only when re-running the command string
+/// through `lean-ctx -c` reproduces the invocation exactly (#2344):
+///
+/// - No positional parameters: `zsh -c 'rm -rf -- "$1"/build' sh "$dir"` must
+///   never become `rm -rf -- /build`. `$0` must be the shell's own default
+///   (its invocation name, basename `zsh`/`bash`), so an explicit `$0` is kept.
+/// - Same shell: `LEAN_CTX_SHELL` (which wins over `$SHELL` in
+///   `detect_shell`) is set to the started shell's `$0`, so a zsh command is
+///   re-run by that zsh and a bash command by that bash, with the same `$0`.
+///
+/// zsh binds `$0`/`$1…` before it reads `.zshenv`, so the zsh block decides at
+/// once. bash runs `BASH_ENV` *before* it binds them (`$#` is always 0 there),
+/// so the bash block defers the decision to a one-shot `DEBUG` trap on the
+/// first top-level command, where `$#` and `$0` are bound. That trap only
+/// redirects when it fires in the shell process itself (not a forked pipeline
+/// child) and before anything ran: the trapped command must be the start of
+/// the command string, so `(cmd); next` (a subshell runs untrapped) is never
+/// re-run. Every case it cannot prove safe runs the command unchanged.
+fn redirect_block(shell: RedirectShell, env_check: &str) -> String {
+    let exec_var = shell.exec_var();
     let mut lines = vec![format!(
         "if [[ -z \"$LEAN_CTX_ACTIVE\" && -z \"$LEAN_CTX_DISABLED\" && -z \"$LEAN_CTX_NO_HOOK\" && -n \"${exec_var}\" ]] \\"
     )];
     for marker in REDIRECT_SKIP_MARKERS {
         lines.push(format!("  && [[ \"${exec_var}\" != *\"{marker}\"* ]] \\"));
     }
+    if shell == RedirectShell::Zsh {
+        // #2344: positional args and an explicit `$0` are bound already.
+        lines.push("  && [[ $# -eq 0 && \"${ZSH_ARGZERO:t}\" == zsh ]] \\".to_string());
+        lines.push("  && [[ \"$ZSH_ARGZERO\" != */* || -x \"$ZSH_ARGZERO\" ]] \\".to_string());
+    }
     lines.push("  && command -v lean-ctx &>/dev/null; then".to_string());
     lines.push(format!("  if {env_check}; then"));
-    lines.push("    export LEAN_CTX_ACTIVE=1".to_string());
-    lines.push(format!("    exec lean-ctx -c \"${exec_var}\""));
+    match shell {
+        RedirectShell::Zsh => {
+            lines.push("    export LEAN_CTX_ACTIVE=1".to_string());
+            lines.push("    export LEAN_CTX_SHELL=\"$ZSH_ARGZERO\"".to_string());
+            lines.push(format!("    exec lean-ctx -c \"${exec_var}\""));
+        }
+        RedirectShell::Bash => {
+            // #2344: bash binds $0 and $1… only after BASH_ENV, so decide at
+            // the first top-level command (args: $#, $0, BASH_COMMAND).
+            lines.push("    __lean_ctx_redirect() {".to_string());
+            lines.push("      [[ \"$1\" -eq 0 && \"${2##*/}\" == bash ]] || return 0".to_string());
+            lines.push("      [[ \"${BASHPID:-$$}\" == \"$$\" ]] || return 0".to_string());
+            lines.push(
+                "      [[ \"$(command -v -- \"$2\")\" == \"$BASH\" ]] || return 0".to_string(),
+            );
+            lines.push(format!(
+                "      local __lc_cmd=\"${{{exec_var}#\"${{{exec_var}%%[![:space:]]*}}\"}}\""
+            ));
+            lines.push("      [[ -n \"$3\" && \"$__lc_cmd\" == \"$3\"* ]] || return 0".to_string());
+            lines.push("      export LEAN_CTX_ACTIVE=1".to_string());
+            lines.push("      export LEAN_CTX_SHELL=\"$2\"".to_string());
+            lines.push(format!("      exec lean-ctx -c \"${exec_var}\""));
+            lines.push("    }".to_string());
+            lines.push(
+                "    trap 'trap - DEBUG; __lean_ctx_redirect \"$#\" \"$0\" \"$BASH_COMMAND\"; unset -f __lean_ctx_redirect' DEBUG"
+                    .to_string(),
+            );
+        }
+    }
     lines.push("  fi".to_string());
     lines.push("fi".to_string());
     lines.join("\n")
 }
 
 fn install_zshenv(home: &Path, quiet: bool, style: Style, stamp: &BackupStamp) {
-    let redirect = redirect_block("ZSH_EXECUTION_STRING", &build_env_check());
+    let redirect = redirect_block(RedirectShell::Zsh, &build_env_check());
     let hook = format!(
         r#"{MARKER_START}
 # Passthrough stubs: ensure the alias targets (lean_ctx_track/_compress,
@@ -579,7 +644,7 @@ lean_ctx_compress() {{ command "$@"; }}
 }
 
 fn install_bashenv(home: &Path, quiet: bool, style: Style, stamp: &BackupStamp) {
-    let redirect = redirect_block("BASH_EXECUTION_STRING", &build_env_check());
+    let redirect = redirect_block(RedirectShell::Bash, &build_env_check());
     let hook = format!(
         r#"{MARKER_START}
 _lc()          {{ command "$@"; }}
@@ -683,11 +748,21 @@ fn build_env_check() -> String {
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub mod test_helpers {
-    use super::redirect_block;
+    use super::{RedirectShell, redirect_block};
+    /// `exec_var` selects the shell: `BASH_EXECUTION_STRING` renders the bash
+    /// block, anything else the zsh block.
     pub fn redirect_block_for_test(exec_var: &str, env_check: &str) -> String {
-        redirect_block(exec_var, env_check)
+        let shell = if exec_var == "BASH_EXECUTION_STRING" {
+            RedirectShell::Bash
+        } else {
+            RedirectShell::Zsh
+        };
+        redirect_block(shell, env_check)
     }
 }
+
+#[cfg(test)]
+mod redirect_tests;
 
 #[cfg(test)]
 mod tests {
@@ -723,7 +798,7 @@ mod tests {
     /// Fixed deterministic stamp for tests that don't care about
     /// distinguishing migration generations. Tests that *do* care
     /// (e.g. the no-clobber regression) construct their own.
-    fn test_stamp() -> BackupStamp {
+    pub(super) fn test_stamp() -> BackupStamp {
         BackupStamp::at(
             lean_ctx_time::OffsetDateTime::parse_from_rfc3339("2026-05-11T20:38:45Z")
                 .unwrap()
@@ -1241,7 +1316,7 @@ mod tests {
 
     #[test]
     fn redirect_block_guards_every_skip_marker() {
-        let block = redirect_block("ZSH_EXECUTION_STRING", "[[ -n \"$LEAN_CTX_AGENT\" ]]");
+        let block = redirect_block(RedirectShell::Zsh, "[[ -n \"$LEAN_CTX_AGENT\" ]]");
         let exec_pos = block
             .find("exec lean-ctx")
             .expect("redirect must exec lean-ctx");

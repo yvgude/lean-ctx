@@ -99,8 +99,8 @@ impl McpTool for CtxSearchTool {
                     "top_k": { "type": "integer" },
                     "mode": {
                         "type": "string",
-                        "enum": ["bm25", "dense", "hybrid"],
-                        "description": "default: hybrid once a finished dense index exists, else bm25"
+                        "enum": ["bm25", "dense", "hybrid", "both"],
+                        "description": "default: hybrid once a finished dense index exists, else bm25. both: JSON with the bm25 and the dense ranking, each hit with its raw score"
                     },
                     "file": { "type": "string" },
                     "kind": { "type": "string" },
