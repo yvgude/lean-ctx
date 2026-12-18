@@ -701,6 +701,8 @@ new_paths = [
   "scripts/dev/push-merge-only.sh",
   "scripts/eccp-envelope",
   "scripts/agent_tools_compatibility.py",
+  # Version tuples of the SDK pair matrix (facts only, no SDK text) for the Engine-only coupling gate; named by hand, JSON carries no SPDX line.
+  "scripts/sdk-engine-pairs.json",
   "scripts/check-capabilities.py",
   # Local-free invariant v2 (Cloud A2): gate, allowlist, contract, tests.
   "docs/contracts/local-free-invariant-v2.md",
@@ -892,6 +894,14 @@ new_paths = [
   # Scan memo: resolve the PathJail's fixed inputs once per source scan (own work, Apache-2.0).
   "rust/src/core/scan_memo.rs",
   "rust/src/core/bm25_index/admitted_build.rs",
+  "rust/src/core/bm25_index/view_cache.rs",
+  "rust/src/core/embeddings/query_vectors.rs",
+  "rust/crates/lean-ctx-server/src/tools/ctx_semantic_search/rankings.rs",
+  "rust/crates/lean-ctx-server/src/tools/ctx_semantic_search/rankings_tests.rs",
+  "rust/crates/lean-ctx-server/src/tools/ctx_semantic_search/perf_tests.rs",
+  # 3.12.24 LOC split: #2343 input binding and #2344 redirect tests in their own files (own work, Apache-2.0).
+  "rust/src/core/embeddings/input_binding.rs",
+  "rust/src/shell_hook/redirect_tests.rs",
   # Vault pages: index the linked vault's local replica pages as passages (own work, Apache-2.0).
   "rust/src/core/providers/vault_pages/mod.rs",
   "rust/src/core/providers/vault_pages/index.rs",

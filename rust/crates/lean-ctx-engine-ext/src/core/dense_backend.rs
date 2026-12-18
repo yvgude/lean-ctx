@@ -354,7 +354,7 @@ fn dense_results_local(
     filter: Option<&dyn Fn(&str) -> bool>,
 ) -> Result<Vec<DenseSearchResult>, String> {
     let query_embedding = engine
-        .embed_query(query)
+        .embed_query_cached(query)
         .map_err(|e| format!("embedding failed: {e}"))?;
 
     // Serve-time source gate (G04): the vector of a withdrawn source may still
@@ -489,7 +489,7 @@ fn dense_results_qdrant(
     )?;
 
     let query_vec = engine
-        .embed_query(query)
+        .embed_query_cached(query)
         .map_err(|e| format!("embedding failed: {e}"))?;
 
     // A row of a source the admitted reader no longer returns is not served,
@@ -573,7 +573,7 @@ fn dense_results_pgvector(
     )?;
 
     let query_vec = engine
-        .embed_query(query)
+        .embed_query_cached(query)
         .map_err(|e| format!("embedding failed: {e}"))?;
 
     // As `dense_results_qdrant`: admitted sources only where a source
