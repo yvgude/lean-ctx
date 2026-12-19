@@ -681,6 +681,7 @@ mod dense;
 pub(crate) mod multi_root;
 mod rankings;
 mod scope;
+mod title_boost;
 
 pub(crate) use bm25_store::*;
 pub use bm25_store::{get_thread_cache, set_thread_cache};
@@ -696,3 +697,5 @@ mod perf_tests;
 mod rankings_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod title_boost_tests;

@@ -6,6 +6,8 @@
 use super::*;
 use std::collections::BTreeMap;
 
+use crate::core::bm25_index::page_fields::TITLE_BOOST_KEYS;
+
 pub(super) fn build(sections: &mut BTreeMap<String, SectionSchema>) {
     let cfg = crate::core::config::Config::default();
     let mut root = BTreeMap::new();
@@ -1147,6 +1149,13 @@ pub(super) fn build(sections: &mut BTreeMap<String, SectionSchema>) {
             "LEAN_CTX_GLOSSARY",
         ),
     );
+    let title_boost = [cfg.search.title_boost_bm25, cfg.search.title_boost_dense];
+    for ((key, env, doc), value) in TITLE_BOOST_KEYS.into_iter().zip(title_boost) {
+        search.insert(
+            key.into(),
+            key_with_env("f64", serde_json::json!(value), doc, env),
+        );
+    }
     sections.insert("search".into(), SectionSchema {
             description: "Hybrid search weights for ctx_search action=semantic (BM25 + dense vector + SPLADE + graph proximity)".into(),
             keys: search,

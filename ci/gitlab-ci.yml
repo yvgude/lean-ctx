@@ -261,6 +261,14 @@ lint:
     # (`new_paths`); blocking, Python only, under a second. The full export
     # audit stays in v4-provenance (main, schedules).
     - python3 -I scripts/derivations.py write-publish-manifest --check
+    # Engine <-> SDK coupling, including the SHA-256 of every evidence report
+    # and wire file the SDK compatibility matrix pins; blocking, Python only,
+    # under a second. Before this ran here, only GitHub CI and preflight ran
+    # it, and none of them hashed the reports: the Atlas -> Hive -> Cloud
+    # rename sweeps rewrote the 3.12.0 report in place unnoticed.
+    - python3 -I scripts/check-sdk-engine-coupling.py
+    - python3 -m unittest tests/delivery/test_sdk_engine_coupling.py
+    - (cd sdk && python3 -m unittest tests.test_agent_tools_evidence)
     # Agent rules turned into checks (p5 !747; diff against
     # $CI_MERGE_REQUEST_DIFF_BASE_SHA, a few seconds). Guarded until !747 lands.
     - if test -f scripts/check-agent-rules.sh; then bash scripts/check-agent-rules.sh; fi

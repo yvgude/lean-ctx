@@ -231,6 +231,7 @@ fn end_to_end_consolidation_to_hints() {
         content_truncated: false,
         admission_policy: None,
         chunker_version: lean_ctx::core::bm25_index::CHUNKER_VERSION,
+        page_fields: std::collections::BTreeMap::new(),
         source_root: None,
         provider_origins: std::sync::Arc::default(),
         build_stopped: false,

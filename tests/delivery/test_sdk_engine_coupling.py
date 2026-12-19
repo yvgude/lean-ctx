@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """The release gate refuses missing, mismatched or externally substituted SDKs."""
+import hashlib
 import importlib.util
 from pathlib import Path
 import tempfile
@@ -127,8 +128,11 @@ class CouplingTest(unittest.TestCase):
             coupling.verify(self.root)
 
     def test_only_the_whole_built_pair_in_a_valid_mirrored_matrix_couples(self):
+        # A tested row pins its report by SHA-256; the gate recomputes it.
+        report = b'{"runs": []}\n'
+        self.write("sdk/r.json", report.decode())
         tested = ('"basis": "tested_pair", "evidence": {"report": "r.json", "sha256": "%s"}'
-                  % ("a" * 64))
+                  % hashlib.sha256(report).hexdigest())
         refused = {
             # The Engine version appears in a row, but for another interface:
             # the pair that is built (1.0.0, 1, 1, 3.11.0) is not a row.
@@ -137,7 +141,8 @@ class CouplingTest(unittest.TestCase):
                            TRIPLE + ", " + TRIPLE.replace("1.0.0", "2.0.0")),
             "undeclared interface": (ROW % ("2.0.0", "3.11.0", LEGACY), TRIPLE),
             # A legacy row claims no run; a tested row has to name its report.
-            "no valid basis": (ROW % ("1.0.0", "3.11.0", tested.replace("a" * 64, "abc")),
+            "no valid basis": (ROW % ("1.0.0", "3.11.0", tested.replace(
+                hashlib.sha256(report).hexdigest(), "abc")),
                                TRIPLE),
             "no valid basis ": (ROW % ("1.0.0", "3.11.0",
                                        LEGACY.replace("null", '{"report": "r", "sha256": "x"}')),
@@ -164,9 +169,17 @@ class CouplingTest(unittest.TestCase):
                 self.matrix(pairs, declared)
                 with self.assertRaisesRegex(ValueError, message.strip()):
                     coupling.verify(self.root)
-        # A well-formed tested row couples: its form is all this gate reads.
+        # A tested row couples when its report still has the pinned digest.
         self.matrix(ROW % ("1.0.0", "3.11.0", tested))
         self.assertEqual(coupling.verify(self.root)["sdk_built_pair"], ["1.0.0", 1, 1, "3.11.0"])
+        # A report rewritten in place, or gone, is no longer the pinned evidence.
+        self.write("sdk/r.json", '{"runs": [ ]}\n')
+        with self.assertRaisesRegex(ValueError, "r.json has SHA-256 .* is pinned"):
+            coupling.verify(self.root)
+        (self.root / "sdk/r.json").unlink()
+        with self.assertRaisesRegex(ValueError, "r.json is missing"):
+            coupling.verify(self.root)
+        self.write("sdk/r.json", report.decode())
         # One package accepts a pair the matrix does not list.
         self.matrix(PAIR)
         self.mirrors("3.11.0", differing="go")
