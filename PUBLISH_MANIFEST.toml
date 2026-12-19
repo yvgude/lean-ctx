@@ -899,6 +899,10 @@ new_paths = [
   "rust/crates/lean-ctx-server/src/tools/ctx_semantic_search/rankings.rs",
   "rust/crates/lean-ctx-server/src/tools/ctx_semantic_search/rankings_tests.rs",
   "rust/crates/lean-ctx-server/src/tools/ctx_semantic_search/perf_tests.rs",
+  # Semantic search title/description boost for markdown pages (own work, Apache-2.0).
+  "rust/crates/lean-ctx-server/src/tools/ctx_semantic_search/title_boost.rs",
+  "rust/src/core/bm25_index/page_fields.rs",
+  "rust/crates/lean-ctx-server/src/tools/ctx_semantic_search/title_boost_tests.rs",
   # 3.12.24 LOC split: #2343 input binding and #2344 redirect tests in their own files (own work, Apache-2.0).
   "rust/src/core/embeddings/input_binding.rs",
   "rust/src/shell_hook/redirect_tests.rs",

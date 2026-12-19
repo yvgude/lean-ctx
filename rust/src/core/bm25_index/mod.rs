@@ -13,6 +13,7 @@ pub mod coverage;
 mod evict;
 mod markdown;
 pub mod near_duplicate;
+pub mod page_fields;
 // pub only for lean-ctx-engine-ext; not public API
 #[doc(hidden)]
 pub mod external_origin;
@@ -184,6 +185,13 @@ pub struct BM25Index {
     /// cut differently (#2326: symbol-less files were once cut short).
     #[serde(default)]
     pub chunker_version: u32,
+    /// Frontmatter `title` and `description` of each markdown page, by
+    /// `file_path` (`page_fields`), taken from the page's first chunk before
+    /// its stored content is cut to a snippet. A search may weigh a match in
+    /// them (`[search] title_boost_*`); with weight 0 they are unused. Sorted
+    /// map: the persisted bytes do not depend on insertion order (#498).
+    #[serde(default)]
+    pub page_fields: std::collections::BTreeMap<String, page_fields::PageFields>,
     /// True once `shrink_resident_content_to_snippet` has trimmed each chunk's
     /// `content` down to the snippet lines. Resident-only RAM-saving state: never
     /// persisted (`skip`) so the on-disk index keeps full content, and a reload
@@ -227,7 +235,11 @@ pub(crate) const WALK_COMPLETE_KEY: &str = "\0walk-complete";
 ///    term past it. Bumped so such indexes are rebuilt once from disk.
 /// 5: markdown files are cut at their headings (sections of at most 40 lines
 ///    or 4 KiB); prose files never run the code-symbol detection.
-pub const CHUNKER_VERSION: u32 = 5;
+/// 6: the index keeps each markdown page's frontmatter title and description
+///    (`page_fields`); an index without them is rebuilt once from disk.
+/// 7: page fields are read from the chunk at line 1 (chunk lines are
+///    1-based); a version-6 index holds none and is rebuilt once.
+pub const CHUNKER_VERSION: u32 = 7;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SearchResult {
@@ -300,6 +312,19 @@ fn looks_like_identifier(term: &str) -> bool {
     camel || dotted || term.contains('_')
 }
 
+/// Best first; equal scores in a fixed order (#498).
+fn sort_ranked(results: &mut [SearchResult]) {
+    results.sort_by(|a, b| {
+        b.score
+            .partial_cmp(&a.score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.file_path.cmp(&b.file_path))
+            .then_with(|| a.symbol_name.cmp(&b.symbol_name))
+            .then_with(|| a.start_line.cmp(&b.start_line))
+            .then_with(|| a.end_line.cmp(&b.end_line))
+    });
+}
+
 /// Inflection suffixes a query word may lose when the index does not hold
 /// the word itself (English and German; longest first, then fixed order).
 const QUERY_SUFFIXES: &[&str] = &["ungen", "ing", "ung", "en", "er", "es", "ed", "e", "n", "s"];
@@ -337,6 +362,7 @@ impl BM25Index {
             dirs: HashMap::new(),
             admission_policy: None,
             chunker_version: CHUNKER_VERSION,
+            page_fields: std::collections::BTreeMap::new(),
             content_truncated: false,
             source_root: None,
             provider_origins: std::sync::Arc::default(),
@@ -374,7 +400,12 @@ impl BM25Index {
         let files_size: usize = self.files.keys().map(|k| k.len() + 24).sum();
         let dirs_size: usize = self.dirs.keys().map(|k| k.len() + 16).sum();
         let freqs_size: usize = self.doc_freqs.keys().map(|k| k.len() + 16).sum();
-        chunks_size + inverted_size + files_size + dirs_size + freqs_size
+        let pages_size: usize = self
+            .page_fields
+            .iter()
+            .map(|(k, v)| k.len() + v.title.len() + v.description.len() + 48)
+            .sum();
+        chunks_size + inverted_size + files_size + dirs_size + freqs_size + pages_size
     }
 
     /// Drops all in-memory data, effectively freeing heap. Index can be re-loaded from disk.
@@ -385,6 +416,7 @@ impl BM25Index {
         self.doc_freqs = HashMap::new();
         self.files = HashMap::new();
         self.dirs = HashMap::new();
+        self.page_fields = std::collections::BTreeMap::new();
         self.provider_origins = std::sync::Arc::default();
         self.avg_doc_len = 0.0;
         self.doc_count = 0;
@@ -529,6 +561,9 @@ impl BM25Index {
                 .push(build::ReusedChunk {
                     chunk: c.clone(),
                     terms,
+                    page: page_fields::opens_file(c.start_line)
+                        .then(|| prev.page_fields.get(&c.file_path).cloned())
+                        .flatten(),
                 });
         }
         for v in old_by_file.values_mut() {
@@ -686,6 +721,9 @@ impl BM25Index {
 
     fn add_chunk_with_content_limit(&mut self, mut chunk: CodeChunk, keep_lines: Option<usize>) {
         let idx = self.chunks.len();
+        if let Some(fields) = page_fields::from_chunk(&chunk) {
+            self.page_fields.insert(chunk.file_path.clone(), fields);
+        }
 
         let enriched = enrich_for_bm25(&chunk);
         let tokens = chunking::index_terms(&enriched);
@@ -761,6 +799,16 @@ impl BM25Index {
     /// count, average length, document frequencies), so the result is the
     /// ranking of an index that never held them (`served_ranking`).
     fn rank(&self, query: &str, excluded: Option<&[bool]>) -> Vec<SearchResult> {
+        self.rank_with_title_weight(query, excluded, page_fields::bm25_weight())
+    }
+
+    /// [`Self::rank`] with the title/description weight given (`page_fields`).
+    fn rank_with_title_weight(
+        &self,
+        query: &str,
+        excluded: Option<&[bool]>,
+        title_weight: f64,
+    ) -> Vec<SearchResult> {
         let query_tokens = tokenize(query);
         if query_tokens.is_empty() || self.doc_count == 0 {
             return Vec::new();
@@ -782,6 +830,9 @@ impl BM25Index {
         // The index terms the query is scored under (`query_terms`): the
         // snippet looks for these, so `deployen` centres on `deploy`.
         let terms = self.query_terms(&query_tokens);
+        // Distinct scored terms with their idf, for the title/description
+        // boost (`page_fields`).
+        let mut term_idf: Vec<(String, f64)> = Vec::new();
         for lower in &terms {
             let Some(postings) = self.inverted.get(lower) else {
                 continue;
@@ -796,6 +847,9 @@ impl BM25Index {
             }
 
             let idf = ((doc_count as f64 - df + 0.5) / (df + 0.5) + 1.0).ln();
+            if !term_idf.iter().any(|(term, _)| term == lower) {
+                term_idf.push((lower.clone(), idf));
+            }
 
             for &(idx, weight) in postings {
                 if excluded.is_some_and(|excluded| served_ranking::is_excluded(excluded, idx)) {
@@ -837,15 +891,8 @@ impl BM25Index {
             })
             .collect();
 
-        results.sort_by(|a, b| {
-            b.score
-                .partial_cmp(&a.score)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| a.file_path.cmp(&b.file_path))
-                .then_with(|| a.symbol_name.cmp(&b.symbol_name))
-                .then_with(|| a.start_line.cmp(&b.start_line))
-                .then_with(|| a.end_line.cmp(&b.end_line))
-        });
+        sort_ranked(&mut results);
+        self.boost_page_fields(&mut results, &term_idf, title_weight);
         results
     }
 

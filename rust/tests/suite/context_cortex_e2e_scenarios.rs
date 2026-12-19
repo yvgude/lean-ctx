@@ -197,6 +197,7 @@ fn scenario_bug_investigation_full_pipeline() {
         content_truncated: false,
         admission_policy: None,
         chunker_version: lean_ctx::core::bm25_index::CHUNKER_VERSION,
+        page_fields: std::collections::BTreeMap::new(),
         source_root: None,
         provider_origins: std::sync::Arc::default(),
         build_stopped: false,

@@ -77,6 +77,7 @@ impl BM25Index {
             return 0;
         }
         self.chunks.retain(|c| !evicted(&c.file_path));
+        self.page_fields.retain(|page, _| !evicted(page));
         self.inverted.retain(|_, postings| {
             postings.retain_mut(|(idx, _)| match positions.get(*idx).copied().flatten() {
                 Some(position) => {

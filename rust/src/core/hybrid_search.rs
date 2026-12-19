@@ -61,6 +61,26 @@ pub struct HybridConfig {
     /// glossary page. `LEAN_CTX_GLOSSARY` overrides it. Unset: none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub glossary: Option<String>,
+    /// Weight of a query match in a markdown page's frontmatter `title` and
+    /// `description` in BM25 ranking (`bm25_index::page_fields`). 0 (default)
+    /// keeps the ranking without it. `LEAN_CTX_SEARCH_TITLE_BOOST_BM25`
+    /// overrides it.
+    #[serde(default = "default_title_boost_bm25")]
+    pub title_boost_bm25: f64,
+    /// Weight of the similarity between the query and a markdown page's
+    /// frontmatter `title` and `description` in dense ranking. 0 (default)
+    /// keeps the ranking without it. `LEAN_CTX_SEARCH_TITLE_BOOST_DENSE`
+    /// overrides it.
+    #[serde(default = "default_title_boost_dense")]
+    pub title_boost_dense: f64,
+}
+
+fn default_title_boost_bm25() -> f64 {
+    crate::core::bm25_index::page_fields::DEFAULT_TITLE_BOOST_BM25
+}
+
+fn default_title_boost_dense() -> f64 {
+    crate::core::bm25_index::page_fields::DEFAULT_TITLE_BOOST_DENSE
 }
 
 /// Merge strategy for hybrid search (`[search] fusion`).
@@ -91,6 +111,8 @@ impl Default for HybridConfig {
             dense_enabled: true,
             fusion: FusionMode::Rrf,
             glossary: None,
+            title_boost_bm25: default_title_boost_bm25(),
+            title_boost_dense: default_title_boost_dense(),
         }
     }
 }

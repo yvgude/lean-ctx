@@ -54,6 +54,9 @@ struct PreparedChunk {
     /// Lowercased tokens in `tokenize(enrich_for_bm25(chunk))` order — drives the
     /// inverted index and `doc_freqs` exactly as [`BM25Index::add_chunk`] would.
     lowered: Vec<String>,
+    /// The page fields of a markdown page's first chunk (`page_fields`),
+    /// read from its full content before the snippet cut.
+    page: Option<super::page_fields::PageFields>,
 }
 
 /// A chunk of an unchanged file taken over by an incremental rebuild, with
@@ -66,6 +69,9 @@ struct PreparedChunk {
 pub(crate) struct ReusedChunk {
     pub(crate) chunk: CodeChunk,
     pub(crate) terms: Vec<String>,
+    /// The page fields the previous index held for this chunk's page, on
+    /// the page's first chunk only (the snippet cannot be re-read for them).
+    pub(crate) page: Option<super::page_fields::PageFields>,
 }
 
 impl ReusedChunk {
@@ -73,6 +79,7 @@ impl ReusedChunk {
         PreparedChunk {
             chunk: self.chunk.clone(),
             lowered: self.terms.clone(),
+            page: self.page.clone(),
         }
     }
 }
@@ -108,6 +115,7 @@ fn parallel_build_must_stop(what: &str, files_done: usize) -> bool {
 /// Mirrors the first half of [`BM25Index::add_chunk`] so the cheap sequential
 /// merge only has to update the shared maps.
 fn prepare_chunk(mut chunk: CodeChunk) -> PreparedChunk {
+    let page = super::page_fields::from_chunk(&chunk);
     let enriched = enrich_for_bm25(&chunk);
     let tokens = super::chunking::index_terms(&enriched);
     let lowered: Vec<String> = tokens.iter().map(|t| t.to_lowercase()).collect();
@@ -133,6 +141,7 @@ fn prepare_chunk(mut chunk: CodeChunk) -> PreparedChunk {
             ..chunk
         },
         lowered,
+        page,
     }
 }
 
@@ -496,6 +505,10 @@ impl BM25Index {
     /// parallel build reaches the same state as the sequential one.
     fn add_prepared(&mut self, prepared: PreparedChunk) {
         let idx = self.chunks.len();
+        if let Some(page) = prepared.page {
+            self.page_fields
+                .insert(prepared.chunk.file_path.clone(), page);
+        }
         for lower in &prepared.lowered {
             let postings = self.inverted.entry(lower.clone()).or_default();
             if postings.last().map(|(last_idx, _)| *last_idx) != Some(idx) {

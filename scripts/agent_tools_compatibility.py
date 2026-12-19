@@ -11,14 +11,18 @@ It exists twice, byte for byte: next to the SDK's own checks
 each has to run where the other tree may be absent. The release gate refuses
 a checkout in which the two copies differ, so there is one validator, not two.
 
-What it does not do: a `tested_pair` row has to name a report and a digest of
-the right form, and that is all that is checked here. Whether that report
-exists and shows the pair is evidence the release has to hold; a well-formed
-digest is not a passed test.
+A `tested_pair` row names a report and its SHA-256. `check` recomputes that
+digest from the report's bytes, and the digest of every wire evidence file
+the report's runs name, and refuses a missing file or a different digest: a
+report rewritten in place (a rename sweep did that to the 3.12.0 report) no
+longer is the evidence the row pinned. What it does not do: read whether the
+report shows the pair. A matching digest is retained evidence, not a passed
+test.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -157,6 +161,75 @@ def matrix_pairs(matrix: object) -> list[tuple[str, int, int, str]]:
     return sorted(pairs)
 
 
+def _evidence_file(sdk_root: Path, relative: str, label: str) -> bytes:
+    """The bytes of an evidence file named relative to the SDK root; a path
+    that is absolute or leaves the SDK root is refused, a missing file raises."""
+    path = Path(relative)
+    if path.is_absolute() or ".." in path.parts or not path.parts:
+        raise ValueError(f"evidence digest: {label} {relative!r} is not inside the SDK")
+    target = sdk_root / path
+    if not target.is_file():
+        raise ValueError(f"evidence digest: {label} {relative} is missing")
+    return target.read_bytes()
+
+
+def _mismatch(label: str, relative: str, pinned: str, actual: str) -> ValueError:
+    return ValueError(
+        f"evidence digest: {label} {relative} has SHA-256 {actual}, but {pinned} is "
+        "pinned. A retained report is not edited in place; if only its text "
+        "changed (e.g. a rename sweep), restore it or repin the row and record "
+        "why in COMPATIBILITY.md"
+    )
+
+
+def evidence_digests(sdk_root: Path, matrix: dict) -> list[str]:
+    """Recompute the SHA-256 of every report a `tested_pair` row pins and of
+    every wire evidence file those reports name; return the files checked.
+
+    Call it only on a matrix `matrix_pairs` accepted.
+    """
+    checked: list[str] = []
+    for row in matrix["pairs"]:
+        if row["basis"] != "tested_pair":
+            continue
+        relative, pinned = row["evidence"]["report"], row["evidence"]["sha256"]
+        engine = row["engine_version"]
+        data = _evidence_file(sdk_root, relative, f"report of {engine}")
+        actual = hashlib.sha256(data).hexdigest()
+        if actual != pinned:
+            raise _mismatch(f"report of {engine}", relative, pinned, actual)
+        if relative in checked:
+            continue
+        checked.append(relative)
+        report = strict_json(data.decode("utf-8"), f"report {relative}")
+        runs = report.get("runs") if isinstance(report, dict) else None
+        for run in runs if isinstance(runs, list) else []:
+            if not isinstance(run, dict) or "wire_evidence" not in run:
+                continue
+            name, wire_pinned = run["wire_evidence"], run.get("wire_evidence_sha256")
+            if (
+                not isinstance(name, str)
+                or not name
+                or "/" in name
+                or "\\" in name
+                or not isinstance(wire_pinned, str)
+                or _DIGEST.fullmatch(wire_pinned) is None
+            ):
+                raise ValueError(
+                    f"evidence digest: report {relative} names wire evidence "
+                    "without a file name and digest"
+                )
+            wire = str(Path(relative).parent / name)
+            actual = hashlib.sha256(
+                _evidence_file(sdk_root, wire, f"wire evidence of {relative}")
+            ).hexdigest()
+            if actual != wire_pinned:
+                raise _mismatch(f"wire evidence of {relative}", wire, wire_pinned, actual)
+            if wire not in checked:
+                checked.append(wire)
+    return checked
+
+
 def spoken_pair(sdk_root: Path) -> tuple[str, int, int, str]:
     """The pair the Agent Tools contract of this SDK names."""
     contract = strict_json(
@@ -183,7 +256,8 @@ def spoken_pair(sdk_root: Path) -> tuple[str, int, int, str]:
 def check(
     sdk_root: Path, *, sdk_version: str | None = None, engine_version: str | None = None
 ) -> dict[str, object]:
-    """Hold the matrix, the six mirrors and the Agent Tools contract together.
+    """Hold the matrix, its evidence digests, the six mirrors and the Agent
+    Tools contract together.
 
     `engine_version`: the Engine a release builds. The pair it forms with the
     interface, schema and transport of the contract has to be a row — the
@@ -221,8 +295,10 @@ def check(
                 f"compatibility mirror of {name} differs from the matrix: "
                 f"{mirrored} != {pairs}"
             )
+    evidence = evidence_digests(sdk_root, matrix)
     return {
         "pairs": [list(pair) for pair in pairs],
+        "evidence": evidence,
         "mirrors": sorted(MIRRORS),
         "built_pair": list(built) if built is not None else None,
     }

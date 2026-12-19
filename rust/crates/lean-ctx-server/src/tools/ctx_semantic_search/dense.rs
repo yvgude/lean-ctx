@@ -392,7 +392,12 @@ pub(crate) fn dense_hits(
             .is_active()
             .then_some(&filter_fn as &dyn Fn(&str) -> bool);
 
-        let candidate_k = filtered_candidate_k(top_k, filter.is_active());
+        let title_weight = lean_ctx::core::bm25_index::page_fields::dense_weight();
+        let candidate_k = super::title_boost::candidate_k(
+            filtered_candidate_k(top_k, filter.is_active()),
+            top_k,
+            title_weight,
+        );
         let mut results = lean_ctx_ext::core::dense_backend::dense_results_as_hybrid(
             backend,
             root,
@@ -405,6 +410,7 @@ pub(crate) fn dense_hits(
             filter_pred,
         )
         .map_err(|e| DenseRun::Unaligned(format!("ERR: {e}")))?;
+        boost_dense_titles(&mut results, index, engine, query, title_weight);
         results.truncate(top_k);
         Ok((results, coverage))
     }
@@ -415,6 +421,43 @@ pub(crate) fn dense_hits(
             "ERR: embeddings feature not enabled".to_string(),
         ))
     }
+}
+
+/// Applies the dense title boost (`title_boost`) to `results`, embedding the
+/// title text of the candidate pages that have one. A failed query or title
+/// embedding leaves the ranking as it is.
+#[cfg(feature = "embeddings")]
+fn boost_dense_titles(
+    results: &mut [lean_ctx::core::hybrid_search::HybridResult],
+    index: &BM25Index,
+    engine: &EmbeddingEngine,
+    query: &str,
+    weight: f64,
+) {
+    if weight <= 0.0 || index.page_fields.is_empty() {
+        return;
+    }
+    let mut texts: Vec<String> = Vec::new();
+    for result in results.iter() {
+        if let Some(fields) = index.page_fields.get(&result.file_path) {
+            let text = fields.text();
+            if !texts.contains(&text) {
+                texts.push(text);
+            }
+        }
+    }
+    if texts.is_empty() {
+        return;
+    }
+    let Ok(query_vec) = engine.embed_query_cached(query) else {
+        return;
+    };
+    let vectors = super::title_boost::vectors::for_texts(engine, &texts);
+    super::title_boost::apply(results, index, weight, |text| {
+        vectors
+            .get(text)
+            .map(|v| lean_ctx::core::embeddings::cosine_similarity(&query_vec, v))
+    });
 }
 
 #[cfg(feature = "embeddings")]

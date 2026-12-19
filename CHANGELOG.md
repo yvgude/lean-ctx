@@ -6,6 +6,22 @@ Current positioning: [LeanCTX Engine — Context Gateway for AI Systems](docs/PO
 
 ## [Unreleased]
 
+## [3.12.25] — 2026-12-19
+
+### Added
+
+- **Semantic search can boost a markdown page's frontmatter `title` and
+  `description`.** `[search] title_boost_bm25` (env
+  `LEAN_CTX_SEARCH_TITLE_BOOST_BM25`) adds `weight × BM25 score of the query
+  terms in title + description` to the best chunk of each matching page;
+  `[search] title_boost_dense` (env `LEAN_CTX_SEARCH_TITLE_BOOST_DENSE`) lifts
+  that chunk to `weight × cosine(query, title + description)` when this is
+  higher. `title_boost_dense` defaults to `1.0` (measured on a 166-query
+  knowledge-page set: three more rank-1 answers, none lost in any category);
+  `title_boost_bm25` defaults to `0`, because every BM25 weight tried moved
+  cross-language questions off rank 1. The BM25 index format changes (chunker
+  version 7), so existing indexes rebuild once.
+
 ## [3.12.24] — 2026-12-18
 
 ### Added
