@@ -307,6 +307,20 @@ fn search_compiled_pattern(
             narrowed_scope = Some(idx.scope_count(&include_patterns, &exclude_patterns, root));
         }
         files = candidates.into_paths();
+        // #2347: the index holds no text for files over the size cap. Hand
+        // them to the read loop below, which skips and names them exactly like
+        // the walk path; otherwise a warm index answered "0 matches" silently.
+        let oversized = idx.oversized_paths(&include_patterns, root);
+        if let Some(scope) = narrowed_scope.as_mut() {
+            *scope += oversized
+                .iter()
+                .filter(|p| {
+                    let rel_str = filter_rel(p, root);
+                    !exclude_patterns.iter().any(|x| x.matches(&rel_str))
+                })
+                .count();
+        }
+        files.extend(oversized);
         if !allow_secret_paths {
             skipped_boundary_files = lean_ctx::core::search_index::boundary_skipped_files(
                 dir,

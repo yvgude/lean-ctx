@@ -54,6 +54,11 @@ const MAX_POSTING_ENTRIES: usize = 12_000_000;
 /// the compact Bloom tier.
 const MAX_TOTAL_ENTRIES: usize = 48_000_000;
 
+/// Upper bound on oversized paths an index remembers for skip reporting
+/// (#2347). The note names at most a handful and counts the rest, so this only
+/// bounds memory on a corpus full of huge generated text files.
+const MAX_OVERSIZED: usize = 10_000;
+
 /// Bloom tuning: bits per distinct trigram and number of hash probes. ~12 bits
 /// with k=7 keeps the false-positive rate well under 1% — and a false positive
 /// only costs one extra regex-verified file read (never a missed match).
@@ -144,6 +149,10 @@ impl FileBloom {
 /// RAM-resident trigram index over one project root.
 pub struct SearchIndex {
     files: Vec<PathBuf>,
+    /// Eligible files left out of the index because they exceed
+    /// [`MAX_FILE_SIZE`] (#2347). The walk path reports them as skipped; the
+    /// warm path hands them to the same read loop so it reports them too.
+    oversized: Vec<PathBuf>,
     /// Candidate-narrowing structure (exact postings or compact per-file Bloom).
     narrowing: Narrowing,
     respect_gitignore: bool,
@@ -175,6 +184,7 @@ impl SearchIndex {
         // including files that turn out to be binary (counted, never indexed).
         let mut sig_sum: u64 = 0;
         let mut file_count: usize = 0;
+        let mut oversized: Vec<PathBuf> = Vec::new();
         let mut aborted = false;
         // One admission policy for the whole build (G5).
         let admission = crate::core::context_admission::stores::StoreAdmission::current();
@@ -187,6 +197,12 @@ impl SearchIndex {
             |path, state| {
                 sig_sum = sig_sum.wrapping_add(file_sig(path, state));
                 file_count += 1;
+                if state.is_some_and(|s| s.size_bytes > MAX_FILE_SIZE) {
+                    if oversized.len() < MAX_OVERSIZED {
+                        oversized.push(path.to_path_buf());
+                    }
+                    return true;
+                }
 
                 // Read the corpus exactly once (issue #148): reuse a fresh cached
                 // copy if a prior `ctx_search`/build already read this file, else
@@ -249,8 +265,10 @@ impl SearchIndex {
 
         let narrowing = build_narrowing(&per_file_trigrams, total_entries);
 
+        oversized.sort_unstable();
         Some(Self {
             files,
+            oversized,
             narrowing,
             respect_gitignore,
             allow_secret_paths,
@@ -296,6 +314,18 @@ impl SearchIndex {
                 .collect();
             CandidateSet::FullList(paths)
         }
+    }
+
+    /// Files above [`MAX_FILE_SIZE`] that the `include` filter admits (#2347).
+    /// They hold no trigrams, so the caller appends them to its candidate list
+    /// and the shared read loop reports them as skipped — exactly as the walk
+    /// path does — instead of leaving them out without a note.
+    pub fn oversized_paths(&self, includes: &[Pattern], root: &Path) -> Vec<PathBuf> {
+        self.oversized
+            .iter()
+            .filter(|p| glob_matches(p, includes, root))
+            .cloned()
+            .collect()
     }
 
     /// How many indexed files the `include`/`exclude` filters admit — the
@@ -575,7 +605,17 @@ where
         // FIFO/socket/device node (#336); those are filtered out here.
         let state = match std::fs::metadata(path) {
             Ok(meta) if !meta.file_type().is_file() => continue,
-            Ok(meta) if meta.len() > MAX_FILE_SIZE => continue,
+            // #2347: oversized files are visited (never read) so the build can
+            // report them as skipped and the signature notices when one is
+            // added, removed or shrinks below the cap.
+            Ok(meta) if meta.len() > MAX_FILE_SIZE => Some(
+                crate::core::content_cache::FileState::from_metadata(&meta).unwrap_or(
+                    crate::core::content_cache::FileState {
+                        mtime_ms: 0,
+                        size_bytes: meta.len(),
+                    },
+                ),
+            ),
             Ok(meta) => crate::core::content_cache::FileState::from_metadata(&meta),
             Err(_) => continue,
         };
@@ -598,7 +638,11 @@ fn file_sig(path: &Path, state: Option<crate::core::content_cache::FileState>) -
         h ^= u64::from(b);
         h = h.wrapping_mul(0x0000_0100_0000_01b3); // FNV-1a prime
     }
-    if let Some(st) = state {
+    // #2347: an oversized file is never read, so only its presence matters.
+    // Path-only keeps a continuously appended large log from invalidating the
+    // index on every write; appearing, disappearing or dropping below the cap
+    // (path+state again) still changes the signature.
+    if let Some(st) = state.filter(|st| st.size_bytes <= MAX_FILE_SIZE) {
         h ^= mix64(st.mtime_ms).rotate_left(1);
         h ^= mix64(st.size_bytes).rotate_left(33);
     }

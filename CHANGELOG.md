@@ -6,6 +6,35 @@ Current positioning: [LeanCTX Engine — Context Gateway for AI Systems](docs/PO
 
 ## [Unreleased]
 
+## [3.12.26] — 2026-12-21
+
+### Fixed
+
+- **`ctx_search` names the large files it skipped also when the search index
+  is warm (#2347, reported by @tr3lane).** With a warm trigram index the file
+  list came from the index, whose walk dropped files over 512 KB before they
+  were seen, so a search that could only have matched in such a file answered
+  "0 matches" without the "large files skipped" note the cold walk gives. The
+  index now remembers oversized files (stat only, never read) and hands those
+  the `include` filter admits to the same read loop, which skips and names
+  them like the walk path; the narrowed scope counts them. An oversized file
+  enters the index signature by path only, so adding or removing one, or one
+  shrinking below the cap, invalidates the index, while a large log that keeps
+  growing does not force a rebuild on every write.
+- **pi-lean-ctx gives a resumed Pi session back its lean-ctx tools (#2348,
+  reported by @raphaelbahat).** Pi restores a resumed session's tools from
+  the loadout recorded in its transcript. A transcript that had lost every
+  lean-ctx tool (for example across a Pi upgrade) resumed without any `ctx_*`
+  tool and, with `routeShell`, without a shell; `/reload` did not help. When
+  a session with a recorded loadout starts and none of the extension's own
+  tools (local and bridged) is active, they are re-activated before the
+  builtin suppression decides, and the number Pi actually re-activated is
+  reported in Pi's UI. Fresh sessions, such as subagents with their own
+  allowlist (#2327), and loadouts that keep some lean-ctx tools are unchanged.
+  Turning off every lean-ctx tool in Pi's tool selector now lasts until the
+  next resume or `/reload`; use `disableTools` (or
+  `LEAN_CTX_PI_DISABLE_TOOLS`) to drop tools for good.
+
 ## [3.12.25] — 2026-12-19
 
 ### Added

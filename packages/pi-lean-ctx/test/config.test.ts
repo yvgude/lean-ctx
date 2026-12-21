@@ -4,8 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
+  hasRecordedLoadout,
   loadPiConfig,
   piConfigPath,
+  planOwnToolRestore,
   planSessionTools,
   REPLACEABLE_BUILTIN_TOOLS,
   resolvePiShellPath,
@@ -297,5 +299,47 @@ describe("loadPiConfig guidance switch", () => {
     } finally {
       rmSync(agentDir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("planOwnToolRestore (#2348)", () => {
+  const OWN = ["ctx_shell", "ctx_ls", "ctx_find", "ctx_grep", "ctx_search", "ctx_tree"];
+  const routeShell = resolveSuppressedBuiltins("additive", true);
+  const systemEntry = { type: "message", message: { role: "system", toolsAdded: [] } };
+
+  it("restores every own tool when a resumed loadout lost all of them", () => {
+    const restored = ["read", "edit", "write"];
+    const restore = planOwnToolRestore(restored, OWN, true);
+    expect(restore).toEqual(OWN);
+    // The builtin plan then sees ctx_shell active, so bash may leave safely.
+    const plan = planSessionTools([...restored, ...restore], routeShell);
+    expect(plan.activeTools).toContain("ctx_shell");
+    expect(plan.kept).toEqual([]);
+  });
+
+  it("leaves a loadout that keeps some own tools as it is", () => {
+    expect(planOwnToolRestore(["read", "bash", "ctx_search"], OWN, true)).toEqual([]);
+  });
+
+  it("never touches a session without a recorded loadout (fresh subagent, #2327)", () => {
+    expect(planOwnToolRestore(["read", "bash", "edit", "write"], OWN, false)).toEqual([]);
+  });
+
+  it("restores nothing when the extension registered no tools", () => {
+    expect(planOwnToolRestore(["read"], [], true)).toEqual([]);
+  });
+
+  it("deduplicates local and bridged names", () => {
+    expect(planOwnToolRestore([], ["ctx_shell", "ctx_shell", "ctx_tree"], true)).toEqual([
+      "ctx_shell",
+      "ctx_tree",
+    ]);
+  });
+
+  it("detects a recorded loadout only from system messages", () => {
+    expect(hasRecordedLoadout([systemEntry])).toBe(true);
+    expect(hasRecordedLoadout([{ type: "message", message: { role: "user" } }])).toBe(false);
+    expect(hasRecordedLoadout([{ type: "custom_message" }, null, "x"])).toBe(false);
+    expect(hasRecordedLoadout([])).toBe(false);
   });
 });

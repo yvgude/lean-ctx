@@ -304,6 +304,46 @@ export function planSessionTools(
   return { activeTools: next, suppressed: [...removable], kept };
 }
 
+/** Whether a session's branch carries a recorded tool loadout (a system message). */
+export function hasRecordedLoadout(entries: readonly unknown[]): boolean {
+  return entries.some((entry) => {
+    if (typeof entry !== "object" || entry === null) return false;
+    const { type, message } = entry as { type?: unknown; message?: unknown };
+    return (
+      type === "message"
+      && typeof message === "object"
+      && message !== null
+      && (message as { role?: unknown }).role === "system"
+    );
+  });
+}
+
+/**
+ * The extension's own tools to re-activate in a session restored from its
+ * transcript (#2348).
+ *
+ * Pi restores a resumed session's tools from the loadout recorded in the
+ * transcript and keeps tools that loadout dropped inactive. A transcript that
+ * lost every lean-ctx tool (e.g. across a Pi upgrade) would otherwise resume
+ * without any of them, for good. Returns the own tools to add, or an empty list:
+ *   - only for a session with a recorded loadout; a fresh session, such as a
+ *     subagent started with its own allowlist, keeps what it was given (#2327);
+ *   - only when none of the own tools is active, so a loadout that keeps some
+ *     lean-ctx tools and drops others stays as it is.
+ * Pi ignores names the session may not activate (outside its allowlist).
+ */
+export function planOwnToolRestore(
+  activeTools: readonly string[],
+  ownTools: Iterable<string>,
+  recordedLoadout: boolean,
+): string[] {
+  if (!recordedLoadout) return [];
+  const own = [...new Set(ownTools)];
+  const active = new Set(activeTools);
+  if (own.length === 0 || own.some((name) => active.has(name))) return [];
+  return own;
+}
+
 /** Split a comma/whitespace-separated tool list into trimmed, non-empty names. */
 function parseToolList(raw: string | undefined): string[] {
   if (!raw) return [];
