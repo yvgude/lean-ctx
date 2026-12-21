@@ -36,7 +36,14 @@ import {
   toolSurfaceEnvironment,
   writeMcpSchemaCache,
 } from "./mcp-cache.js";
-import { loadPiConfig, planSessionTools, resolvePiShellPath, resolveSuppressedBuiltins } from "./config.js";
+import {
+  hasRecordedLoadout,
+  loadPiConfig,
+  planOwnToolRestore,
+  planSessionTools,
+  resolvePiShellPath,
+  resolveSuppressedBuiltins,
+} from "./config.js";
 import { posixSafeEnv } from "./env.js";
 import { classifySearchExit, innerTimeoutEnv, resolveGrepProgram, sanitizeExtraEnv } from "./exec-result.js";
 import { withFooter } from "./footer.js";
@@ -329,6 +336,44 @@ export default async function (pi: ExtensionAPI) {
   //   - "additive" without routeShell → suppress nothing (keep Pi builtins).
   const suppressedBuiltins = resolveSuppressedBuiltins(PI_MODE, PI_CONFIG.routeShell);
 
+  // Tools this extension actually registered: the local ctx_* tools (filled by
+  // registerTool below) plus the bridge's MCP tools, read when a session starts.
+  const registeredOwnTools = new Set<string>();
+  // Declared up-front so the session_start and ctx_read handlers can reach the
+  // embedded bridge once it exists (it is created at the end of this function).
+  let mcpBridge: McpBridge | null = null;
+
+  // Resumed sessions (#2348): Pi restores the transcript's recorded loadout, and
+  // a transcript that lost every lean-ctx tool would resume without any of them
+  // (and, with routeShell, without a shell). Put them back before the builtin
+  // suppression below decides, so it sees the replacements as active.
+  // Trade-off: a loadout without any lean-ctx tool is treated as lost, so turning
+  // all of them off in Pi's tool selector lasts only until the next resume or
+  // /reload. To drop tools for good, use `disableTools` / LEAN_CTX_PI_DISABLE_TOOLS.
+  pi.on("session_start", (_event, ctx) => {
+    try {
+      const own = [...registeredOwnTools, ...(mcpBridge?.getStatus().toolNames ?? [])];
+      const active = pi.getActiveTools();
+      const restore = planOwnToolRestore(
+        active,
+        own,
+        hasRecordedLoadout(ctx.sessionManager.getBranch()),
+      );
+      if (restore.length === 0) return;
+      pi.setActiveTools([...active, ...restore]);
+      // Pi ignores names outside the session's allowlist; report only real changes.
+      const before = new Set(active);
+      const added = pi.getActiveTools().filter((name) => !before.has(name)).length;
+      if (added === 0) return;
+      const message =
+        `[pi-lean-ctx] Re-activated ${added} lean-ctx tools this resumed session had lost.`;
+      if (ctx.hasUI) ctx.ui.notify(message, "info");
+      else console.error(message);
+    } catch {
+      // A host without these APIs keeps its restored tool set.
+    }
+  });
+
   // Per session (#2327): a builtin leaves only when its ctx_* replacement is
   // active in that same session. A subagent whose allowlist names only Pi
   // builtins keeps its natives instead of keeping edit/write without any read.
@@ -389,11 +434,6 @@ export default async function (pi: ExtensionAPI) {
     }
   });
 
-  // Declared up-front so the ctx_read handler (registered below) can route
-  // through the embedded bridge once it connects. Assigned after the tools are
-  // registered (the bridge is started at the end of this function).
-  let mcpBridge: McpBridge | null = null;
-
   // ── Collision-safe registration (#359) ───────────────────────────────────
   // lean-ctx must coexist with other Pi extensions (AFT, magic-context). If a
   // tool name is already claimed, skip it with a warning instead of letting the
@@ -417,6 +457,7 @@ export default async function (pi: ExtensionAPI) {
     }
     try {
       (pi.registerTool as (d: unknown) => void)(def);
+      registeredOwnTools.add(name);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       skippedExtensionTools.push(name);

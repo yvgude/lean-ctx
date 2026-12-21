@@ -1006,6 +1006,47 @@ fn directory_walk_names_the_large_files_it_skipped() {
     assert!(out.contains("big.log"), "skipped file must be named: {out}");
 }
 
+fn search_text(pattern: &str, root: &str, include: Option<&str>) -> String {
+    super::handle(pattern, root, include, 10, CrpMode::Off, true, false, false).text
+}
+
+#[test]
+fn warm_index_names_the_large_files_it_skipped() {
+    let _no_policy = no_policy();
+    // #2347: with a warm trigram index the file list comes from the index,
+    // which never held text for files over the cap. The note must still name
+    // them — before the fix this answered "0 matches" without a word.
+    // Like the other warm-index tests: the escape hatch would force the walk
+    // path, so clear it under the process-wide env lock.
+    let _lock = lean_ctx::core::data_dir::test_env_lock();
+    lean_ctx::test_env::remove_var("LEAN_CTX_DISABLE_SEARCH_INDEX");
+    lean_ctx::test_env::remove_var("LEAN_CTX_SEARCH_INDEX_COALESCE_MS");
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("big.txt"), large_log("FINDME_2347")).unwrap();
+    std::fs::write(dir.path().join("small.txt"), "hello\n").unwrap();
+    let root = dir.path().to_string_lossy().to_string();
+    assert!(
+        lean_ctx::core::search_index::warm_blocking(&root, true, false),
+        "index should warm for a small clean corpus"
+    );
+
+    let out = search_text("FINDME_2347", &root, None);
+    assert!(out.starts_with("0 matches"), "{out}");
+    assert!(out.contains("1 large files skipped"), "{out}");
+    assert!(out.contains("big.txt"), "skipped file must be named: {out}");
+
+    // A non-literal pattern takes the full-list branch; same note.
+    let out_regex = search_text("FINDME_23.7", &root, None);
+    assert!(out_regex.contains("1 large files skipped"), "{out_regex}");
+
+    // The include filter applies to the skip note as it does to the walk.
+    let out_filtered = search_text("FINDME_2347", &root, Some("*.rs"));
+    assert!(
+        !out_filtered.contains("large files skipped"),
+        "a file the filter excludes must not be reported: {out_filtered}"
+    );
+}
+
 #[test]
 fn name_skipped_caps_the_list() {
     let names: Vec<String> = ["a", "b", "c"].iter().map(|s| (*s).to_string()).collect();

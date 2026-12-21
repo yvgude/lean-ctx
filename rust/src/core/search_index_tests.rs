@@ -296,6 +296,7 @@ fn bloom_tier_end_to_end_recall() {
 
     let idx = SearchIndex {
         files,
+        oversized: Vec::new(),
         narrowing: build_narrowing(&per_file, MAX_POSTING_ENTRIES + 1),
         respect_gitignore: true,
         allow_secret_paths: false,
@@ -600,4 +601,59 @@ fn cap_keeps_the_installed_root_and_in_flight_build_entries() {
         map.values().filter(|e| e.index.is_some()).count(),
         MAX_RESIDENT_ROOTS
     );
+}
+
+/// Text just over `MAX_FILE_SIZE`, never indexed for trigrams.
+fn oversized_text() -> String {
+    let body = "filler line\n".repeat((MAX_FILE_SIZE as usize / 12) + 10);
+    assert!(body.len() as u64 > MAX_FILE_SIZE);
+    body
+}
+
+#[test]
+fn oversized_files_are_remembered_and_filtered_by_include() {
+    // #2347: the index keeps the paths it left out for size so a warm search
+    // can name them, and applies the include filter to them like to the rest.
+    let dir = corpus();
+    std::fs::write(dir.path().join("big.log"), oversized_text()).unwrap();
+    let root = dir.path().to_str().unwrap();
+    let idx = SearchIndex::build(root, true, false).unwrap();
+    assert_eq!(
+        idx.oversized_paths(&[], dir.path()),
+        vec![dir.path().join("big.log")]
+    );
+    let only_rs = [Pattern::new("*.rs").unwrap()];
+    assert!(idx.oversized_paths(&only_rs, dir.path()).is_empty());
+    assert!(
+        !idx.files.contains(&dir.path().join("big.log")),
+        "an oversized file must not enter the trigram file list"
+    );
+}
+
+#[test]
+fn corpus_signature_changes_when_an_oversized_file_appears_or_goes() {
+    // #2347: otherwise a warm index would keep reporting a deleted large file,
+    // or never mention one created after the build.
+    let dir = corpus();
+    let root = dir.path().to_str().unwrap();
+    let before = corpus_signature(root, true, false).unwrap();
+    let big = dir.path().join("big.log");
+    std::fs::write(&big, oversized_text()).unwrap();
+    let with_big = corpus_signature(root, true, false).unwrap();
+    assert_ne!(before, with_big);
+    assert_eq!(
+        with_big,
+        SearchIndex::build(root, true, false).unwrap().signature,
+        "build and stat-only signature must agree with oversized files present"
+    );
+    // Growing a file that stays above the cap must not churn the index.
+    let mut grown = oversized_text();
+    grown.push_str("appended line\n");
+    std::fs::write(&big, grown).unwrap();
+    assert_eq!(with_big, corpus_signature(root, true, false).unwrap());
+    // Shrinking below the cap makes it indexable, so the index must rebuild.
+    std::fs::write(&big, "now small\n").unwrap();
+    assert_ne!(with_big, corpus_signature(root, true, false).unwrap());
+    std::fs::remove_file(&big).unwrap();
+    assert_eq!(before, corpus_signature(root, true, false).unwrap());
 }
