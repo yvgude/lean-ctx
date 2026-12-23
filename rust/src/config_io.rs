@@ -423,7 +423,13 @@ pub fn config_backup_paths(path: &Path) -> Result<[PathBuf; 2], String> {
         // Keeps the whole name below the usual limit of 255 bytes.
         name[..name.floor_char_boundary(64)].to_string()
     };
-    let key = blake3::hash(target.to_string_lossy().as_bytes()).to_hex();
+    let mut full = target.to_string_lossy().into_owned();
+    if cfg!(windows) {
+        // The part of the path that exists comes back with `/`, the name of a
+        // file that is gone is joined with `\`: one file, one key.
+        full = full.replace('\\', "/");
+    }
+    let key = blake3::hash(full.as_bytes()).to_hex();
     let stem = format!(
         "{}-{}.{}",
         part(target.parent().and_then(Path::file_name)),

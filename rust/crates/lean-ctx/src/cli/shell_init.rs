@@ -897,6 +897,8 @@ fn remove_source_lines(content: &str) -> String {
     let (mut i, mut in_block) = (0, false);
     // A config directory of the user's choice need not be named `lean-ctx`.
     let here = format!("{}/shell-hook.", resolved_hook_dir_display());
+    // On Windows the bash, zsh and fish lines name it as `/c/...`.
+    let here_bash = lean_ctx_hooks::hooks::to_bash_compatible_path(&here);
     while i < lines.len() {
         let text = lines[i].trim();
         // Up to 3.4 the header had no end line; the load line follows it.
@@ -912,6 +914,7 @@ fn remove_source_lines(content: &str) -> String {
             line.contains("lean-ctx/shell-hook.")
                 || line.contains("lean-ctx\\shell-hook.")
                 || line.contains(&here)
+                || line.contains(&here_bash)
                 || (in_block && (line.contains("shell-hook.") || line.contains("$leanCtxHook")))
         };
         if !ours(text) {
