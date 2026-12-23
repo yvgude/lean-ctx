@@ -57,7 +57,7 @@ pub fn remove_lean_ctx_mcp_server(
     }
 
     let formatted = serde_json::to_string_pretty(&json).map_err(|e| e.to_string())?;
-    crate::config_io::write_atomic_with_backup(path, &formatted)?;
+    crate::config_io::write_edited(path, Some(&content), &formatted)?;
     Ok(WriteResult {
         action: WriteAction::Updated,
         note: Some("removed lean-ctx from mcpServers".to_string()),
@@ -115,7 +115,7 @@ pub(super) fn remove_lean_ctx_vscode_server(
     }
 
     let formatted = serde_json::to_string_pretty(&json).map_err(|e| e.to_string())?;
-    crate::config_io::write_atomic_with_backup(path, &formatted)?;
+    crate::config_io::write_edited(path, Some(&content), &formatted)?;
     Ok(WriteResult {
         action: WriteAction::Updated,
         note: Some("removed lean-ctx from servers".to_string()),
@@ -172,7 +172,7 @@ pub(super) fn remove_lean_ctx_amp_server(
     }
 
     let formatted = serde_json::to_string_pretty(&json).map_err(|e| e.to_string())?;
-    crate::config_io::write_atomic_with_backup(path, &formatted)?;
+    crate::config_io::write_edited(path, Some(&content), &formatted)?;
     Ok(WriteResult {
         action: WriteAction::Updated,
         note: Some("removed lean-ctx from amp.mcpServers".to_string()),
@@ -239,7 +239,7 @@ pub(super) fn remove_lean_ctx_openclaw_server(
     }
 
     let formatted = serde_json::to_string_pretty(&json).map_err(|e| e.to_string())?;
-    crate::config_io::write_atomic_with_backup(path, &formatted)?;
+    crate::config_io::write_edited(path, Some(&content), &formatted)?;
     Ok(WriteResult {
         action: WriteAction::Updated,
         note: Some("removed lean-ctx from openclaw.json".to_string()),
@@ -297,7 +297,7 @@ pub(super) fn remove_lean_ctx_named_json_server(
     }
 
     let formatted = serde_json::to_string_pretty(&json).map_err(|e| e.to_string())?;
-    crate::config_io::write_atomic_with_backup(path, &formatted)?;
+    crate::config_io::write_edited(path, Some(&content), &formatted)?;
     Ok(WriteResult {
         action: WriteAction::Updated,
         note: Some(format!("removed lean-ctx from {container_key}")),
@@ -319,7 +319,7 @@ pub(super) fn remove_lean_ctx_codex_server(path: &std::path::Path) -> Result<Wri
             note: Some("lean-ctx not configured".to_string()),
         });
     }
-    crate::config_io::write_atomic_with_backup(path, &updated)?;
+    crate::config_io::write_edited(path, Some(&content), &updated)?;
     Ok(WriteResult {
         action: WriteAction::Updated,
         note: Some("removed [mcp_servers.lean-ctx]".to_string()),
@@ -365,7 +365,7 @@ pub(super) fn remove_lean_ctx_hermes_yaml_server(
             note: Some("lean-ctx not configured".to_string()),
         });
     }
-    crate::config_io::write_atomic_with_backup(path, &updated)?;
+    crate::config_io::write_edited(path, Some(&content), &updated)?;
     Ok(WriteResult {
         action: WriteAction::Updated,
         note: Some("removed lean-ctx from mcp_servers".to_string()),
@@ -388,7 +388,7 @@ pub(super) fn remove_lean_ctx_goose_yaml_server(
             note: Some("lean-ctx not configured".to_string()),
         });
     }
-    crate::config_io::write_atomic_with_backup(path, &updated)?;
+    crate::config_io::write_edited(path, Some(&content), &updated)?;
     Ok(WriteResult {
         action: WriteAction::Updated,
         note: Some("removed lean-ctx from extensions".to_string()),
@@ -516,7 +516,7 @@ pub(super) fn remove_lean_ctx_augment_vscode_server(
     }
 
     let formatted = serde_json::to_string_pretty(&json).map_err(|e| e.to_string())?;
-    crate::config_io::write_atomic_with_backup(path, &formatted)?;
+    crate::config_io::write_edited(path, Some(&content), &formatted)?;
     Ok(WriteResult {
         action: WriteAction::Updated,
         note: Some("removed lean-ctx from augment vscode mcp list".to_string()),
@@ -571,7 +571,7 @@ pub(super) fn remove_lean_ctx_vibe_toml_server(
     }
 
     let formatted = doc.to_string();
-    crate::config_io::write_atomic_with_backup(path, &formatted)?;
+    crate::config_io::write_edited(path, Some(&content), &formatted)?;
     Ok(WriteResult {
         action: WriteAction::Updated,
         note: Some("removed lean-ctx from vibe mcp_servers".to_string()),

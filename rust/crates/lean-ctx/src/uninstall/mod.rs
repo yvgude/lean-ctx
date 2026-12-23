@@ -17,6 +17,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use lean_ctx::core::pathutil::safe_canonicalize_or_self;
+
 use agents::{
     remove_hook_files, remove_mcp_configs, remove_plan_mode_settings, remove_project_agent_files,
     remove_rules_files, remove_shell_hook,
@@ -92,12 +94,20 @@ pub(super) fn copilot_instructions_path(home: &Path) -> PathBuf {
     home.join(".config/Code/User/github-copilot-instructions.md")
 }
 
-/// Write `content` to `path` only if not in dry-run mode.
-pub(super) fn safe_write(path: &Path, content: &str, dry_run: bool) -> Result<(), std::io::Error> {
+/// Write `content`, made from the text `base` the caller read, to `path` only
+/// if not in dry-run mode: atomically, so an interrupted uninstall never leaves
+/// half a config, and with the permission bits the file has. Refused when the
+/// file no longer holds `base`.
+pub(super) fn safe_write(
+    path: &Path,
+    base: &str,
+    content: &str,
+    dry_run: bool,
+) -> Result<(), String> {
     if dry_run {
         return Ok(());
     }
-    fs::write(path, content)?;
+    lean_ctx::config_io::write_edited_without_backup(path, Some(base), content, true)?;
     // If we successfully wrote the cleaned file, the backup is no longer needed.
     cleanup_bak(path);
     Ok(())
@@ -107,11 +117,16 @@ pub(super) fn safe_write(path: &Path, content: &str, dry_run: bool) -> Result<()
 /// rename), owner-only, and through a symlink only when it stays within
 /// `$HOME` — the writer setup uses. The caller already took the
 /// `.lean-ctx.bak` copy, which goes once the write succeeded.
-pub(super) fn safe_write_rules(path: &Path, content: &str, dry_run: bool) -> Result<(), String> {
+pub(super) fn safe_write_rules(
+    path: &Path,
+    base: &str,
+    content: &str,
+    dry_run: bool,
+) -> Result<(), String> {
     if dry_run {
         return Ok(());
     }
-    lean_ctx::config_io::write_atomic(path, content)?;
+    lean_ctx::config_io::write_edited_without_backup(path, Some(base), content, false)?;
     cleanup_bak(path);
     Ok(())
 }
@@ -157,7 +172,8 @@ WHAT IT REMOVES:
     • Skill directories and project integration files
     • The data directory and the lean-ctx binary
 
-    Modified files are backed up as <file>.lean-ctx.bak before removal.
+    The copies of your own config files in config-backups/ (in the data
+    directory) stay. Delete them yourself when you no longer need them.
 
 EXAMPLES:
     lean-ctx uninstall --dry-run     # see exactly what would change
@@ -353,16 +369,12 @@ fn summary_lines(
 // Marked block removal (for AGENTS.md, SharedMarkdown)
 // ---------------------------------------------------------------------------
 
-/// Remove the block from the `start` marker line through the first `end`
-/// marker line after it. Markers count only as whole lines (GL #1158): a
-/// marker quoted inside user prose is user text, and without an end line
-/// after the start the content is returned unchanged.
+/// Remove every complete block between the `start` and `end` marker lines
+/// ([`lean_ctx::marked_block::block_span`]). Markers count only as whole
+/// lines (GL #1158): a marker quoted inside user prose is user text, and a
+/// block without its end line stays.
 pub(super) fn remove_marked_block(content: &str, start: &str, end: &str) -> String {
-    use lean_ctx::marked_block::marker_line_span;
-    let span = marker_line_span(content, start).and_then(|(si, after_start)| {
-        marker_line_span(&content[after_start..], end).map(|(_, e)| (si, after_start + e))
-    });
-    match span {
+    match lean_ctx::marked_block::block_span(content, start, end) {
         Some((si, after_end)) => {
             let before = &content[..si];
             let after = &content[after_end..];
@@ -371,6 +383,9 @@ pub(super) fn remove_marked_block(content: &str, start: &str, end: &str) -> Stri
             // and every install/uninstall cycle would add blank lines.
             out.push_str(before.trim_end_matches(['\r', '\n']));
             out.push('\n');
+            // The rest on its own: joined first, a start line above the block
+            // could pair with an end line below it and take the user's text.
+            let after = remove_marked_block(after, start, end);
             if !after.trim().is_empty() {
                 out.push('\n');
                 out.push_str(after.trim_start_matches(['\r', '\n']));
@@ -488,22 +503,36 @@ fn remove_data_dir(home: &Path, dry_run: bool) -> bool {
     let mut removed = false;
 
     let dirs_to_remove = data_dirs_to_remove(home);
+    let backups = config_backups_in(&dirs_to_remove);
+    for dir in &backups {
+        println!(
+            "  · Backups of your config files {} in {}; delete it yourself when you no longer need it",
+            if dry_run { "would stay" } else { "stay" },
+            shorten(dir, home)
+        );
+    }
 
     for data_dir in &dirs_to_remove {
         if !data_dir.exists() {
             continue;
         }
         let short = shorten(data_dir, home);
+        let what = if data_dir.is_symlink() {
+            "link to a data directory"
+        } else {
+            "data directory"
+        };
         if dry_run {
-            println!("  Would remove data directory ({short})");
+            println!("  Would remove {what} ({short})");
             removed = true;
             continue;
         }
-        match fs::remove_dir_all(data_dir) {
-            Ok(()) => {
-                println!("  ✓ Data directory removed ({short})");
+        match remove_dir_except(data_dir, &backups) {
+            Ok(true) => {
+                println!("  ✓ Removed {what} ({short})");
                 removed = true;
             }
+            Ok(false) => {}
             Err(e) => leftover!("Failed to remove {short}: {e}"),
         }
     }
@@ -518,7 +547,8 @@ fn remove_data_dir(home: &Path, dry_run: bool) -> bool {
                     println!("  Would remove {}", p.display());
                     removed = true;
                 } else if p.is_dir() {
-                    if fs::remove_dir_all(p).is_ok() {
+                    // Run in the home directory this is the data directory.
+                    if remove_dir_except(p, &backups).is_ok_and(|removed| removed) {
                         println!("  ✓ Removed {}", p.display());
                         removed = true;
                     }
@@ -534,6 +564,68 @@ fn remove_data_dir(home: &Path, dry_run: bool) -> bool {
         println!("  · No data directory found");
     }
     removed
+}
+
+/// The non-empty config backup directories of `data_dirs`. They hold the only
+/// copies of the user's own files from before lean-ctx edited them. Resolved,
+/// because the same directory can have two names (`/home` → `/var/home`).
+fn config_backups_in(data_dirs: &[PathBuf]) -> Vec<PathBuf> {
+    data_dirs
+        .iter()
+        .map(|dir| safe_canonicalize_or_self(dir).join(lean_ctx::config_io::BACKUP_DIR))
+        .filter(|backups| match fs::read_dir(backups) {
+            Ok(mut entries) => entries.next().is_some(),
+            // An unreadable directory counts as one that holds backups.
+            Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+        })
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
+/// Remove `dir`, but nothing in the directories `keep` (resolved, as from
+/// [`config_backups_in`]), which may lie anywhere below it. A link goes itself,
+/// never what it points to. Returns whether anything was removed.
+fn remove_dir_except(dir: &Path, keep: &[PathBuf]) -> std::io::Result<bool> {
+    if dir.is_symlink() {
+        remove_link(dir)?;
+        return Ok(true);
+    }
+    remove_resolved_dir_except(&safe_canonicalize_or_self(dir), keep)
+}
+
+/// Remove a file or a link. Windows wants `remove_dir` for a link to a directory.
+fn remove_link(path: &Path) -> std::io::Result<()> {
+    fs::remove_file(path).or_else(|e| {
+        if cfg!(windows) && path.is_symlink() {
+            fs::remove_dir(path)
+        } else {
+            Err(e)
+        }
+    })
+}
+
+fn remove_resolved_dir_except(dir: &Path, keep: &[PathBuf]) -> std::io::Result<bool> {
+    if !keep.iter().any(|kept| kept.starts_with(dir)) {
+        fs::remove_dir_all(dir)?;
+        return Ok(true);
+    }
+    let mut removed = false;
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        if keep.contains(&path) {
+            continue;
+        }
+        // Not `Path::is_dir`: a link goes itself, never what it points to.
+        if entry.file_type()?.is_dir() {
+            removed |= remove_resolved_dir_except(&path, keep)?;
+        } else {
+            remove_link(&path)?;
+            removed = true;
+        }
+    }
+    Ok(removed)
 }
 
 fn try_claude_mcp_remove() {
@@ -644,69 +736,74 @@ fn scan_dirs(home: &Path) -> Vec<PathBuf> {
     dirs_to_scan
 }
 
-fn cleanup_bak_files(home: &Path) {
-    let dirs_to_scan = scan_dirs(home);
+/// Removes the backups in `dir` that only lean-ctx names, returns how many, and
+/// adds the ones that may be the user's own to `left`.
+fn clean_backups_in(dir: &Path, left: &mut std::collections::BTreeSet<PathBuf>) -> usize {
     let mut cleaned = 0;
-    for dir in &dirs_to_scan {
-        if !dir.exists() {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if name_str.ends_with(".lean-ctx.tmp") {
+            let _ = fs::remove_file(entry.path());
+            cleaned += 1;
             continue;
         }
-        if let Ok(entries) = fs::read_dir(dir) {
-            for entry in entries.flatten() {
-                let name = entry.file_name();
-                let name_str = name.to_string_lossy();
-                if name_str.ends_with(".lean-ctx.tmp") {
-                    let _ = fs::remove_file(entry.path());
-                    cleaned += 1;
-                    continue;
-                }
-                // Backups of our own hook scripts / rules files
-                // (lean-ctx-rewrite.sh.bak, lean-ctx.mdc.bak, …): the originals
-                // are lean-ctx-owned and already removed at this point, so the
-                // backups are pure leftovers.
-                if name_str.ends_with(".bak")
-                    && (name_str.starts_with("lean-ctx-") || name_str.starts_with("lean-ctx."))
-                {
-                    let _ = fs::remove_file(entry.path());
-                    cleaned += 1;
-                    continue;
-                }
-                if name_str.contains(".lean-ctx.invalid.") && name_str.ends_with(".bak") {
-                    let _ = fs::remove_file(entry.path());
-                    cleaned += 1;
-                    continue;
-                }
-                if name_str.ends_with(".lean-ctx.bak") {
-                    let original_name = name_str.trim_end_matches(".lean-ctx.bak");
-                    let original = entry.path().with_file_name(original_name);
-                    if original.exists() {
-                        match fs::read_to_string(&original) {
-                            Ok(c) if !c.contains("lean-ctx") => {
-                                let _ = fs::remove_file(entry.path());
-                                cleaned += 1;
-                            }
-                            _ => {}
-                        }
-                    } else {
+        // Backups of our own hook scripts / rules files
+        // (lean-ctx-rewrite.sh.bak, lean-ctx.mdc.bak, …): the originals
+        // are lean-ctx-owned and already removed at this point, so the
+        // backups are pure leftovers.
+        if name_str.ends_with(".bak")
+            && (name_str.starts_with("lean-ctx-") || name_str.starts_with("lean-ctx."))
+        {
+            let _ = fs::remove_file(entry.path());
+            cleaned += 1;
+            continue;
+        }
+        if name_str.contains(".lean-ctx.invalid.") && name_str.ends_with(".bak") {
+            let _ = fs::remove_file(entry.path());
+            cleaned += 1;
+            continue;
+        }
+        if name_str.ends_with(".lean-ctx.bak") {
+            let original_name = name_str.trim_end_matches(".lean-ctx.bak");
+            let original = entry.path().with_file_name(original_name);
+            if original.exists() {
+                match fs::read_to_string(&original) {
+                    Ok(c) if !c.contains("lean-ctx") => {
                         let _ = fs::remove_file(entry.path());
                         cleaned += 1;
                     }
-                    continue;
+                    _ => {}
                 }
-                // Plain .bak files next to known config files (created by
-                // config_io). Removed whether or not the original still exists:
-                // when uninstall deletes a config file that only contained
-                // lean-ctx content, its backup would otherwise be orphaned.
-                if name_str.ends_with(".bak")
-                    && !name_str.contains(".lean-ctx")
-                    && let Ok(bak_content) = fs::read_to_string(entry.path())
-                    && bak_content.contains("lean-ctx")
-                {
-                    let _ = fs::remove_file(entry.path());
-                    cleaned += 1;
-                }
+            } else {
+                let _ = fs::remove_file(entry.path());
+                cleaned += 1;
             }
+            continue;
         }
+        // A plain .bak file that mentions lean-ctx: a backup by an
+        // older version, or the user's own copy. Nothing tells them
+        // apart, so it is named and stays.
+        if name_str.ends_with(".bak")
+            && !name_str.contains(".lean-ctx")
+            && let Ok(bak_content) = fs::read_to_string(entry.path())
+            && bak_content.contains("lean-ctx")
+        {
+            left.insert(entry.path());
+        }
+    }
+    cleaned
+}
+
+fn cleanup_bak_files(home: &Path) {
+    let dirs_to_scan = scan_dirs(home);
+    let mut cleaned = 0;
+    let mut left = std::collections::BTreeSet::new();
+    for dir in &dirs_to_scan {
+        cleaned += clean_backups_in(dir, &mut left);
     }
 
     // Also clean shell RC backups
@@ -741,6 +838,12 @@ fn cleanup_bak_files(home: &Path) {
 
     if cleaned > 0 {
         println!("  ✓ Cleaned up {cleaned} backup file(s)");
+    }
+    if !left.is_empty() {
+        println!("  · Left in place, may be your own copies; delete them yourself if not:");
+        for path in left {
+            println!("      {}", shorten(&path, home));
+        }
     }
 }
 
@@ -1031,6 +1134,65 @@ mod tests {
         for d in &dirs {
             assert!(seen.insert(d.clone()), "duplicate dir: {}", d.display());
         }
+    }
+
+    /// The only copies of the user's original files went with the data directory.
+    #[test]
+    fn removing_the_data_dir_keeps_the_config_backups() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("lean-ctx");
+        let backup = data
+            .join(lean_ctx::config_io::BACKUP_DIR)
+            .join("a.original.bak");
+        fs::create_dir_all(backup.parent().unwrap()).unwrap();
+        fs::create_dir_all(data.join("sessions")).unwrap();
+        fs::write(data.join("stats.json"), "{}").unwrap();
+        fs::write(&backup, "user text").unwrap();
+
+        let remove = |dir: &Path| {
+            let keep = config_backups_in(std::slice::from_ref(&data));
+            remove_dir_except(dir, &keep).unwrap()
+        };
+        // Also from a directory above, as with a data dir inside the config dir.
+        assert!(remove(tmp.path()));
+        assert_eq!(fs::read_to_string(&backup).unwrap(), "user text");
+        assert_eq!(fs::read_dir(&data).unwrap().count(), 1);
+        assert!(!remove(&data), "nothing left");
+
+        // The same directory under another name, and a link to it.
+        #[cfg(unix)]
+        {
+            let alias = tempfile::tempdir().unwrap();
+            let home = alias.path().join("home");
+            std::os::unix::fs::symlink(tmp.path(), &home).unwrap();
+            assert!(!remove(&home.join("lean-ctx")));
+            assert!(remove(&home), "the link itself");
+            assert!(!home.is_symlink());
+            assert_eq!(fs::read_to_string(&backup).unwrap(), "user text");
+        }
+
+        // Without backups the directory goes as a whole.
+        fs::remove_file(&backup).unwrap();
+        assert!(remove(&data));
+        assert!(!data.exists());
+    }
+
+    /// Any `.bak` whose text names lean-ctx was deleted, the user's own too.
+    #[test]
+    fn a_bak_file_of_the_user_survives_the_cleanup() {
+        let tmp = tempfile::tempdir().unwrap();
+        let theirs = tmp.path().join("settings.json.bak");
+        let ours = tmp.path().join("settings.json.lean-ctx.bak");
+        for path in [&theirs, &ours] {
+            fs::write(path, "uses lean-ctx").unwrap();
+        }
+
+        let mut left = std::collections::BTreeSet::new();
+        assert_eq!(clean_backups_in(tmp.path(), &mut left), 1);
+
+        assert_eq!(left, [theirs.clone()].into());
+        assert!(theirs.exists());
+        assert!(!ours.exists());
     }
 
     /// #2175 review: the live config migration journal, an unfinished

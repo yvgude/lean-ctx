@@ -47,6 +47,9 @@ const BACKOFF_MAX_SECONDS: i64 = 3600;
 /// A `Retry-After` beyond this is a broken or hostile answer: waiting is
 /// capped, never computed past chrono's range (which panics).
 const RETRY_AFTER_MAX_SECONDS: i64 = 7 * 24 * 3600;
+/// How engines before #2212 stored a team stop (423) of a failed item: every
+/// wording they had ends like this.
+const OLD_STOP_ERROR: &str = "Cloud answered 423 (unknown)";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OutboxItem {
@@ -73,6 +76,13 @@ impl OutboxItem {
             .as_deref()
             .and_then(|t| OffsetDateTime::parse_from_rfc3339(t).ok())
             .is_none_or(|at| at.to_utc() <= now)
+    }
+
+    /// Whether an engine before #2212 gave the item up for a team stop.
+    fn failed_by_old_stop(&self) -> bool {
+        self.last_error
+            .as_deref()
+            .is_some_and(|e| e.ends_with(OLD_STOP_ERROR))
     }
 }
 
@@ -190,13 +200,21 @@ impl Outbox {
     }
 
     /// Pending items of `channel`, oldest first. Damaged files are moved aside.
+    /// An item [`Self::requeue_team_stopped`] moved back still has the state
+    /// it failed with on disk; it is returned as never tried.
     pub fn list(&self, channel: &str) -> Vec<OutboxItem> {
         Self::files(&self.dir(channel))
             .into_iter()
             .filter_map(|(path, _)| {
-                let parsed = std::fs::read(&path)
+                let mut parsed = std::fs::read(&path)
                     .ok()
                     .and_then(|b| serde_json::from_slice::<OutboxItem>(&b).ok());
+                if let Some(item) = parsed.as_mut().filter(|i| i.failed_by_old_stop()) {
+                    item.attempts = 0;
+                    item.next_attempt_at = None;
+                    item.last_error = None;
+                    item.policy_hold = false;
+                }
                 if parsed.is_none() {
                     let _ = std::fs::rename(&path, path.with_extension("damaged"));
                     keep_newest(&self.dir(channel), ".damaged", MAX_DAMAGED);
@@ -207,7 +225,16 @@ impl Outbox {
     }
 
     pub fn remove(&self, item: &OutboxItem) -> Result<(), CloudError> {
-        match std::fs::remove_file(self.dir(&item.channel).join(format!("{}.json", item.id))) {
+        Self::remove_from(&self.dir(&item.channel), item)
+    }
+
+    /// Remove an item kept under `failed/`.
+    pub(crate) fn remove_failed(&self, item: &OutboxItem) -> Result<(), CloudError> {
+        Self::remove_from(&self.failed_dir(&item.channel), item)
+    }
+
+    fn remove_from(dir: &Path, item: &OutboxItem) -> Result<(), CloudError> {
+        match std::fs::remove_file(dir.join(format!("{}.json", item.id))) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(e) => Err(CloudError::Local(format!("outbox: {e}"))),
@@ -248,6 +275,55 @@ impl Outbox {
     ) -> Result<(), CloudError> {
         item.policy_hold = true;
         self.wait(item, error, retry_after, now)
+    }
+
+    /// The team is stopped: the item stays queued under its id, due as soon
+    /// as the stop ends. No attempt is counted, however long the stop lasts;
+    /// the pause between tries is the uploads' own hold
+    /// ([`crate::throttle::stop_hold`]).
+    pub fn hold_for_stop(
+        &self,
+        item: &mut OutboxItem,
+        error: &CloudError,
+    ) -> Result<(), CloudError> {
+        item.policy_hold = false;
+        item.next_attempt_at = None;
+        item.last_error = Some(error.to_string());
+        self.update(item)
+    }
+
+    /// Queue the items again that an engine before #2212 moved to `failed/`
+    /// because the team was stopped. Their stored error names the 423, which
+    /// the service answers for nothing else and before it stores anything.
+    /// They keep their id, so their place in the queue. Never twice for one
+    /// item: this engine moves none there for a stop, and only one process
+    /// gets to move it (`Self::requeue`). Returns how many.
+    pub fn requeue_team_stopped(&self) -> usize {
+        let mut requeued = 0;
+        for channel in CHANNELS {
+            for item in self.failed(channel) {
+                if item.failed_by_old_stop() && self.requeue(&item) {
+                    requeued += 1;
+                }
+            }
+        }
+        requeued
+    }
+
+    /// Move `item` from `failed/` back into the queue with one rename, so it
+    /// is always in exactly one place. `false`: another process moved it
+    /// first (and may have sent it already), or it cannot be moved now and
+    /// stays failed. Nothing is written after the move, which could bring
+    /// back an item sent in between; [`Self::list`] resets its state.
+    fn requeue(&self, item: &OutboxItem) -> bool {
+        let name = format!("{}.json", item.id);
+        let queue = self.dir(&item.channel);
+        lean_ctx::core::secure_fs::private_dir(&queue).is_ok()
+            && std::fs::rename(
+                self.failed_dir(&item.channel).join(&name),
+                queue.join(&name),
+            )
+            .is_ok()
     }
 
     /// A newer policy is in force: every item waiting on a policy refusal
@@ -403,6 +479,76 @@ mod tests {
             outbox.failed(CHANNEL_KNOWLEDGE)[0].last_error.as_deref(),
             Some("invalid_request")
         );
+    }
+
+    /// #2212: only what a team stop put into `failed/` is queued again, in
+    /// its old place and once.
+    #[test]
+    fn items_a_team_stop_failed_are_queued_again_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let outbox = Outbox::at(dir.path());
+        for n in 0..3 {
+            outbox
+                .enqueue(
+                    CHANNEL_TASKS,
+                    json!({ "n": n }),
+                    now() + Duration::seconds(n),
+                )
+                .unwrap();
+        }
+        let mut items = outbox.list(CHANNEL_TASKS);
+        items[0].attempts = 4;
+        outbox
+            .fail(&mut items[0], "The Cloud answered 423 (unknown)")
+            .unwrap();
+        outbox
+            .fail(&mut items[1], "The Cloud answered 422 (unknown)")
+            .unwrap();
+        assert_eq!(outbox.requeue_team_stopped(), 1);
+        let pending = outbox.list(CHANNEL_TASKS);
+        assert_eq!(
+            pending.iter().map(|i| &i.payload["n"]).collect::<Vec<_>>(),
+            [&json!(0), &json!(2)],
+            "back in its old place"
+        );
+        assert_eq!(
+            (&pending[0].id, pending[0].attempts, pending[0].due(now())),
+            (&items[0].id, 0, true)
+        );
+        assert_eq!(
+            outbox.failed(CHANNEL_TASKS).len(),
+            1,
+            "a real refusal stays"
+        );
+        assert_eq!(outbox.requeue_team_stopped(), 0);
+    }
+
+    /// Two processes requeue at once: the slower one, which still holds the
+    /// item it read under `failed/`, must not queue it again after the
+    /// faster one sent it.
+    #[test]
+    fn an_item_another_process_requeued_and_sent_is_not_queued_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let (slow, fast) = (Outbox::at(dir.path()), Outbox::at(dir.path()));
+        slow.enqueue(CHANNEL_TASKS, json!({"n": 1}), now()).unwrap();
+        let mut item = slow.list(CHANNEL_TASKS).remove(0);
+        slow.retry_later(&mut item, "offline", Some(600), now())
+            .unwrap();
+        slow.fail(&mut item, "The Cloud answered 423 (unknown)")
+            .unwrap();
+
+        let read_by_slow = slow.failed(CHANNEL_TASKS).remove(0);
+        assert_eq!(fast.requeue_team_stopped(), 1);
+        let sent = fast.list(CHANNEL_TASKS).remove(0);
+        assert_eq!(
+            (sent.attempts, &sent.next_attempt_at, &sent.last_error),
+            (0, &None, &None),
+            "due at once, as never tried"
+        );
+        fast.remove(&sent).unwrap();
+
+        assert!(!slow.requeue(&read_by_slow));
+        assert_eq!(slow.depth(CHANNEL_TASKS), OutboxDepth::default());
     }
 
     #[test]

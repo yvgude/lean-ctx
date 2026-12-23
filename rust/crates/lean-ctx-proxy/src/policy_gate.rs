@@ -615,6 +615,10 @@ mod tests {
         assert!(!pattern_matches("claude-*", "gpt-5.2"));
         assert!(!pattern_matches("gpt-4o-mini", "gpt-4o"));
         assert!(pattern_matches("*sonnet*", "claude-sonnet-4-5"));
+        // Gemini's resource form names the same model; the pattern stays exact.
+        assert!(pattern_matches("gemini-*", "models/gemini-3-pro"));
+        assert!(pattern_matches("models/*", "models/gemini-3-pro"));
+        assert!(!pattern_matches("models/*", "gemini-3-pro"));
     }
 
     #[test]

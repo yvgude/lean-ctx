@@ -37,7 +37,7 @@ use grok::{
 };
 use pi::{install_pi_env, uninstall_pi_env};
 use shell::install_shell_exports;
-use util::{PROXY_ENV_END, PROXY_ENV_START};
+use util::{PROXY_ENV_END, PROXY_ENV_START, write_agent_config, write_agent_toml};
 
 pub use claude::anthropic_api_key_available;
 pub(crate) use claude::repair_claude_subscription_env;
@@ -284,22 +284,25 @@ pub fn cleanup_stale_proxy_env(home: &Path) -> usize {
         && is_local_lean_ctx_url(&base_url)
         && let Some(env_obj) = doc.get_mut("env").and_then(|e| e.as_object_mut())
     {
-        if let Some(ref upstream) = cfg.proxy.anthropic_upstream {
+        let done = if let Some(ref upstream) = cfg.proxy.anthropic_upstream {
             env_obj.insert(
                 "ANTHROPIC_BASE_URL".to_string(),
                 serde_json::Value::String(upstream.clone()),
             );
-            println!("  ✓ Restored ANTHROPIC_BASE_URL → {upstream} in Claude Code settings");
+            format!("Restored ANTHROPIC_BASE_URL → {upstream} in Claude Code settings")
         } else {
             env_obj.remove("ANTHROPIC_BASE_URL");
             if env_obj.is_empty() {
                 doc.as_object_mut().map(|o| o.remove("env"));
             }
-            println!("  ✓ Removed stale ANTHROPIC_BASE_URL from Claude Code settings");
+            "Removed stale ANTHROPIC_BASE_URL from Claude Code settings".to_string()
+        };
+        if let Ok(rendered) = serde_json::to_string_pretty(&doc)
+            && write_agent_config("Claude Code", &settings_path, &content, &(rendered + "\n"))
+        {
+            println!("  ✓ {done}");
+            cleaned += 1;
         }
-        let out = serde_json::to_string_pretty(&doc).unwrap_or_default();
-        let _ = std::fs::write(&settings_path, out + "\n");
-        cleaned += 1;
     }
 
     let codex_path = lean_ctx::core::home::resolve_codex_config_path()
@@ -308,9 +311,10 @@ pub fn cleanup_stale_proxy_env(home: &Path) -> usize {
         && codex_config_has_local_proxy_entry(&content)
     {
         let filtered = strip_codex_proxy_entries(&content);
-        let _ = std::fs::write(&codex_path, &filtered);
-        println!("  ✓ Removed stale Codex proxy URL from config.toml");
-        cleaned += 1;
+        if write_agent_toml("Codex CLI", &codex_path, &content, &filtered) {
+            println!("  ✓ Removed stale Codex proxy URL from config.toml");
+            cleaned += 1;
+        }
     }
 
     let grok_path = home.join(".grok/config.toml");
@@ -318,9 +322,10 @@ pub fn cleanup_stale_proxy_env(home: &Path) -> usize {
         && grok_config_has_local_proxy_entry(&content)
     {
         let cleaned_toml = strip_grok_proxy_entries(&content);
-        let _ = std::fs::write(&grok_path, &cleaned_toml);
-        println!("  ✓ Removed stale Grok proxy models_base_url from config.toml");
-        cleaned += 1;
+        if write_agent_toml("Grok", &grok_path, &content, &cleaned_toml) {
+            println!("  ✓ Removed stale Grok proxy models_base_url from config.toml");
+            cleaned += 1;
+        }
     }
 
     cleaned

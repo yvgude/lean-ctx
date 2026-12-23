@@ -39,7 +39,13 @@
 //! not listed) and `allowed_providers` (ent2-4: the proxy refuses a request
 //! whose serving provider is not listed) and `require_proxy` (N1: the MCP
 //! server refuses a client whose model traffic is not routed through the
-//! LeanCTX proxy).
+//! LeanCTX proxy). The proxy also enforces `allowed_models`, on the model a
+//! request names after routing. What the proxy checks, it checks only for
+//! requests that go through it ([`PROXY_MEMBERS`]).
+//!
+//! The spend and rate limits of the `context` section are validated but not
+//! enforced: they count a person across machines or a project across people,
+//! and one instance sees only its own requests ([`PLANNED_ENGINE_MEMBERS`]).
 //!
 //! QN2 adds the optional `orchestrator` section ([`OrchestratorPolicyV1`]).
 //! This engine enforces `orchestrator.network` (off: no Orchestrator kind is
@@ -84,18 +90,6 @@ pub const ENGINE_MEMBERS: &[(&str, &str)] = &[
     ("context.denied_tools", "context.deny_tools"),
     ("context.injection_filter", "filters.injection"),
     ("context.max_context_tokens", "context.max_context_tokens"),
-    (
-        "context.max_cost_cents_per_person_per_day",
-        "budgets.max_cost_usd_per_person_per_day",
-    ),
-    (
-        "context.max_cost_cents_per_project_per_month",
-        "budgets.max_cost_usd_per_project_per_month",
-    ),
-    (
-        "context.max_requests_per_minute_per_person",
-        "budgets.max_requests_per_minute_per_person",
-    ),
     ("context.max_writes_per_min", "egress.max_writes_per_min"),
     ("context.read_mode", "context.default_read_mode"),
     ("orchestrator.network", "orchestrator.network"),
@@ -124,9 +118,34 @@ pub const ENGINE_MEMBERS: &[(&str, &str)] = &[
 /// does not enforce yet. The ack reports them as unenforced; each one moves
 /// into [`ENGINE_MEMBERS`] with its enforcement.
 ///
-/// Empty: the `security` origin members (mz6/mz14) are enforced (proxy
-/// origin gate, Cloud floor) and listed in [`ENGINE_MEMBERS`].
-pub const PLANNED_ENGINE_MEMBERS: &[(&str, &str)] = &[];
+/// These three name a person across machines or a project across people. An
+/// instance knows neither the other machines' and people's requests nor, in
+/// the released build, the person behind a request; a count of its own
+/// requests would be another rule, so it claims none.
+pub const PLANNED_ENGINE_MEMBERS: &[(&str, &str)] = &[
+    (
+        "context.max_cost_cents_per_person_per_day",
+        "budgets.max_cost_usd_per_person_per_day",
+    ),
+    (
+        "context.max_cost_cents_per_project_per_month",
+        "budgets.max_cost_usd_per_project_per_month",
+    ),
+    (
+        "context.max_requests_per_minute_per_person",
+        "budgets.max_requests_per_minute_per_person",
+    ),
+];
+
+/// The [`ENGINE_MEMBERS`] the LeanCTX proxy enforces: model traffic that does
+/// not go through it is not checked. Sorted bytewise.
+pub const PROXY_MEMBERS: &[&str] = &[
+    "security.allowed_models",
+    "security.allowed_providers",
+    "security.blocked_host_countries",
+    "security.blocked_model_origins",
+    "security.vendor_direct_cn",
+];
 
 /// Largest `orchestrator.max_sessions_per_vault` (QN2).
 pub const MAX_ORCHESTRATOR_SESSIONS: u64 = 1000;
@@ -949,6 +968,14 @@ pub fn unenforced_members(policy: &BundlePolicyV1) -> Vec<String> {
     set_members(policy)
         .into_iter()
         .filter(|m| !is_engine_member(m) && !is_server_member(m))
+        .collect()
+}
+
+/// The [`PROXY_MEMBERS`] `policy` sets, sorted bytewise.
+pub fn proxy_members(policy: &BundlePolicyV1) -> Vec<String> {
+    set_members(policy)
+        .into_iter()
+        .filter(|m| PROXY_MEMBERS.contains(&m.as_str()))
         .collect()
 }
 

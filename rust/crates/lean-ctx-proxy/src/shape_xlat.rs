@@ -35,8 +35,8 @@ use serde_json::{Value, json};
 // ─── Request: Anthropic Messages → OpenAI Chat Completions ──────────────────
 
 /// Translates a parsed Anthropic Messages request into an OpenAI Chat
-/// Completions body. `None` = not translatable (caller must fail open and
-/// forward natively).
+/// Completions body. `None` = not translatable (the caller must refuse the
+/// request, never send it to another provider).
 #[must_use]
 pub fn messages_to_chat(anthropic: &Value) -> Option<Value> {
     let model = anthropic.get("model")?.as_str()?;

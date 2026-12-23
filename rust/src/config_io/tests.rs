@@ -96,6 +96,7 @@ fn unique_tmp(tag: &str) -> std::path::PathBuf {
 
 #[test]
 fn write_toml_preserving_backs_up_and_keeps_comments() {
+    let _iso = crate::core::data_dir::isolated_data_dir();
     let tmp = unique_tmp("cfg_test");
     let _ = std::fs::create_dir_all(&tmp);
     let path = tmp.join("config.toml");
@@ -106,8 +107,11 @@ fn write_toml_preserving_backs_up_and_keeps_comments() {
     let result = std::fs::read_to_string(&path).unwrap();
     assert!(result.contains("# keep"));
     assert!(result.contains("ultra_compact = false"));
-    // Backup created.
-    assert!(path.with_file_name("config.toml.bak").exists());
+    let [_, latest] = config_backup_paths(&path).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(latest).unwrap(),
+        "# keep\nultra_compact = true\n"
+    );
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
@@ -124,38 +128,49 @@ fn write_toml_preserving_handles_missing_file() {
 }
 
 #[test]
-fn minimal_mode_refuses_to_clobber_unparseable_existing() {
+fn toml_writers_refuse_to_clobber_invalid_or_unreadable_configs() {
     // #443: a corrupt config must never be silently replaced with defaults.
-    let tmp = unique_tmp("cfg_corrupt");
-    let _ = std::fs::create_dir_all(&tmp);
-    let path = tmp.join("config.toml");
-    let corrupt = "broken = = =\n";
-    std::fs::write(&path, corrupt).unwrap();
-
-    let result =
-        write_toml_preserving_minimal(&path, "ultra_compact = false\n", "ultra_compact = false\n");
-
-    assert!(
-        result.is_err(),
-        "must refuse to overwrite an unparseable config"
-    );
-    assert_eq!(
-        std::fs::read_to_string(&path).unwrap(),
-        corrupt,
-        "the corrupt file must be left exactly as-is"
-    );
-
-    let _ = std::fs::remove_dir_all(&tmp);
+    let iso = crate::core::data_dir::isolated_data_dir();
+    let path = iso.path().join("x.toml");
+    let new = "ultra_compact = false\n";
+    type Writer = fn(&Path, &str) -> Result<(), String>;
+    let writers: [(&str, Writer); 3] = [
+        ("minimal", |p, new| {
+            write_toml_preserving_minimal(p, new, new)
+        }),
+        ("preserving", write_toml_preserving),
+        ("edit", |p, _| {
+            edit_toml_document(p, |doc| {
+                doc["ultra_compact"] = toml_edit::value(false);
+                Ok(())
+            })
+        }),
+    ];
+    let invalid: &[u8] = b"broken = = =\n[telemetry]\nenabled = false\n";
+    let not_utf8: &[u8] = b"# caf\xe9\n[telemetry]\nenabled = false\n";
+    for (name, write) in writers {
+        for existing in [invalid, not_utf8] {
+            std::fs::write(&path, existing).unwrap();
+            let err = write(&path, new).unwrap_err();
+            assert!(err.contains("refusing to overwrite"), "{name}: {err}");
+            assert_eq!(std::fs::read(&path).unwrap(), existing, "{name}");
+        }
+        // Only a missing file counts as empty.
+        std::fs::remove_file(&path).unwrap();
+        write(&path, "ultra_compact = true\n").unwrap();
+        assert!(path.exists(), "{name}");
+    }
 }
 
 #[test]
 fn backup_failure_aborts_before_mutating_config() {
+    let _iso = crate::core::data_dir::isolated_data_dir();
     let tmp = unique_tmp("cfg_backup_failure");
     std::fs::create_dir_all(&tmp).unwrap();
     let path = tmp.join("config.toml");
-    let backup = tmp.join("config.toml.bak");
     std::fs::write(&path, "old = true\n").unwrap();
-    std::fs::create_dir(&backup).unwrap();
+    let [_, latest] = config_backup_paths(&path).unwrap();
+    std::fs::create_dir_all(&latest).unwrap();
 
     let error = write_atomic_with_backup(&path, "new = true\n").unwrap_err();
 
@@ -640,22 +655,23 @@ fn tampered_or_unverifiable_journal_still_refuses() {
 
 /// `init --agent …` writes project files (`CLAUDE.md`, `.mcp.json`, rules)
 /// through these writers; the lock must never land in the project tree,
-/// where it showed up in every `git status`.
+/// where it showed up in every `git status`. Nor may a backup: it was
+/// committed by accident, with whatever secrets the file held.
 #[test]
-fn writes_leave_no_lock_file_beside_the_target() {
-    // Holds the env lock: the data dir (where the lock goes) stays fixed.
+fn writes_leave_nothing_beside_the_target() {
+    // Holds the env lock: the data dir (locks, backups) stays fixed.
     let _iso = crate::core::data_dir::isolated_data_dir();
     let project = tempfile::tempdir().unwrap();
     let file = project.path().join("CLAUDE.md");
     write_atomic_with_backup(&file, "first\n").unwrap();
     write_atomic_with_backup(&file, "second\n").unwrap();
     write_toml_preserving_minimal(&project.path().join("x.toml"), "a = 1\n", "").unwrap();
-    let locks: Vec<String> = std::fs::read_dir(project.path())
+    let mut files: Vec<String> = std::fs::read_dir(project.path())
         .unwrap()
         .filter_map(|e| e.ok()?.file_name().into_string().ok())
-        .filter(|n| n.contains("migration.lock"))
         .collect();
-    assert!(locks.is_empty(), "lock files in the project: {locks:?}");
+    files.sort();
+    assert_eq!(files, ["CLAUDE.md", "x.toml"], "extra files in the project");
     let lock = config_migration_lock_path(&file).unwrap();
     assert!(
         !lock.starts_with(project.path()),
@@ -667,14 +683,17 @@ fn writes_leave_no_lock_file_beside_the_target() {
 
 #[cfg(unix)]
 #[test]
-fn backup_does_not_follow_a_planted_bak_symlink() {
+fn backup_does_not_follow_a_planted_symlink() {
+    let _iso = crate::core::data_dir::isolated_data_dir();
     let tmp = unique_tmp("cfg_bak_link");
     let project = tmp.join("project");
     std::fs::create_dir_all(&project).unwrap();
     let outside = tmp.join("outside.txt");
     let path = project.join("AGENTS.md");
     std::fs::write(&path, "repo text\n").unwrap();
-    std::os::unix::fs::symlink(&outside, project.join("AGENTS.md.bak")).unwrap();
+    let [_, latest] = config_backup_paths(&path).unwrap();
+    std::fs::create_dir_all(latest.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&outside, latest).unwrap();
 
     let err = write_atomic_with_backup(&path, "repo text\nlean-ctx block\n").unwrap_err();
 
@@ -682,4 +701,77 @@ fn backup_does_not_follow_a_planted_bak_symlink() {
     assert!(!outside.exists());
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "repo text\n");
     let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// The lock only excludes lean-ctx itself: an agent or editor that saved the
+/// file during an edit lost its change to the rename.
+#[test]
+fn a_change_by_another_program_during_an_edit_survives() {
+    let iso = crate::core::data_dir::isolated_data_dir();
+    let path = iso.path().join("agent.toml");
+    std::fs::write(&path, "a = 1\n").unwrap();
+    let mut runs = 0;
+    edit_toml_document(&path, |doc| {
+        runs += 1;
+        if runs == 1 {
+            std::fs::write(&path, "a = 1\ntheirs = true\n").unwrap();
+        }
+        doc["ours"] = toml_edit::value(true);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "a = 1\ntheirs = true\nours = true\n"
+    );
+
+    // Content rendered by the caller cannot be redone: refused, both ways.
+    type Writer = fn(&Path, Option<&str>, &str) -> Result<(), String>;
+    let writers: [Writer; 4] = [
+        write_edited,
+        |path, base, content| write_edited_without_backup(path, base, content, false),
+        |path, base, content| write_edited_keep_mode(path, base, content).map(|_| ()),
+        |path, base, _| remove_edited(path, base.unwrap_or_default()).map(|_| ()),
+    ];
+    for write in writers {
+        for base in [Some("a = 1\n"), None] {
+            std::fs::write(&path, "theirs = 2\n").unwrap();
+            let error = write(&path, base, "ours = 2\n").unwrap_err();
+            assert!(error.contains("changed by another program"), "{error}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "theirs = 2\n");
+        }
+    }
+}
+
+#[test]
+fn a_bak_file_of_the_user_is_left_alone() {
+    let _iso = crate::core::data_dir::isolated_data_dir();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    let users = dir.path().join("settings.json.bak");
+    std::fs::write(&path, "{}").unwrap();
+    std::fs::write(&users, "the user's own copy").unwrap();
+
+    write_edited(&path, Some("{}"), "{\"a\":1}").unwrap();
+
+    assert_eq!(
+        std::fs::read_to_string(&users).unwrap(),
+        "the user's own copy"
+    );
+}
+
+#[test]
+fn the_original_stays_recoverable_after_later_writes() {
+    let _iso = crate::core::data_dir::isolated_data_dir();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    std::fs::write(&path, "original").unwrap();
+
+    for (base, new) in [("original", "one"), ("one", "two"), ("two", "three")] {
+        write_edited(&path, Some(base), new).unwrap();
+    }
+
+    let [original, latest] = config_backup_paths(&path).unwrap();
+    assert_eq!(std::fs::read_to_string(&original).unwrap(), "original");
+    assert_eq!(std::fs::read_to_string(&latest).unwrap(), "two");
 }

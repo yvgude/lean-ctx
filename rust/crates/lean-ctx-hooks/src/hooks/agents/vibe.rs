@@ -79,23 +79,38 @@ fn install_vibe_hooks_toml(home: &Path) {
     let command = crate::hooks::hook_shell_command(&resolve_hook_command_binary(), "vibe-pre-tool");
 
     // Refuse to clobber a config we cannot parse (#443-style guard).
-    let doc_res: Result<toml_edit::DocumentMut, String> = match std::fs::read_to_string(&hooks_path)
-    {
-        Ok(existing) if !existing.trim().is_empty() => existing
+    let read = lean_ctx::config_io::read_existing_config(&hooks_path).and_then(|existing| {
+        existing
+            .as_deref()
+            .unwrap_or_default()
             .parse::<toml_edit::DocumentMut>()
-            .map_err(|e| e.to_string()),
-        _ => Ok(toml_edit::DocumentMut::new()),
-    };
-    let mut doc = match doc_res {
-        Ok(doc) => doc,
+            .map(|doc| (existing.clone(), doc))
+            .map_err(|e| e.to_string())
+    });
+    let (existing, mut doc) = match read {
+        Ok(read) => read,
         Err(e) => {
-            tracing::error!("Failed to parse Vibe hooks.toml: {e}");
-            if !mcp_server_quiet_mode() {
-                eprintln!("  \x1b[31m✗\x1b[0m Vibe hooks.toml is invalid TOML — left untouched");
-            }
-            return;
+            return super::shared::report_unreadable_agent_config(
+                "Vibe",
+                &format!(
+                    "{display_path} is not readable, valid TOML ({e}); it was left unchanged. \
+                     Fix it (or move it aside) and run `lean-ctx init --agent vibe` again."
+                ),
+            );
         }
     };
+
+    // Only `[[hooks]]` tables can be merged; any other `hooks` value is the user's.
+    if doc.get("hooks").is_some_and(|h| !h.is_array_of_tables()) {
+        return super::shared::report_unreadable_agent_config(
+            "Vibe",
+            &format!(
+                "`hooks` in {display_path} is not a list of [[hooks]] tables; it was left \
+                 unchanged. Change it (or move the file aside) and run \
+                 `lean-ctx init --agent vibe` again."
+            ),
+        );
+    }
 
     if !upsert_vibe_hook(&mut doc, &command) {
         if !mcp_server_quiet_mode() {
@@ -104,7 +119,9 @@ fn install_vibe_hooks_toml(home: &Path) {
         return;
     }
 
-    if let Err(e) = lean_ctx::config_io::write_atomic_with_backup(&hooks_path, &doc.to_string()) {
+    if let Err(e) =
+        lean_ctx::config_io::write_edited(&hooks_path, existing.as_deref(), &doc.to_string())
+    {
         tracing::error!("Failed to write Vibe hooks.toml: {e}");
         if !mcp_server_quiet_mode() {
             eprintln!("  \x1b[31m✗\x1b[0m Vibe hook configuration failed: {e}");

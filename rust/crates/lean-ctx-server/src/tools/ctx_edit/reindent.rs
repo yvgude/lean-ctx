@@ -11,6 +11,8 @@
 //! `new_string` line that cannot take the shift — is left to the exact-match
 //! error, so this never guesses.
 
+use super::implementation::{Splice, splice_lines};
+
 /// One uniform indentation offset between `old_string` and the file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Shift {
@@ -20,15 +22,9 @@ enum Shift {
     Remove(String),
 }
 
-/// A unique re-indented match: the exact span of `content` to replace and
-/// `new_string` shifted to the file's indentation.
-#[derive(Debug, PartialEq, Eq)]
-pub(super) struct Reindented {
-    pub span: String,
-    pub replacement: String,
-}
-
-pub(super) fn find(content: &str, old: &str, new: &str) -> Option<Reindented> {
+/// The unique re-indented match: the file lines to replace and `new_string`
+/// shifted to the file's indentation.
+pub(super) fn find(content: &str, old: &str, new: &str) -> Option<Splice<'static>> {
     let old_lines: Vec<&str> = old.lines().collect();
     if old_lines.iter().all(|l| l.trim().is_empty()) {
         return None;
@@ -50,13 +46,15 @@ pub(super) fn find(content: &str, old: &str, new: &str) -> Option<Reindented> {
     }
     let (start, shift) = found?;
 
-    let mut span: String = file_lines[start..start + n].concat();
-    if !old.ends_with('\n') {
-        let body = span.trim_end_matches(['\n', '\r']).len();
-        span.truncate(body);
-    }
-    let replacement = shift_lines(new, &shift)?;
-    Some(Reindented { span, replacement })
+    let offset = file_lines[..start].iter().map(|line| line.len()).sum();
+    let shifted = shift_lines(new, &shift)?;
+    Some(splice_lines(
+        content,
+        offset,
+        &file_lines[start..start + n],
+        old,
+        &shifted,
+    ))
 }
 
 /// The offset that turns every non-blank `old` line into its `file` line, or
@@ -116,7 +114,7 @@ mod tests {
     #[test]
     fn shallower_snippet_matches_and_new_string_is_shifted() {
         let got = find(FILE, "let x = 1;\ng(x);", "let x = 2;\ng(x);").expect("unique match");
-        assert_eq!(got.span, "        let x = 1;\n        g(x);");
+        assert_eq!(&FILE[got.range], "        let x = 1;\n        g(x);");
         assert_eq!(got.replacement, "        let x = 2;\n        g(x);");
     }
 
@@ -125,7 +123,7 @@ mod tests {
         let old = "        fn f(&self) {\n            let x = 1;";
         let new = "        fn f(&self) {\n            let x = 3;";
         let got = find(FILE, old, new).expect("unique match");
-        assert_eq!(got.span, "    fn f(&self) {\n        let x = 1;");
+        assert_eq!(&FILE[got.range], "    fn f(&self) {\n        let x = 1;");
         assert_eq!(got.replacement, "    fn f(&self) {\n        let x = 3;");
     }
 

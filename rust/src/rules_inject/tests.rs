@@ -1127,6 +1127,24 @@ fn each_host_gets_exactly_one_rules_channel() {
     }
 }
 
+/// A CLAUDE.md that is not UTF-8 read as empty and was replaced by the block.
+#[test]
+fn an_unreadable_claude_md_is_reported_and_stays_as_it_is() {
+    let _iso = crate::core::data_dir::isolated_data_dir();
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let claude_md = home.join(".claude/CLAUDE.md");
+    let original = b"# Notizen f\xfcr mich\n";
+    std::fs::create_dir_all(home.join(".claude")).unwrap();
+    std::fs::write(&claude_md, original).unwrap();
+
+    with_temp_home(home, || {
+        let mode = crate::core::hook_mode::recommend_hook_mode("claude");
+        assert!(crate::core::claude_md::sync_claude_global_rules_block(home, mode).is_err());
+    });
+    assert_eq!(std::fs::read(&claude_md).unwrap(), original);
+}
+
 /// The owner's field case: the CLAUDE.md block plus stale legacy
 /// `.claude/rules/lean-ctx.md` copies (global and project) that someone
 /// extended below the lean-ctx markers. Doctor flags the duplicate; sync and
@@ -1176,7 +1194,8 @@ fn claude_duplicate_rules_channels_are_detected_and_removed_keeping_user_text() 
         let local = std::fs::read_to_string(&project_rules).unwrap();
         assert_eq!(global, "## My global precedence\nkeep global\n");
         assert_eq!(local, "## Tool precedence\nkeep project\n");
-        assert!(global_rules.with_extension("bak").exists(), "backup kept");
+        let [_, latest] = crate::config_io::config_backup_paths(&global_rules).unwrap();
+        assert!(latest.exists(), "backup kept");
         let claude_md = std::fs::read_to_string(home.join(".claude/CLAUDE.md")).unwrap();
         assert!(
             claude_md.starts_with("# my notes\n"),

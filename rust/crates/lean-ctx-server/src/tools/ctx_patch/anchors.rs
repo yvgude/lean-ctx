@@ -49,6 +49,27 @@ pub enum AnchorOp {
     Create { new_text: String },
 }
 
+impl AnchorOp {
+    /// The op name and the 1-based inclusive lines the caller asked for.
+    pub(crate) fn target(&self) -> (&'static str, (usize, usize)) {
+        match self {
+            Self::SetLine { line, .. } => ("set_line", (*line, *line)),
+            Self::ReplaceLines {
+                start_line,
+                end_line,
+                ..
+            } => ("replace_lines", (*start_line, *end_line)),
+            Self::InsertAfter { line, .. } => ("insert_after", (*line, *line)),
+            Self::Delete {
+                start_line,
+                end_line,
+                ..
+            } => ("delete", (*start_line, *end_line)),
+            Self::Create { .. } => ("create", (0, 0)),
+        }
+    }
+}
+
 /// A stale anchor: the line the model referenced no longer hashes to the value
 /// it was given (the file drifted, or the model copied the wrong anchor).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -59,6 +80,16 @@ pub(crate) struct AnchorMiss {
     pub expected: String,
     /// The hash of the line currently on disk (`<eof>` when out of range).
     pub actual: String,
+    /// The hash matches, but on an equal line that an edit moved here.
+    pub twin: Option<Twin>,
+}
+
+/// See [`AnchorMiss::twin`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Twin {
+    /// 1-based present line of the one that was meant; `None` when it was
+    /// rewritten or removed.
+    pub meant: Option<usize>,
 }
 
 /// Parse the tool arguments into one or more [`AnchorOp`]s.

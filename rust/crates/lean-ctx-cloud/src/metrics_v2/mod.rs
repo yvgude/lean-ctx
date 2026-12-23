@@ -72,4 +72,4 @@ pub fn disclosure(
 #[cfg(test)]
 mod k2_review_tests;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

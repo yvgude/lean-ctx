@@ -119,7 +119,7 @@ In addition, roles can restrict **unsafe I/O**:
 
 **Optional network activity (review effective configuration):**
 - **Update check**: a lightweight daily GET to `api.github.com/repos/yvgude/lean-ctx/releases/latest` to notify you of new versions. Sends only the current version as User-Agent. Disable with `update_check_disabled = true` in `~/.lean-ctx/config.toml` or `LEAN_CTX_NO_UPDATE_CHECK=1`.
-- **Telemetry**: product telemetry is on by default since v3.11.0 (v3.10.5 and earlier defaulted it off); an explicit earlier opt-out is kept. Inspect your installed build with `lean-ctx telemetry status` and `lean-ctx telemetry show`. Disable sending with `lean-ctx telemetry off`, `DO_NOT_TRACK=1`, or `LEAN_CTX_TELEMETRY=off`. Enabled telemetry sends installation and aggregate usage metadata. Do not infer zero network activity from telemetry being disabled.
+- **Telemetry**: product telemetry is on by default since v3.11.0 (v3.10.5 and earlier defaulted it off); an explicit earlier opt-out is kept. Inspect your installed build with `lean-ctx telemetry status` and `lean-ctx telemetry show`. Disable sending with `lean-ctx telemetry off`, `enabled = false` under `[telemetry]` in `config.toml`, `DO_NOT_TRACK=1`, or `LEAN_CTX_TELEMETRY=off`. Versions 3.11.1 to 3.12.26 could switch a hand-written `enabled = false` back on at the first run with a fresh state directory unless `preference = "explicitly_disabled"` stood beside it; `lean-ctx telemetry off` writes both keys. If you relied on `enabled = false` alone, check `lean-ctx telemetry status`. Enabled telemetry sends installation and aggregate usage metadata. Do not infer zero network activity from telemetry being disabled.
 - **Configured providers and integrations**: source connectors, upstream model requests, submitted feedback, and remote endpoints have their own payloads and credentials. Review each enabled path.
 
 **Limits:**
@@ -375,8 +375,8 @@ path_jail = true               # keep the filesystem jail on (default)
 path_jail_scope = "project"    # only the active project (default "projects": read every project below ~, write the active one)
 
 [telemetry]
-enabled = false                # explicitly disable telemetry
-preference = "explicitly_disabled"
+enabled = false                # telemetry off; this line is enough
+preference = "explicitly_disabled"  # only needed for versions 3.11.1 to 3.12.26
 ```
 
 **2. A locked-down role — `~/.lean-ctx/roles/bank.toml`:**

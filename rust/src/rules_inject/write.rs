@@ -1,5 +1,5 @@
 //! Write primitives: version-based detection, content merge, atomic writes.
-//! All writes go through `config_io::write_atomic_with_backup`.
+//! All writes go through `config_io::write_edited`.
 //!
 //! File parsing and merge logic is delegated to `RulesFile` in
 //! `core::rules_canonical` — the single source of truth for marker/version
@@ -74,9 +74,9 @@ pub(super) fn inject_rules(target: &RulesTarget) -> Result<RulesResult, String> 
     let cfg = crate::core::config::Config::load();
     let fresh = fresh_block(&cfg, target);
 
-    let new_content = if target.path.exists() {
-        let content = std::fs::read_to_string(&target.path).map_err(|e| e.to_string())?;
-        let file = RulesFile::parse(&content);
+    let existing = crate::config_io::read_existing_config(&target.path)?;
+    let new_content = if let Some(content) = existing.as_deref() {
+        let file = RulesFile::parse(content);
         if file.is_unterminated() {
             return Err(format!(
                 "{} has a lean-ctx start marker but no end marker; restore the line \
@@ -87,7 +87,7 @@ pub(super) fn inject_rules(target: &RulesTarget) -> Result<RulesResult, String> 
         }
 
         let frontmatter_ok = !matches!(target.format, RulesFormat::AntigravityRule)
-            || super::content::starts_with_frontmatter(&content);
+            || super::content::starts_with_frontmatter(content);
         if frontmatter_ok && file.has_content() && file.is_current() && file.block_matches(&fresh) {
             return Ok(RulesResult::AlreadyPresent);
         }
@@ -98,7 +98,7 @@ pub(super) fn inject_rules(target: &RulesTarget) -> Result<RulesResult, String> 
         } else {
             merged
         };
-        crate::marked_block::with_line_endings_of(&content, merged)
+        crate::marked_block::with_line_endings_of(content, merged)
     } else {
         // New file: the same `fresh` block, in the format's document shape.
         match target.format {
@@ -109,7 +109,7 @@ pub(super) fn inject_rules(target: &RulesTarget) -> Result<RulesResult, String> 
     };
 
     ensure_parent(&target.path)?;
-    crate::config_io::write_atomic_with_backup(&target.path, &new_content)?;
+    crate::config_io::write_edited(&target.path, existing.as_deref(), &new_content)?;
 
     Ok(RulesResult::Updated)
 }

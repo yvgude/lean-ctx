@@ -133,11 +133,11 @@
     "rust/crates/lean-ctx-protocol/src/context_checkpoint.rs": "698433cd958541d830f5dde38598625dc323d28d5724c072cb4532c322d8c102",
     "rust/crates/lean-ctx-protocol/src/context_checkpoint/tests_core.rs": "2aa83f250907035c82ea5ae56078d0077d539a5799b51b4ab2139940ea7630d0",
     "rust/src/core/execution_ledger/host/checkpoint_transfer/content.rs": "5ecda30a661986ded5651f0a33804f56b81c8c8687ed7e87b43c3784043d0031",
-    "rust/crates/lean-ctx-proxy/src/openai_responses_ws.rs": "f43f3e942dc20d28e1d7be08d012d01d70d9aba9bd80558fbd9364857372cce2"
+    "rust/crates/lean-ctx-proxy/src/openai_responses_ws.rs": "2db79158016a2f5ead63b97a6f565b29cf3b03ac6cd7fbb07085c40eaf1c1294"
   },
   "baseline": {
     "commit": "b37ee3be11f2525cd785348d3e43ccdbb590fe94",
     "report": "security/evidence/full-history-baseline-v1.json",
-    "report_sha256": "5b409bc7dc1a183fbb2faa1d84abc86e31e34e61d22794c1e71cce0980ff58e9"
+    "report_sha256": "47cdb4463622b76366b27210fde9977ffae361dc64c1d10428dc2650e5483d7f"
   }
 }

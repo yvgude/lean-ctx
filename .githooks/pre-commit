@@ -17,6 +17,7 @@ MARKER_DETECTOR_FILES=(
     rust/crates/lean-ctx-compress/src/markdown_compact.rs
     rust/crates/lean-ctx-hooks/src/hook_handlers/deny.rs
     rust/crates/lean-ctx-hooks/src/hook_handlers/edit_health.rs
+    rust/crates/lean-ctx-proxy/src/prose_patterns.rs
     rust/crates/lean-ctx-server/src/tools/ctx_read/tests_compression.rs
     rust/src/core/bypass_hint.rs
     rust/src/core/entropy.rs

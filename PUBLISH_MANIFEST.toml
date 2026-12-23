@@ -277,6 +277,8 @@ new_paths = [
   "rust/crates/lean-ctx-engine-ext/src/mcp_stdio.rs",
   "rust/crates/lean-ctx-engine-ext/src/report.rs",
   "rust/crates/lean-ctx-engine-ext/src/rewrite_registry.rs",
+  "rust/crates/lean-ctx-fs/src/git_command.rs",
+  "rust/crates/lean-ctx-fs/src/scan_memo.rs",
   "rust/crates/lean-ctx-hooks/src/hook_handlers/govern/grep.rs",
   "rust/crates/lean-ctx-server/src/server/shell_tasks.rs",
   "rust/crates/lean-ctx-server/src/server/shell_tasks_tests.rs",
@@ -623,6 +625,7 @@ new_paths = [
   "rust/src/core/archive/bindings.rs",
   "rust/src/core/archive/delivered.rs",
   "rust/src/core/archive/presented.rs",
+  "rust/src/core/graph_index/incomplete.rs",
   "rust/src/core/graph_index/rust_modules.rs",
   "rust/src/core/graph_index/rust_modules_tests.rs",
   "rust/src/core/config/schema/drift_tests.rs",
@@ -634,6 +637,7 @@ new_paths = [
   "rust/src/core/bm25_index/evict.rs",
   "rust/src/core/bm25_index/external_origin.rs",
   "rust/src/core/bm25_index/near_duplicate.rs",
+  "rust/src/core/bm25_index/persist.rs",
   "rust/src/core/bm25_index/provider_origin.rs",
   "rust/src/core/bm25_index/served_ranking.rs",
   "rust/src/core/bm25_index/source_gate.rs",
@@ -896,6 +900,9 @@ new_paths = [
   "rust/src/core/bm25_index/admitted_build.rs",
   "rust/src/core/bm25_index/view_cache.rs",
   "rust/src/core/embeddings/query_vectors.rs",
+  # Full chunk texts for embeddings, long documents by windows (own work, Apache-2.0).
+  "rust/src/core/embeddings/windows.rs",
+  "rust/src/core/embedding_index/full_text.rs",
   "rust/crates/lean-ctx-server/src/tools/ctx_semantic_search/rankings.rs",
   "rust/crates/lean-ctx-server/src/tools/ctx_semantic_search/rankings_tests.rs",
   "rust/crates/lean-ctx-server/src/tools/ctx_semantic_search/perf_tests.rs",
@@ -1800,6 +1807,7 @@ new_paths = [
   "rust/src/core/agents/friction.rs",
   "rust/src/core/agents/registry_logical_session_tests.rs",
   "rust/src/core/agents/host_mirror.rs",
+  "rust/src/core/build_backoff.rs",
   "rust/src/core/build_origin.rs",
   "rust/src/core/config/renamed.rs",
   "rust/src/core/config/shell_approval.rs",
@@ -2969,6 +2977,7 @@ new_paths = [
   "rust/crates/lean-ctx-server/src/tools/ctx_patch/output.rs",
   "rust/crates/lean-ctx-server/src/tools/ctx_patch/symbol.rs",
   "rust/crates/lean-ctx-server/src/tools/ctx_patch/tests.rs",
+  "rust/crates/lean-ctx-server/src/tools/ctx_patch/versions.rs",
   "rust/crates/lean-ctx-server/src/tools/ctx_plan.rs",
   "rust/crates/lean-ctx-server/src/tools/ctx_prefetch.rs",
   "rust/crates/lean-ctx-server/src/tools/ctx_preload.rs",
@@ -3329,6 +3338,8 @@ new_paths = [
   # the catalog data is LeanCTX's own Cloud catalog (leanctx-cloud d22a1ece).
   "rust/crates/lean-ctx-protocol/src/cloud/model_catalog.rs",
   "rust/crates/lean-ctx-proxy/src/forward/origin_gate.rs",
+  # Team policy `security.allowed_models` at the proxy. Own code, Apache-2.0.
+  "rust/crates/lean-ctx-proxy/src/forward/model_rule.rs",
   "rust/data/model_catalog.cloud.toml",
   "rust/data/model_catalog.json",
   "rust/src/core/model_catalog.rs",
@@ -3520,6 +3531,11 @@ new_paths = [
   # Early aarch64-musl release-build probe and its drift check against
   # release.yml (v3.12.12 OOM; own work, Apache-2.0).
   ".github/workflows/release-probe.yml",
+  # Feature list of every test run (all but no-jail), the zero-match check for
+  # filtered test runs, and the test that keeps both in use (own code).
+  ".github/scripts/filtered_tests.py",
+  ".github/scripts/test_features.py",
+  "scripts/tests/test_test_features.py",
   "scripts/check-release-probe-sync.py",
   "scripts/tests/test_check_release_probe_sync.py",
 ]

@@ -318,13 +318,17 @@ mod cold_start_guard_tests {
                 })
                 .collect(),
         );
-        let embed_idx = EmbeddingIndex::new(8);
+        let mut embed_idx = EmbeddingIndex::new(8);
+        let root = Path::new("/tmp/lean-ctx-no-such-project");
         if inline_embed_max_chunks() > 0 && inline_embed_max_chunks() < chunks {
-            assert_eq!(cold_start_embed_guard(&embed_idx, &index), Some(chunks));
+            assert_eq!(
+                cold_start_embed_guard(&mut embed_idx, root, &index),
+                Some(chunks)
+            );
         }
         index.shrink_resident_content_to_snippet(5);
         assert!(index.content_truncated);
-        assert_eq!(cold_start_embed_guard(&embed_idx, &index), None);
+        assert_eq!(cold_start_embed_guard(&mut embed_idx, root, &index), None);
     }
 
     #[test]
@@ -655,5 +659,49 @@ mod truncated_resident_tests {
             assert_eq!(out, "dense");
             assert!(cached(&cache).unwrap().content_truncated);
         }
+    }
+}
+
+#[cfg(test)]
+mod incomplete_index_tests {
+    #[allow(clippy::wildcard_imports)]
+    use super::super::*;
+    use lean_ctx::core::bm25_index::INCOMPLETE_INDEX_NOTE;
+
+    #[test]
+    fn only_a_complete_saved_reindex_reads_as_success() {
+        let root = Path::new("/project");
+        let mut index = BM25Index::default();
+        let persisted = || {
+            Ok(Some(SaveOutcome::Persisted {
+                compressed_bytes: 1,
+            }))
+        };
+        assert_eq!(
+            reindex_answer(root, &index, &persisted()),
+            "Reindexed /project: 0 files, 0 chunks"
+        );
+        let refused = Ok(Some(SaveOutcome::SkippedTooLarge {
+            compressed_bytes: 2,
+            limit_bytes: 1,
+        }));
+        let failed = Err(std::io::Error::other("disk full"));
+        assert!(reindex_answer(root, &index, &failed).contains("disk full"));
+        for outcome in [refused, failed, Ok(None)] {
+            assert!(reindex_answer(root, &index, &outcome).starts_with("ERR:"));
+        }
+        index.build_stopped = true;
+        assert!(reindex_answer(root, &index, &persisted()).starts_with("ERR:"));
+    }
+
+    #[test]
+    fn an_answer_ends_with_the_note_but_an_error_stays_as_it_is() {
+        let note = Some(INCOMPLETE_INDEX_NOTE);
+        assert_eq!(
+            with_note("hit".into(), note),
+            format!("hit\n{INCOMPLETE_INDEX_NOTE}\n")
+        );
+        assert_eq!(with_note("ERR: no".into(), note), "ERR: no");
+        assert_eq!(with_note("hit".into(), None), "hit");
     }
 }

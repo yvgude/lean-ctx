@@ -33,11 +33,19 @@ fn building_flag() -> &'static AtomicBool {
 pub fn get_or_start_build(root: &Path) -> Result<Arc<BM25Index>, SearchIndexBuildProgress> {
     // Fast path: a fresh on-disk index loads cheaply (sentinel staleness check,
     // no full directory walk).
-    if let Some(idx) = BM25Index::load(root)
+    if let Some(mut idx) = BM25Index::load(root)
         && !idx.chunks.is_empty()
-        && !bm25_index_looks_stale_fast(&idx, root)
     {
-        return Ok(Arc::new(idx));
+        if !bm25_index_looks_stale_fast(&idx, root) {
+            return Ok(Arc::new(idx));
+        }
+        // No build starts before the pause after a stopped one is over; the
+        // stale index answers as an incomplete one.
+        if !crate::core::build_backoff::may_build(crate::core::build_backoff::IndexKind::Bm25, root)
+        {
+            idx.build_stopped = true;
+            return Ok(Arc::new(idx));
+        }
     }
 
     let files_total = BM25Index::load(root).map_or(0, |i| i.doc_count);

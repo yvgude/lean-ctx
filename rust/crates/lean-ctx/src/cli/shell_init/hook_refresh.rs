@@ -46,8 +46,10 @@ fn lc_shim_dirs(
 
 /// Body of a `_lc`/`_lc_compress` PATH shim. Mirrors the hook's shell function
 /// of the same name: honor the disable switches, pass through raw for a
-/// non-TTY non-agent shell, otherwise route through the binary and fall back to
-/// running the command directly if the binary itself cannot exec (126/127).
+/// non-TTY non-agent shell, otherwise route through the binary. 126/127 alone
+/// proves nothing: it is also a blocked command, or the exit of a command that
+/// ran. The command runs raw only if the binary cannot start at all, i.e. its
+/// `--version` exits 126/127 too.
 fn shim_script(name: &str, binary: &str, flag: &str) -> String {
     format!(
         "#!/bin/sh\n\
@@ -68,7 +70,8 @@ fn shim_script(name: &str, binary: &str, flag: &str) -> String {
          '{binary}' {flag} \"$@\"\n\
          _lc_rc=$?\n\
          if [ \"$_lc_rc\" -eq 127 ] || [ \"$_lc_rc\" -eq 126 ]; then\n\
-         \texec \"$@\"\n\
+         \t'{binary}' --version </dev/null >/dev/null 2>&1\n\
+         \tcase $? in 126 | 127) exec \"$@\" ;; esac\n\
          fi\n\
          exit \"$_lc_rc\"\n"
     )
@@ -229,6 +232,136 @@ mod tests {
             !refresh_shell_hooks_in(tmp.path(), bin),
             "a current hook is not rewritten"
         );
+    }
+
+    /// The raw fallback is for a lean-ctx that cannot start. A blocked command
+    /// (126) must not run, and a command that ran and itself exited 126/127
+    /// must not run twice. Every wrapper runs in its real shell; a shell that
+    /// is not installed is skipped.
+    #[cfg(unix)]
+    #[test]
+    fn wrappers_run_raw_only_when_lean_ctx_cannot_start() {
+        use std::os::unix::fs::PermissionsExt as _;
+        use std::process::Command;
+
+        let write = |path: &std::path::Path, body: &str, mode: u32| {
+            std::fs::write(path, body).unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        let _iso = lean_ctx::core::data_dir::isolated_data_dir();
+        let tmp = tempfile::tempdir().unwrap();
+        let log = tmp.path().join("runs");
+        let probe = tmp.path().join("probe");
+        write(
+            &probe,
+            "#!/bin/sh\necho run >> \"$RUN_LOG\"\nexit \"$1\"\n",
+            0o755,
+        );
+        let stub = |name: &str, body: &str, mode: u32| {
+            let path = tmp.path().join(name);
+            write(&path, body, mode);
+            path
+        };
+        let blocks = stub(
+            "blocks",
+            "#!/bin/sh\n[ \"$1\" = --version ] && exit 0\nexit 126\n",
+            0o755,
+        );
+        let runs = stub(
+            "runs",
+            "#!/bin/sh\n[ \"$1\" = --version ] && exit 0\nshift\n\"$@\"\n",
+            0o755,
+        );
+        let unloadable = stub("unloadable", "#!/bin/sh\nexit 127\n", 0o755);
+        let not_executable = stub("not-executable", "#!/bin/sh\nexit 0\n", 0o644);
+        let missing = tmp.path().join("missing");
+
+        // (lean-ctx, exit code of the command, times it runs, exit code seen)
+        let cases = [
+            (&blocks, 0, 0, 126),
+            (&runs, 0, 1, 0),
+            (&runs, 3, 1, 3),
+            (&runs, 126, 1, 126),
+            (&runs, 127, 1, 127),
+            (&missing, 3, 1, 3),
+            (&not_executable, 3, 1, 3),
+            (&unloadable, 3, 1, 3),
+        ];
+        let mut covered = Vec::new();
+        for (shell, function) in [
+            ("bash", "lean_ctx_track"),
+            ("bash", "lean_ctx_compress"),
+            ("zsh", "lean_ctx_track"),
+            ("zsh", "lean_ctx_compress"),
+            ("fish", "_lc"),
+            ("fish", "_lc_compress"),
+            ("pwsh", "_lc"),
+            ("sh", "shim -t"),
+            ("sh", "shim -c"),
+        ] {
+            if Command::new(shell).args(["-c", "exit 0"]).output().is_err() {
+                continue;
+            }
+            covered.push(shell);
+            for (binary, code, expected_runs, expected_code) in cases {
+                let binary_text = binary.to_string_lossy();
+                let probe_text = probe.to_string_lossy();
+                let script = tmp.path().join("script.ps1");
+                let body = match (shell, function.strip_prefix("shim ")) {
+                    (_, Some(flag)) => shim_script("_lc", &binary_text, flag),
+                    ("fish", _) => format!(
+                        "{}\n{function} '{probe_text}' {code}\nexit $status\n",
+                        generate_hook_fish(&binary_text)
+                    ),
+                    // The test captures stdout, which the hook takes for a
+                    // redirect and then never calls lean-ctx.
+                    ("pwsh", _) => format!(
+                        "{}\n{function} '{probe_text}' {code}\nexit $LASTEXITCODE\n",
+                        generate_hook_powershell(&binary_text)
+                            .replace("[Console]::IsOutputRedirected", "$false")
+                    ),
+                    _ => format!(
+                        "{}\n{function} '{probe_text}' {code}\nexit $?\n",
+                        generate_hook_posix(&binary_text)
+                    ),
+                };
+                std::fs::write(&script, body).unwrap();
+                let _ = std::fs::remove_file(&log);
+
+                let mut cmd = Command::new(shell);
+                match shell {
+                    "zsh" => cmd.arg("-f"),
+                    "pwsh" => cmd.args(["-NoProfile", "-File"]),
+                    _ => &mut cmd,
+                };
+                cmd.arg(&script);
+                if function.starts_with("shim ") {
+                    cmd.arg(&probe).arg(code.to_string());
+                }
+                let out = cmd
+                    .env_clear()
+                    .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+                    .env("HOME", tmp.path())
+                    .env("RUN_LOG", &log)
+                    .env("LEAN_CTX_AGENT", "1")
+                    .env("LEAN_CTX_SHELL_ACTIVATION", "always")
+                    .output()
+                    .unwrap();
+
+                let ran = std::fs::read_to_string(&log)
+                    .unwrap_or_default()
+                    .lines()
+                    .count();
+                assert_eq!(
+                    (ran, out.status.code()),
+                    (expected_runs, Some(expected_code)),
+                    "{shell} {function}, lean-ctx={}, command exits {code}: {}",
+                    binary.file_name().unwrap().to_string_lossy(),
+                    String::from_utf8_lossy(&out.stderr)
+                );
+            }
+        }
+        assert!(covered.contains(&"sh"), "no shell was tested: {covered:?}");
     }
 
     #[test]

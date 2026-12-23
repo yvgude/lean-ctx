@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::{
-    canonicalize_existing_prefix, resolve_write_target, write_atomic,
+    canonicalize_existing_prefix, resolve_write_target, write_atomic, write_if_unchanged,
     write_toml_preserving_minimal_locked,
 };
 
@@ -55,11 +55,8 @@ pub(super) fn lock_config_migration(
 /// holders.
 ///
 /// Scope, stated precisely: this guards holders of *this* lock file. It is not
-/// a universal config-write authority — `write_toml_document` /
-/// `load_toml_document` callers (`core::tool_profiles`,
-/// `core::update_scheduler`) still read unlocked and take the lock only for
-/// their write, and the same `write_atomic_with_backup` writer is used for many
-/// non-config files.
+/// a universal config-write authority: the same `write_atomic_with_backup`
+/// writer is used for many non-config files.
 ///
 /// Both fields are private on purpose: the lock cannot be separated from the
 /// path it was taken for, so a guarded write cannot be aimed at a different
@@ -171,11 +168,12 @@ pub fn write_atomic_config_migration_checked(
                 receipt.output_sha256 = output_sha256;
                 replace_config_migration_receipt(&receipt_path, &receipt)?;
             }
-            return write_atomic(path, content);
+            return replace_config(path, &source, content);
         }
         MigrationJournal::Completed(receipt) => {
             return extend_completed_config_migration(
                 path,
+                &source,
                 content,
                 &receipt_path,
                 &next_path,
@@ -216,8 +214,12 @@ pub fn write_atomic_config_migration_checked(
         &receipt_path,
         config_migration_receipt_json(&receipt)?.as_bytes(),
     )?;
-    write_atomic(path, content)?;
-    Ok(())
+    replace_config(path, &source, content)
+}
+
+/// Replace the config unless another program changed it since `base` was read.
+fn replace_config(path: &Path, base: &[u8], content: &str) -> Result<(), String> {
+    write_if_unchanged(path, Some(base), content, false).map_err(|failure| failure.describe(path))
 }
 
 /// Extends a completed journal to a later migration step in two phases, so
@@ -236,6 +238,7 @@ pub fn write_atomic_config_migration_checked(
 /// stays the rollback target, instead of looking Superseded and being archived.
 pub(super) fn extend_completed_config_migration(
     path: &Path,
+    source: &[u8],
     content: &str,
     receipt_path: &Path,
     next_path: &Path,
@@ -248,8 +251,8 @@ pub(super) fn extend_completed_config_migration(
         config_migration_receipt_json(&receipt)?.as_bytes(),
     )?;
     journal_fault(JournalFault::CrashAfterNextReceipt)?;
-    let replaced =
-        journal_fault(JournalFault::FailConfigReplace).and_then(|()| write_atomic(path, content));
+    let replaced = journal_fault(JournalFault::FailConfigReplace)
+        .and_then(|()| replace_config(path, source, content));
     if let Err(error) = replaced {
         if let Err(cleanup) = std::fs::remove_file(next_path) {
             // The next run drops it: the config still equals the live output.
@@ -904,7 +907,7 @@ pub fn rollback_config_migration(path: &Path) -> Result<(), String> {
     }
     if current_sha256 == receipt.output_sha256 {
         let source = std::str::from_utf8(&source).map_err(|_| "config backup is not UTF-8")?;
-        write_atomic(path, source)?;
+        replace_config(path, &current, source)?;
     } else if current_sha256 != receipt.source_sha256 {
         return Err("config migration state changed; refusing rollback".to_string());
     }

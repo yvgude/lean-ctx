@@ -295,6 +295,8 @@ fn search_compiled_pattern(
     // path scans its whole scope, so `None` there. Protected searches bypass
     // legacy unbound indexes and admit original source before matching.
     let mut narrowed_scope: Option<usize> = None;
+    // The files over the size cap that a warm index already knows.
+    let mut known_oversized: HashSet<PathBuf> = HashSet::new();
     let used_index = if !protected
         && let Some(idx) =
             lean_ctx::core::search_index::get_fresh(dir, respect_gitignore, allow_secret_paths)
@@ -320,7 +322,8 @@ fn search_compiled_pattern(
                 })
                 .count();
         }
-        files.extend(oversized);
+        files.extend(oversized.iter().cloned());
+        known_oversized.extend(oversized);
         if !allow_secret_paths {
             skipped_boundary_files = lean_ctx::core::search_index::boundary_skipped_files(
                 dir,
@@ -443,8 +446,17 @@ fn search_compiled_pattern(
         u32::try_from(files_in_scope.saturating_sub(files.len())).unwrap_or(u32::MAX);
 
     let root_str = root.to_string_lossy();
+    let mut note_large_file = |path: &Path| {
+        files_skipped_size += 1;
+        if skipped_size_files.len() < MAX_NAMED_SKIPS {
+            skipped_size_files.push(protocol::shorten_path_relative(
+                &path.to_string_lossy(),
+                &root_str,
+            ));
+        }
+    };
     let deadline = search_deadline().map(|budget| Instant::now() + budget);
-    for path in &files {
+    for (position, path) in files.iter().enumerate() {
         if matches.len() >= max_results {
             cap_hit = true;
             break;
@@ -455,6 +467,16 @@ fn search_compiled_pattern(
         // the partial results gathered so far with a hint to narrow the search.
         if deadline.is_some_and(|dl| Instant::now() >= dl) {
             deadline_hit = true;
+            // #2350: large files sorted after this point would be missing from
+            // the skip note. The index knows them, so a stat each names them;
+            // `files` already went through the exclude and policy filters.
+            for rest in &files[position..] {
+                if known_oversized.contains(rest)
+                    && std::fs::metadata(rest).is_ok_and(|m| m.is_file() && m.len() > size_limit)
+                {
+                    note_large_file(rest);
+                }
+            }
             break;
         }
 
@@ -469,13 +491,7 @@ fn search_compiled_pattern(
                 continue;
             }
             Ok(meta) if meta.len() > size_limit => {
-                files_skipped_size += 1;
-                if skipped_size_files.len() < MAX_NAMED_SKIPS {
-                    skipped_size_files.push(protocol::shorten_path_relative(
-                        &path.to_string_lossy(),
-                        &root_str,
-                    ));
-                }
+                note_large_file(path);
                 continue;
             }
             Ok(meta) => {
@@ -667,6 +683,12 @@ fn search_compiled_pattern(
     }
 
     let files_covered = files_searched.saturating_add(index_pruned);
+    // Without an index, large files after the stopping point stay unknown.
+    let at_least = if deadline_hit && !used_index {
+        "at least "
+    } else {
+        ""
+    };
 
     if matches.is_empty() {
         // Match the hit response's scoped scan count, including candidates the
@@ -682,7 +704,7 @@ fn search_compiled_pattern(
         }
         if files_skipped_size > 0 {
             msg.push_str(&format!(
-                " ({files_skipped_size} large files skipped: {})",
+                " ({at_least}{files_skipped_size} large files skipped: {})",
                 name_skipped(&skipped_size_files, files_skipped_size)
             ));
         }
@@ -762,7 +784,7 @@ fn search_compiled_pattern(
 
     if files_skipped_size > 0 {
         result.push_str(&format!(
-            "\n({files_skipped_size} files >512KB skipped: {})",
+            "\n({at_least}{files_skipped_size} files >512KB skipped: {})",
             name_skipped(&skipped_size_files, files_skipped_size)
         ));
     }

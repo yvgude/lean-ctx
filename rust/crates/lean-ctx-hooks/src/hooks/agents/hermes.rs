@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::super::{HookMode, install_project_rules, resolve_binary_path};
+use super::shared::{report_unreadable_agent_config, upsert_marked_block};
 
 const HERMES_BLOCK_START: &str = "<!-- lean-ctx -->";
 const HERMES_BLOCK_END: &str = "<!-- /lean-ctx -->";
@@ -84,7 +85,8 @@ pub(crate) fn install_hermes_hook_with_mode(global: bool, mode: HookMode) {
                     }
                 },
                 Err(e) => {
-                    tracing::error!("Failed to configure Hermes Agent MCP: {e}");
+                    let error = format!("{}: {e}", config_path.display());
+                    report_unreadable_agent_config("Hermes Agent", &error);
                 }
             }
         }
@@ -117,18 +119,16 @@ pub(crate) fn install_hermes_hook_with_mode(global: bool, mode: HookMode) {
 
 fn install_hermes_rules(home: &std::path::Path, mode: HookMode) {
     let rules_path = home.join(".hermes/HERMES.md");
-    if let Some(parent) = rules_path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
     let block = hermes_marked_block(mode);
-    lean_ctx::marked_block::upsert(
-        &rules_path,
-        HERMES_BLOCK_START,
-        HERMES_BLOCK_END,
-        &block,
-        false,
-        "lean-ctx rules in ~/.hermes/HERMES.md",
-    );
+    write_hermes_rules(&rules_path, &block, "lean-ctx rules in ~/.hermes/HERMES.md");
+}
+
+fn write_hermes_rules(path: &std::path::Path, block: &str, label: &str) {
+    match upsert_marked_block(path, HERMES_BLOCK_START, HERMES_BLOCK_END, block) {
+        Ok(true) => eprintln!("  Installed {label}"),
+        Ok(false) => {}
+        Err(error) => report_unreadable_agent_config("Hermes Agent", &error),
+    }
 }
 
 fn hermes_replace_rules_content() -> String {
@@ -154,12 +154,5 @@ fn install_project_hermes_rules(mode: HookMode) {
     };
     let rules_path = cwd.join(".hermes.md");
     let block = hermes_marked_block(mode);
-    lean_ctx::marked_block::upsert(
-        &rules_path,
-        HERMES_BLOCK_START,
-        HERMES_BLOCK_END,
-        &block,
-        false,
-        "lean-ctx rules in .hermes.md",
-    );
+    write_hermes_rules(&rules_path, &block, "lean-ctx rules in .hermes.md");
 }

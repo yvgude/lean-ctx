@@ -140,17 +140,17 @@ pub(crate) fn detect_drift(home: &Path) -> Vec<DriftReport> {
         .collect()
 }
 
-/// The block from the `marker` line to the first `end_marker` line after it
-/// (to the end of the file when there is none), with LF line endings. Only
-/// whole marker lines count, as for the writers: a marker quoted in prose is
+/// The first complete block between the `marker` and `end_marker` lines (from
+/// the `marker` line to the end of the file when there is none), with LF line
+/// endings. Only whole marker lines count, as for the writers: a marker quoted in prose is
 /// user text (GL #1158).
 fn extract_section(content: &str, marker: &str, end_marker: &str) -> String {
-    use crate::marked_block::marker_line_span;
-    let Some((start, after)) = marker_line_span(content, marker) else {
+    use crate::marked_block::{block_span, marker_line_span};
+    let Some((start, end)) = block_span(content, marker, end_marker)
+        .or_else(|| marker_line_span(content, marker).map(|(start, _)| (start, content.len())))
+    else {
         return String::new();
     };
-    let end = marker_line_span(&content[after..], end_marker)
-        .map_or(content.len(), |(_, end)| after + end);
 
     content[start..end].replace("\r\n", "\n")
 }

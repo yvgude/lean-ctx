@@ -522,7 +522,16 @@ uninstall() {
     # Config, data (the Cockpit package included) and state, legacy and XDG.
     for dir in "$HOME/.lean-ctx" "${XDG_CONFIG_HOME:-$HOME/.config}/lean-ctx" \
       "${XDG_DATA_HOME:-$HOME/.local/share}/lean-ctx" "${XDG_STATE_HOME:-$HOME/.local/state}/lean-ctx"; do
-      uninstall_remove "$dir"
+      # The copies of the user's own config files are kept, as the binary does.
+      # A linked directory: only the link goes.
+      if [ ! -L "$dir" ] && [ -n "$(ls -A "$dir/config-backups" 2>/dev/null)" ]; then
+        for entry in "$dir"/* "$dir"/.[!.]*; do
+          [ "$entry" = "$dir/config-backups" ] || uninstall_remove "$entry"
+        done
+        echo "  Kept $dir/config-backups (backups of your config files; delete it yourself when you no longer need it)"
+      else
+        uninstall_remove "$dir"
+      fi
     done
     echo "  (Reinstall the binary and run 'lean-ctx uninstall' for full editor-config cleanup.)"
   fi

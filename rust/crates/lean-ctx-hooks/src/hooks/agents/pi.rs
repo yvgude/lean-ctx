@@ -3,8 +3,10 @@ use std::path::Path;
 
 use crate::hooks::HookMode;
 
-use super::super::write_file;
-use super::shared::prepare_project_rules_path;
+use super::shared::{
+    prepare_project_rules_path, read_agent_json_config, report_unreadable_agent_config,
+    save_agent_json_config, write_project_rules,
+};
 
 /// What `init --agent pi` says about AGENTS.md after writing it: created
 /// only when the file holds the lean-ctx rules now.
@@ -50,11 +52,11 @@ pub(crate) fn install_pi_hook_with_mode(global: bool, mode: HookMode) {
         HookMode::Mcp | HookMode::Hybrid | HookMode::Replace => remove_stale_pi_mcp_entry(),
     }
 
-    match mode {
+    let configured = match mode {
         HookMode::Replace => propagate_pi_replace_mode(),
         HookMode::Hybrid => propagate_pi_hybrid_mode(),
-        HookMode::Mcp => {}
-    }
+        HookMode::Mcp => true,
+    };
 
     // Launch 09.12.2026 (W3 finding 6): the same guard as every other
     // project rules file (global scope, a git repository, not the home
@@ -64,11 +66,15 @@ pub(crate) fn install_pi_hook_with_mode(global: bool, mode: HookMode) {
             HookMode::Replace => lean_ctx::core::agent_templates::PI_AGENTS_REPLACE_MD,
             HookMode::Mcp | HookMode::Hybrid => lean_ctx::core::agent_templates::PI_AGENTS_MD,
         };
-        write_file(&agents_md, content);
+        write_project_rules("Pi", &agents_md, content);
         println!("{}", agents_md_outcome(&agents_md));
     }
 
     println!();
+    if !configured {
+        println!("Setup incomplete: the Pi config was not updated (see the error above).");
+        return;
+    }
     match mode {
         HookMode::Replace => {
             println!(
@@ -92,33 +98,30 @@ pub(crate) fn install_pi_hook_with_mode(global: bool, mode: HookMode) {
 /// Write the Pi extension config.json with `"mode": "replace"` so the embedded
 /// MCP bridge suppresses all native Pi builtins (read/bash/ls/find/grep) and
 /// only exposes ctx_* tools.
-fn propagate_pi_replace_mode() {
+fn propagate_pi_replace_mode() -> bool {
     let Some(home) = lean_ctx::core::home::resolve_home_dir() else {
-        return;
+        return false;
     };
     let config_dir = home
         .join(".pi")
         .join("agent")
         .join("extensions")
         .join("pi-lean-ctx");
-    let _ = std::fs::create_dir_all(&config_dir);
     let config_path = config_dir.join("config.json");
-
-    let mut json = if config_path.exists() {
-        std::fs::read_to_string(&config_path)
-            .ok()
-            .and_then(|c| serde_json::from_str::<serde_json::Value>(&c).ok())
-            .unwrap_or_else(|| serde_json::json!({}))
-    } else {
-        serde_json::json!({})
+    let before = match read_agent_json_config(&config_path, "pi") {
+        Ok(before) => before,
+        Err(error) => {
+            report_unreadable_agent_config("Pi", &error);
+            return false;
+        }
     };
-
-    let obj = json
-        .as_object_mut()
-        .expect("Pi config root must be a JSON object");
+    let mut json = before.clone();
+    let Some(obj) = json.as_object_mut() else {
+        return false;
+    };
     let current_mode = obj.get("mode").and_then(|v| v.as_str()).unwrap_or_default();
     if current_mode == "replace" {
-        return;
+        return true;
     }
     obj.insert(
         "mode".to_string(),
@@ -144,94 +147,70 @@ fn propagate_pi_replace_mode() {
         );
     }
 
-    if let Ok(out) = serde_json::to_string_pretty(&json) {
-        write_file(&config_path, &out);
+    let saved = save_agent_json_config("Pi", "pi", &config_path, &before, &json);
+    if saved == Some(true) {
         println!(
             "  \x1b[32m✓\x1b[0m Pi config: set mode=replace + LeanCTX settings in {}",
             config_path.display()
         );
     }
+    saved.is_some()
 }
 
 /// Write the Pi extension config.json with `"routeShell": true` so shell
 /// commands are routed through lean-ctx for compression even in Hybrid mode
 /// (#793). Unlike Replace mode, native builtins remain available.
-fn propagate_pi_hybrid_mode() {
+fn propagate_pi_hybrid_mode() -> bool {
     let Some(home) = lean_ctx::core::home::resolve_home_dir() else {
-        return;
+        return false;
     };
     let config_dir = home
         .join(".pi")
         .join("agent")
         .join("extensions")
         .join("pi-lean-ctx");
-    let _ = std::fs::create_dir_all(&config_dir);
     let config_path = config_dir.join("config.json");
-
-    let mut json = if config_path.exists() {
-        std::fs::read_to_string(&config_path)
-            .ok()
-            .and_then(|c| serde_json::from_str::<serde_json::Value>(&c).ok())
-            .unwrap_or_else(|| serde_json::json!({}))
-    } else {
-        serde_json::json!({})
+    let before = match read_agent_json_config(&config_path, "pi") {
+        Ok(before) => before,
+        Err(error) => {
+            report_unreadable_agent_config("Pi", &error);
+            return false;
+        }
+    };
+    let mut json = before.clone();
+    let Some(obj) = json.as_object_mut() else {
+        return false;
     };
 
-    let obj = json
-        .as_object_mut()
-        .expect("Pi config root must be a JSON object");
-
-    let mut changed = false;
-
-    if obj.get("routeShell").and_then(serde_json::Value::as_bool) != Some(true) {
-        obj.insert("routeShell".to_string(), serde_json::Value::Bool(true));
-        changed = true;
-    }
+    obj.insert("routeShell".to_string(), serde_json::Value::Bool(true));
 
     // Propagate engine settings from config.toml (#793).
     let cfg = lean_ctx::core::config::Config::load();
     let env_block = obj.entry("env").or_insert_with(|| serde_json::json!({}));
     if let Some(env_obj) = env_block.as_object_mut() {
         let level_str = format!("{:?}", cfg.compression_level).to_lowercase();
-        if env_obj
-            .get("LEAN_CTX_COMPRESSION_LEVEL")
-            .and_then(|v| v.as_str())
-            != Some(&level_str)
-        {
-            env_obj.insert(
-                "LEAN_CTX_COMPRESSION_LEVEL".to_string(),
-                serde_json::Value::String(level_str),
-            );
-            changed = true;
-        }
+        env_obj.insert(
+            "LEAN_CTX_COMPRESSION_LEVEL".to_string(),
+            serde_json::Value::String(level_str),
+        );
         let footer_str = serde_json::to_string(&cfg.savings_footer)
             .unwrap_or_default()
             .trim_matches('"')
             .to_string();
-        if env_obj
-            .get("LEAN_CTX_SAVINGS_FOOTER")
-            .and_then(|v| v.as_str())
-            != Some(&footer_str)
-        {
-            env_obj.insert(
-                "LEAN_CTX_SAVINGS_FOOTER".to_string(),
-                serde_json::Value::String(footer_str),
-            );
-            changed = true;
-        }
+        env_obj.insert(
+            "LEAN_CTX_SAVINGS_FOOTER".to_string(),
+            serde_json::Value::String(footer_str),
+        );
     }
 
-    if !changed {
-        return;
-    }
-
-    if let Ok(out) = serde_json::to_string_pretty(&json) {
-        write_file(&config_path, &out);
+    let saved = save_agent_json_config("Pi", "pi", &config_path, &before, &json);
+    if saved == Some(true) {
         println!(
             "  \x1b[32m✓\x1b[0m Pi config: set routeShell=true + LeanCTX settings in {}",
             config_path.display()
         );
     }
+    saved.is_some()
 }
 
 /// Pi has no native MCP adapter: a `lean-ctx` entry in `~/.pi/agent/mcp.json`
@@ -253,9 +232,10 @@ fn remove_stale_pi_mcp_entry() {
         return;
     }
 
-    let Ok(mut json) = lean_ctx::core::jsonc::parse_jsonc(&content) else {
+    let Ok(before) = lean_ctx::core::jsonc::parse_jsonc(&content) else {
         return;
     };
+    let mut json = before.clone();
     let Some(servers) = json
         .get_mut("mcpServers")
         .and_then(serde_json::Value::as_object_mut)
@@ -271,15 +251,17 @@ fn remove_stale_pi_mcp_entry() {
             .as_object()
             .is_some_and(|o| o.keys().all(|k| k == "mcpServers"));
     if only_empty_servers {
-        let _ = std::fs::remove_file(&mcp_config_path);
+        if let Err(error) = std::fs::remove_file(&mcp_config_path) {
+            let error = format!("cannot remove {}: {error}", mcp_config_path.display());
+            return report_unreadable_agent_config("Pi", &error);
+        }
         println!(
             "  \x1b[32m✓\x1b[0m Removed stale Pi MCP config (~/.pi/agent/mcp.json) — \
              the embedded pi-lean-ctx bridge serves MCP instead"
         );
         return;
     }
-    if let Ok(formatted) = serde_json::to_string_pretty(&json) {
-        let _ = std::fs::write(&mcp_config_path, formatted);
+    if save_agent_json_config("Pi", "pi", &mcp_config_path, &before, &json) == Some(true) {
         println!(
             "  \x1b[32m✓\x1b[0m Removed stale lean-ctx entry from ~/.pi/agent/mcp.json — \
              the embedded pi-lean-ctx bridge serves MCP instead"

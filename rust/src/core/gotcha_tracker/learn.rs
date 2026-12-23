@@ -124,7 +124,8 @@ fn apply_to_memory_file(
         .and_then(|n| n.to_str())
         .unwrap_or("AGENTS.md");
     let updated = merge_marker_section(&existing, section, title);
-    crate::config_io::write_atomic(path, &updated)
+    let base = exists.then_some(existing.as_str());
+    crate::config_io::write_edited_without_backup(path, base, &updated, false)
         .map_err(|e| format!("Failed to write {}: {e}", path.display()))?;
     Ok(true)
 }

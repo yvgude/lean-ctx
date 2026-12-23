@@ -200,7 +200,7 @@ fn config_for_full_init(existing_raw: Option<&str>) -> Result<config::Config, St
 fn init_full_config() -> Result<String, String> {
     let path = config::Config::path().ok_or("cannot determine the config path")?;
 
-    let existing_raw = std::fs::read_to_string(&path).ok();
+    let existing_raw = lean_ctx::config_io::read_existing_config(&path)?;
 
     let cfg = config_for_full_init(existing_raw.as_deref()).map_err(|e| {
         format!(
@@ -212,7 +212,7 @@ fn init_full_config() -> Result<String, String> {
     let schema = config::schema::ConfigSchema::generate();
     let rendered = config::render_annotated_config(&cfg, &schema);
 
-    lean_ctx::config_io::write_atomic_with_backup(&path, &rendered)?;
+    lean_ctx::config_io::write_edited(&path, existing_raw.as_deref(), &rendered)?;
     Ok(format!(
         "Created full annotated config at {}",
         path.display()

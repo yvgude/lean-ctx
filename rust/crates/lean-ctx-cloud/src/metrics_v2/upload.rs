@@ -60,6 +60,8 @@ pub enum MetricsV2Run {
     Off(Sharing),
     /// Waiting for the back-off after 429/5xx.
     Waiting,
+    /// The team is stopped: the hours stay buffered until the release.
+    TeamStopped,
     Sent {
         buckets: u64,
         refused: u64,
@@ -476,9 +478,37 @@ pub fn run(
     if let Some(held) = held_back(&state, now, force) {
         return Ok(held);
     }
-    let requests = batches(pending(&buffer, &allowed));
+    send_hours(
+        session,
+        config,
+        &mut state,
+        &buffer,
+        &allowed,
+        *policy_version,
+        now,
+    )
+}
+
+/// The sending half of [`run`]: the pending hours of `buffer`, batch by batch.
+pub(super) fn send_hours(
+    session: &Session,
+    config: &CloudConfig,
+    state: &mut State,
+    buffer: &Buffer,
+    allowed: &Allowed<'_>,
+    policy_version: u64,
+    now: UtcDateTime,
+) -> Result<MetricsV2Run, CloudError> {
+    let store = &session.store;
+    let cloud_data = store.data_dir();
+    let lease = &session.lease.lease;
+    let requests = batches(pending(buffer, allowed));
     if requests.is_empty() {
         return Ok(MetricsV2Run::Empty);
+    }
+    // Also for a manual sync: the caller asked for the release just before.
+    if crate::throttle::stop_hold(store, now).is_some() {
+        return Ok(MetricsV2Run::TeamStopped);
     }
     let keys = InstanceKeys::load(store)?;
     let (mut sent, mut refused_slices) = (0u64, 0u64);
@@ -524,9 +554,9 @@ pub fn run(
             Err(CloudError::PolicyDenied(denial)) => {
                 return refused(
                     cloud_data,
-                    &mut state,
+                    state,
                     Refusal::Policy {
-                        policy_version: *policy_version,
+                        policy_version,
                         level: level_of(denial.level.as_deref()),
                     },
                 );
@@ -534,7 +564,7 @@ pub fn run(
             Err(CloudError::UploadDisabled(_)) => {
                 return refused(
                     cloud_data,
-                    &mut state,
+                    state,
                     Refusal::Lease {
                         lease_id: lease.lease_id.clone(),
                         reason: OffReason::Workspace,
@@ -544,7 +574,7 @@ pub fn run(
             Err(CloudError::Forbidden) => {
                 return refused(
                     cloud_data,
-                    &mut state,
+                    state,
                     Refusal::Lease {
                         lease_id: lease.lease_id.clone(),
                         reason: OffReason::Lease,
@@ -579,7 +609,11 @@ pub fn run(
                 return Ok(MetricsV2Run::Waiting);
             }
             Err(CloudError::FeatureDisabled { feature }) => {
-                return switched_off(cloud_data, &mut state, feature, now);
+                return switched_off(cloud_data, state, feature, now);
+            }
+            Err(CloudError::TeamStopped { .. }) => {
+                state.store(cloud_data)?;
+                return Ok(MetricsV2Run::TeamStopped);
             }
             Err(error) if error.is_transient() => {
                 state.attempts = state.attempts.saturating_add(1);

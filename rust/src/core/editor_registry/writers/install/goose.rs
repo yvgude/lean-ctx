@@ -63,7 +63,7 @@ pub(crate) fn write_goose_yaml(
 ) -> Result<WriteResult, String> {
     if !target.config_path.exists() {
         let content = format!("{GOOSE_SECTION}:\n{}\n", goose_extension_block(binary));
-        crate::config_io::write_atomic_with_backup(&target.config_path, &content)?;
+        crate::config_io::write_edited(&target.config_path, None, &content)?;
         return Ok(WriteResult {
             action: WriteAction::Created,
             note: None,
@@ -77,7 +77,7 @@ pub(crate) fn write_goose_yaml(
             note: None,
         });
     }
-    crate::config_io::write_atomic_with_backup(&target.config_path, &updated)?;
+    crate::config_io::write_edited(&target.config_path, Some(&content), &updated)?;
     Ok(WriteResult {
         action: WriteAction::Updated,
         note: None,

@@ -1133,7 +1133,11 @@ pub(crate) async fn admit_request_target<'h>(
     Ok(())
 }
 
-fn decode_body<'a>(parts: &Parts, body: &'a [u8], limit: usize) -> Option<Cow<'a, [u8]>> {
+pub(crate) fn decode_body<'a>(
+    parts: &Parts,
+    body: &'a [u8],
+    limit: usize,
+) -> Option<Cow<'a, [u8]>> {
     match request_body_encoding(parts) {
         RequestBodyEncoding::Identity => Some(Cow::Borrowed(body)),
         RequestBodyEncoding::Gzip => decode_gzip_bounded(body, limit).ok().map(Cow::Owned),

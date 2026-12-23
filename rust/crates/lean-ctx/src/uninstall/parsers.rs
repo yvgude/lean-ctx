@@ -3,89 +3,20 @@
 // Shell block removal
 // ---------------------------------------------------------------------------
 
-pub(super) fn remove_lean_ctx_block(content: &str) -> String {
-    if content.contains("# lean-ctx shell hook — end") {
-        return remove_lean_ctx_block_by_marker(content);
-    }
-    remove_lean_ctx_block_legacy(content)
-}
+pub(super) use crate::cli::remove_lean_ctx_block;
+
+pub(super) const LOGIN_BLOCK_BEGIN: &str = "# lean-ctx: load ~/.bashrc in login shells";
 
 /// Removes the login-shell snippet `init_posix` adds so bash login shells source `~/.bashrc`
 /// (see `cli/shell_init.rs::ensure_bash_login_sources_bashrc`). Marker-delimited, so user content
 /// in `~/.bash_profile` / `~/.profile` is preserved.
 pub(super) fn remove_lean_ctx_login_block(content: &str) -> String {
-    const BEGIN: &str = "# lean-ctx: load ~/.bashrc in login shells";
     const END: &str = "# lean-ctx: load ~/.bashrc in login shells (e.g. macOS Terminal) — end";
-    if !content.contains(BEGIN) {
-        return content.to_string();
-    }
-    let mut result = String::new();
-    let mut in_block = false;
-    for line in content.lines() {
-        if !in_block && line.contains(BEGIN) && !line.trim_end().ends_with("— end") {
-            in_block = true;
-            continue;
-        }
-        if in_block {
-            if line.trim() == END {
-                in_block = false;
-            }
-            continue;
-        }
-        result.push_str(line);
-        result.push('\n');
-    }
-    result
-}
-
-fn remove_lean_ctx_block_by_marker(content: &str) -> String {
-    let mut result = String::new();
-    let mut in_block = false;
-
-    for line in content.lines() {
-        if !in_block && line.contains("lean-ctx shell hook") && !line.contains("end") {
-            in_block = true;
-            continue;
-        }
-        if in_block {
-            if line.trim() == "# lean-ctx shell hook — end" {
-                in_block = false;
-            }
-            continue;
-        }
-        result.push_str(line);
-        result.push('\n');
-    }
-    result
-}
-
-fn remove_lean_ctx_block_legacy(content: &str) -> String {
-    let mut result = String::new();
-    let mut in_block = false;
-
-    for line in content.lines() {
-        if line.contains("lean-ctx shell hook") {
-            in_block = true;
-            continue;
-        }
-        if in_block {
-            if line.trim() == "fi" || line.trim() == "end" || line.trim().is_empty() {
-                if line.trim() == "fi" || line.trim() == "end" {
-                    in_block = false;
-                }
-                continue;
-            }
-            if !line.starts_with("alias ") && !line.starts_with('\t') && !line.starts_with("if ") {
-                in_block = false;
-                result.push_str(line);
-                result.push('\n');
-            }
-            continue;
-        }
-        result.push_str(line);
-        result.push('\n');
-    }
-    result
+    lean_ctx::marked_block::remove_blocks_where(
+        content,
+        |line| line.contains(LOGIN_BLOCK_BEGIN) && !line.ends_with("— end"),
+        |line| line == END,
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -1239,6 +1170,26 @@ command = \"other\"
             bak_path_for(&path).exists(),
             "non-dry-run should create backups"
         );
+    }
+
+    /// A write that stops halfway must not cost the user the file: the cleaned
+    /// text replaces it as a whole, with the permission bits it had.
+    #[cfg(unix)]
+    #[test]
+    fn safe_write_replaces_the_file_whole_and_keeps_its_mode() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("AGENTS.md");
+        std::fs::write(&path, "old").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+        let before = std::fs::metadata(&path).unwrap().ino();
+
+        super::super::safe_write(&path, "old", "cleaned", false).unwrap();
+
+        let after = std::fs::metadata(&path).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "cleaned");
+        assert_ne!(after.ino(), before, "rewritten in place, not replaced");
+        assert_eq!(after.permissions().mode() & 0o777, 0o640);
     }
 
     /// GHSA-x992-2945-crwx: a cloned repository can ship `AGENTS.md.lean-ctx.bak`

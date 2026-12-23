@@ -26,21 +26,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-/// Git's switch for optional locks (`git status` refreshing the index).
-pub const OPTIONAL_LOCKS_ENV: &str = "GIT_OPTIONAL_LOCKS";
-
-/// Tell this git child not to take optional locks.
-pub fn skip_optional_locks(command: &mut Command) -> &mut Command {
-    command.env(OPTIONAL_LOCKS_ENV, "0")
-}
-
-/// `git` for a call that only reads the repository.
-#[must_use]
-pub fn read_only_command() -> Command {
-    let mut command = Command::new("git");
-    skip_optional_locks(&mut command);
-    command
-}
+pub use lean_ctx_fs::git_command::{OPTIONAL_LOCKS_ENV, read_only_command, skip_optional_locks};
 
 /// `git` for `args`, without optional locks when [`is_read_only`] says the
 /// invocation only reads. For helpers that run caller-chosen arguments.

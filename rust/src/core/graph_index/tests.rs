@@ -588,6 +588,7 @@ public class OrderRepository { public void Persist() {} }\n";
         &mut index,
         &cache,
         std::time::Instant::now() + std::time::Duration::from_mins(5),
+        &|| {},
     );
 
     // `using App.Data` resolves to the representative file of that namespace.
@@ -652,6 +653,7 @@ public Motor(Engine engine) { _engine = engine; }\n}\n";
         &mut index,
         &cache,
         std::time::Instant::now() + std::time::Duration::from_mins(5),
+        &|| {},
     );
 
     // Mirror exactly as the daemon/dashboard reindex does.
@@ -709,6 +711,7 @@ fn go_same_package_type_ref_edge_is_directory_scoped() {
         &mut index,
         &cache,
         std::time::Instant::now() + std::time::Duration::from_mins(5),
+        &|| {},
     );
 
     assert!(
@@ -755,6 +758,7 @@ public class Bar { }\n";
         &mut index,
         &cache,
         std::time::Instant::now() + std::time::Duration::from_mins(5),
+        &|| {},
     );
 
     assert!(
@@ -813,6 +817,7 @@ func _ready():\n\tvar level = load(\"res://scenes/Main.tscn\")\n";
         &mut index,
         &cache,
         std::time::Instant::now() + std::time::Duration::from_mins(5),
+        &|| {},
     );
 
     // AC1: preload of an unindexed `.tscn` still produces an import edge.
@@ -872,6 +877,7 @@ local function run()\n\treturn util.add(1, 2)\nend\n";
         &mut index,
         &cache,
         std::time::Instant::now() + std::time::Duration::from_mins(5),
+        &|| {},
     );
 
     // Dotted `require` maps to a project file.
@@ -1125,8 +1131,10 @@ fn scan_targets_parallel_matches_sequential() {
     let targets = write_scan_corpus(td.path(), 40);
     let previous = PreviousSymbols::new();
 
-    let seq = process_scan_targets(&targets, &previous, None, false, &StoreAdmission::current());
-    let par = process_scan_targets(&targets, &previous, None, true, &StoreAdmission::current());
+    let (seq, _) =
+        process_scan_targets(&targets, &previous, None, false, &StoreAdmission::current());
+    let (par, _) =
+        process_scan_targets(&targets, &previous, None, true, &StoreAdmission::current());
 
     assert_eq!(par.len(), targets.len(), "all files processed");
     assert!(par.iter().all(|r| !r.reused), "cold scan parses every file");
@@ -1143,7 +1151,7 @@ fn scan_targets_parallel_reuse_path_matches_sequential() {
     let targets = write_scan_corpus(td.path(), 36);
 
     // Cold scan, then synthesize the prior-index state it would have produced.
-    let cold = process_scan_targets(
+    let (cold, _) = process_scan_targets(
         &targets,
         &PreviousSymbols::new(),
         None,
@@ -1161,14 +1169,14 @@ fn scan_targets_parallel_reuse_path_matches_sequential() {
     // Unchanged files must be reused identically on both paths without cloning
     // the complete previous symbol table.
     let previous = previous_symbols_by_file(&existing);
-    let seq = process_scan_targets(
+    let (seq, _) = process_scan_targets(
         &targets,
         &previous,
         Some(&existing),
         false,
         &StoreAdmission::current(),
     );
-    let par = process_scan_targets(
+    let (par, _) = process_scan_targets(
         &targets,
         &previous,
         Some(&existing),
@@ -1214,6 +1222,7 @@ fn build_edges_cached_is_deterministic_across_runs() {
             &mut index,
             &cache,
             std::time::Instant::now() + std::time::Duration::from_mins(5),
+            &|| {},
         );
         index.edges
     };
@@ -1271,4 +1280,83 @@ fn scan_skips_secret_like_paths_and_old_indexes_tracking_them_are_stale() {
         index_looks_stale(&legacy, &root_s),
         "an index tracking a secret-like path must be rebuilt"
     );
+}
+
+/// A scan that stopped early keeps the complete graph; without one the partial
+/// graph is stored but never fresh, and the next scan waits for its pause.
+#[test]
+fn a_stopped_scan_never_replaces_a_complete_graph() {
+    use crate::core::build_backoff::{self, IndexKind};
+    let _data = crate::core::data_dir::isolated_data_dir();
+    let td = tempdir().expect("tempdir");
+    for name in ["Cargo.toml", "a.rs", "b.rs"] {
+        std::fs::write(td.path().join(name), "fn a() {}\n").unwrap();
+    }
+    let root = normalize_project_root(&td.path().to_string_lossy());
+    let partial = |complete: &ProjectIndex| {
+        let mut index = complete.clone();
+        index.files.remove("b.rs");
+        index
+    };
+
+    let complete = scan(&root);
+    assert!(complete.files.contains_key("b.rs"));
+    let kept = incomplete::store_scan(partial(&complete), Some(complete.clone()), true);
+    assert!(kept.files.contains_key("b.rs"));
+    let stored = ProjectIndex::load(&root).expect("stored");
+    assert!(stored.files.contains_key("b.rs") && !is_incomplete(&root));
+
+    // Another process stored the graph after this scan looked for one.
+    let kept = incomplete::store_scan(partial(&complete), None, true);
+    assert!(kept.files.contains_key("b.rs"));
+    assert!(!is_incomplete(&root), "the complete graph is still stored");
+
+    purge_index(&root);
+    incomplete::store_scan(partial(&complete), None, true);
+    let stored = ProjectIndex::load(&root).expect("partial graph stored");
+    assert!(index_looks_stale(&stored, &root));
+    assert!(
+        !load_or_build(&root).files.contains_key("b.rs"),
+        "no scan in the pause"
+    );
+    build_backoff::completed(IndexKind::Graph, root.as_ref());
+    assert!(load_or_build(&root).files.contains_key("b.rs"));
+    assert!(!is_incomplete(&root));
+}
+
+/// Edge building that ran out of time reports it, so the graph is not stored as
+/// a complete one; a finished one keeps the scan's lock alive on its way.
+#[test]
+fn edges_cut_short_by_the_deadline_are_not_complete() {
+    let now = std::time::Instant::now();
+    let beats = std::cell::Cell::new(0);
+    let build = |deadline| {
+        let mut index = ProjectIndex::new("/proj-does-not-need-to-exist");
+        let mut cache: HashMap<String, String> = HashMap::new();
+        for (path, content) in [
+            ("a.ts", "import { b } from './b';\n"),
+            ("b.ts", "export const b = 1;\n"),
+        ] {
+            index
+                .files
+                .insert(path.to_string(), fe(path, content, "ts"));
+            cache.insert(path.to_string(), content.to_string());
+        }
+        build_edges_cached(&mut index, &cache, deadline, &|| beats.set(beats.get() + 1))
+    };
+    assert!(!build(now), "the deadline is over");
+    beats.set(0);
+    assert!(build(now + std::time::Duration::from_mins(5)));
+    assert!(
+        beats.get() > 0,
+        "the lock is refreshed while edges are built"
+    );
+}
+
+/// The graph of a sibling project whose name continues the root's name never
+/// answers for the root.
+#[test]
+fn a_sibling_with_a_longer_name_is_not_below_the_root() {
+    assert!(is_below("/work/proj/src", "/work/proj"));
+    assert!(!is_below("/work/proj-old", "/work/proj"));
 }

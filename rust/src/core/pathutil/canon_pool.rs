@@ -312,7 +312,7 @@ mod tests {
             .name()
             .unwrap_or("unnamed")
             .to_owned();
-        let scope = crate::core::scan_memo::enter();
+        let scope = lean_ctx_fs::scan_memo::enter();
         let direct = canonicalize_bounded_in(&pool, base, 2_000, pool_thread_name);
         assert_eq!(direct, base.join(&caller));
         drop(scope);

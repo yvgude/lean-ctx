@@ -367,10 +367,27 @@ class FallbackUninstallTests(unittest.TestCase):
 
     def test_removes_config_data_state_and_our_binaries(self):
         self.system_bin.symlink_to(self.ours)
-        self.uninstall()
-        for path in [*self.dirs, self.ours]:
+        # The only copies of the user's own config files stay.
+        backups = self.home / ".lean-ctx" / "config-backups"
+        backups.mkdir()
+        (backups / "a.original.bak").write_text("user text", encoding="utf-8")
+        self.assertIn(f"Kept {backups}", self.uninstall())
+        self.assertEqual([p.name for p in self.dirs[0].iterdir()], ["config-backups"])
+        self.assertTrue((backups / "a.original.bak").exists())
+        for path in [*self.dirs[1:], self.ours]:
             self.assertFalse(path.exists(), path)
         self.assertFalse(self.system_bin.is_symlink())
+
+    def test_a_linked_directory_goes_as_a_link(self):
+        real = self.home / "elsewhere"
+        (real / "config-backups").mkdir(parents=True)
+        (real / "config-backups" / "a.original.bak").write_text("x", encoding="utf-8")
+        linked = self.dirs[1]
+        shutil.rmtree(linked)
+        linked.symlink_to(real)
+        self.uninstall()
+        self.assertFalse(linked.is_symlink())
+        self.assertTrue((real / "config-backups" / "a.original.bak").exists())
 
     def test_a_same_file_copy_counts_as_ours(self):
         shutil.copyfile(self.ours, self.system_bin)

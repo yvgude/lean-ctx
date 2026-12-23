@@ -550,7 +550,7 @@ pub(super) fn mcp_config_locations(home: &std::path::Path) -> Vec<McpLocation> {
     locations
 }
 
-pub(super) fn has_lean_ctx_mcp_entry(content: &str) -> bool {
+pub(crate) fn has_lean_ctx_mcp_entry(content: &str) -> bool {
     // Parse as JSONC: editor config files (VS Code settings.json / mcp.json,
     // Cursor, Windsurf, …) commonly contain comments and trailing commas which
     // strict JSON rejects. See issue #311.

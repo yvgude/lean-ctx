@@ -413,8 +413,9 @@ impl BaselineConfig {
 /// or a built-in (`anthropic|openai|gemini`) — then the request is also
 /// re-targeted to that provider's upstream.
 ///
-/// **Fail-open by construction:** an unknown alias or unreachable target
-/// forwards the request unchanged.
+/// A model that is no alias is forwarded unchanged. An alias whose target is
+/// malformed, unknown or cannot take the request is refused, never sent to the
+/// default provider.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct RoutingRules {

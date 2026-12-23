@@ -61,7 +61,7 @@ pub(crate) fn write_cline_cli_config(
         servers_obj.insert("lean-ctx".to_string(), desired);
 
         let formatted = serde_json::to_string_pretty(&json).map_err(|e| e.to_string())?;
-        crate::config_io::write_atomic_with_backup(&target.config_path, &formatted)?;
+        crate::config_io::write_edited(&target.config_path, Some(&content), &formatted)?;
         return Ok(WriteResult {
             action: WriteAction::Updated,
             note: None,
@@ -76,7 +76,7 @@ fn write_cline_cli_fresh(path: &std::path::Path, desired: &Value) -> Result<Writ
         "mcpServers": { "lean-ctx": desired }
     }))
     .map_err(|e| e.to_string())?;
-    crate::config_io::write_atomic_with_backup(path, &content)?;
+    crate::config_io::write_edited(path, None, &content)?;
     Ok(WriteResult {
         action: WriteAction::Created,
         note: None,

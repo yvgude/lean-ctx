@@ -375,6 +375,23 @@ pub fn sync_vault(
     Ok(done)
 }
 
+/// [`driver::push_pending`], unless the team is stopped: then the events and
+/// `acks` stay pending in the replica and the sync goes on with its pulls.
+fn push_unless_stopped(
+    session: &Session,
+    replica: &Replica,
+    place_ref: &str,
+    acks: &[Value],
+) -> Result<driver::PushReport, CloudError> {
+    if crate::throttle::stop_hold(&session.store, lean_ctx_time::UtcDateTime::now()).is_some() {
+        return Ok(driver::PushReport::default());
+    }
+    match driver::push_pending(&SessionApi(session), replica, place_ref, acks) {
+        Err(CloudError::TeamStopped { .. }) => Ok(driver::PushReport::default()),
+        pushed => pushed,
+    }
+}
+
 fn sync_vault_once(
     session: &Session,
     record: &VaultRecord,
@@ -417,8 +434,14 @@ fn sync_vault_once(
         report.purge_acks = applied.new_acks;
         let writer = super::writer::VaultWriter::open(session, CAPTURE_ROLE)?;
         let acks = super::purge::signed_pending(&replica, &place_ref, writer.keys.signing_key())?;
-        driver::push_acks(&api, &place_ref, &acks)?;
-        super::purge::mark_sent(&replica, &acks)?;
+        if crate::throttle::stop_hold(store, lean_ctx_time::UtcDateTime::now()).is_none() {
+            match driver::push_acks(&api, &place_ref, &acks) {
+                // The acknowledgements stay pending until the release.
+                Err(CloudError::TeamStopped { .. }) => return Ok(report),
+                pushed => pushed?,
+            }
+            super::purge::mark_sent(&replica, &acks)?;
+        }
         return Ok(report);
     }
     let (first, seen_before_pull) = pull(&api, &mut replica, &place_ref, &verifier)?;
@@ -615,7 +638,7 @@ fn sync_vault_once(
     }
 
     let acks = super::purge::signed_pending(&replica, &place_ref, keys.signing_key())?;
-    let pushed = driver::push_pending(&api, &replica, &place_ref, &acks)?;
+    let pushed = push_unless_stopped(session, &replica, &place_ref, &acks)?;
     if pushed.acked {
         super::purge::mark_sent(&replica, &acks)?;
     }
@@ -635,7 +658,7 @@ fn sync_vault_once(
             Ok(0) => {}
             Ok(queued) => {
                 report.fact_links = queued;
-                let pushed = driver::push_pending(&api, &replica, &place_ref, &[])?;
+                let pushed = push_unless_stopped(session, &replica, &place_ref, &[])?;
                 report.pushed += pushed.logged;
                 report.failed.extend(pushed.failed);
                 report.stored += driver::tail(&api, &mut replica, &place_ref, &verifier)?.stored;
@@ -859,6 +882,31 @@ mod capture_tests {
 
 #[cfg(test)]
 mod tests {
+    /// #2212: a stopped team keeps what a vault sync would push (here a
+    /// purge acknowledgement): never marked as sent, one refused request at
+    /// most; after the release it goes.
+    #[test]
+    fn a_push_waits_for_a_stopped_team_and_goes_after_the_release() {
+        use serde_json::json;
+        let (cloud, dir, session) = crate::team_stop::stoppable::Cloud::stopped(
+            |_, _| json!({"epoch": 1, "results": [], "server_time": 0}),
+        );
+        let (replica, _) =
+            crate::replica::Replica::open(&dir.path().join("r"), "pl_stop", &[3; 32]).unwrap();
+        let acks = [json!({"purge_id": "p_1", "seq": 4})];
+        for _ in 0..3 {
+            let push = super::push_unless_stopped(&session, &replica, "vault:v", &acks).unwrap();
+            assert!(!push.acked, "stays pending");
+        }
+        assert_eq!(cloud.refused(), 1, "held after the first refusal");
+
+        cloud.release();
+        crate::team_stop::before_sending(&session);
+        let push = super::push_unless_stopped(&session, &replica, "vault:v", &acks).unwrap();
+        assert!(push.acked);
+        assert_eq!(cloud.taken().len(), 1);
+    }
+
     /// E2E 27.10. E5: `knowledge remember` said "switched off" while the
     /// next sync captured anyway; both read this one switch now.
     #[test]

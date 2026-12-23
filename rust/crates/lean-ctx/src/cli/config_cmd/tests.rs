@@ -121,6 +121,18 @@ fn full_init_refuses_unparseable_config() {
     assert!(config_for_full_init(Some("max_ram_percent = = =")).is_err());
 }
 
+/// A file that exists but is not readable as text is not a fresh install.
+#[test]
+fn full_init_leaves_an_unreadable_config_untouched() {
+    let _iso = lean_ctx::core::data_dir::isolated_data_dir();
+    let path = config::Config::path().unwrap();
+    let latin1 = b"# caf\xe9\n[telemetry]\nenabled = false\n";
+    std::fs::write(&path, latin1).unwrap();
+    let err = init_full_config().unwrap_err();
+    assert!(err.contains("unreadable"), "{err}");
+    assert_eq!(std::fs::read(&path).unwrap(), latin1);
+}
+
 // #443 end-to-end: `config init --full` must not reset a customized value.
 #[test]
 fn full_init_preserves_value_through_save_merge() {

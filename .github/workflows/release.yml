@@ -522,13 +522,17 @@ jobs:
           CARGO_PROFILE_TEST_DEBUG: line-tables-only
         run: |
           umask 077
+          # Every feature except no-jail, which compiles PathJail and its tests out.
+          if [[ "${{ runner.os }}" == "Windows" ]]; then PY=python; else PY=python3; fi
+          TEST_FEATURES=$("$PY" ../.github/scripts/test_features.py)
+          [[ -n "$TEST_FEATURES" ]]
           lib_tests() {
             if [[ "${{ matrix.jemalloc }}" == "true" ]]; then
               JEMALLOC_OVERRIDE="${{ steps.jemalloc.outputs.jemalloc-override }}" \
                 CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS="-L ${{ steps.jemalloc.outputs.dummy-dir }}" \
-                cargo test --lib --target x86_64-pc-windows-gnu --all-features --locked "$@"
+                cargo test --lib --target x86_64-pc-windows-gnu --features "$TEST_FEATURES" --locked "$@"
             else
-              cargo test --lib --all-features --locked "$@"
+              cargo test --lib --features "$TEST_FEATURES" --locked "$@"
             fi
           }
           log="${RUNNER_TEMP}/lib-tests.log"
@@ -571,7 +575,7 @@ jobs:
       # Ship the production feature set (Cargo default features incl. secure-update),
       # NOT --all-features — the latter would pull dev-only tooling (dev-tools:
       # gen_docs/gen_mcp_manifest) into the released binary. Default features are
-      # already exercised by the CI test job (which runs the --all-features superset).
+      # already exercised by the CI test job (which runs every feature except no-jail).
       # --locked pins Cargo.lock so releases are reproducible (no silent dep drift).
       - name: Build
         working-directory: rust

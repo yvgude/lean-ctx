@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Shared proxy-setup constants and helpers.
 
+use std::path::Path;
+
 pub(crate) const PROXY_ENV_START: &str = "# >>> lean-ctx proxy env >>>";
 pub(crate) const PROXY_ENV_END: &str = "# <<< lean-ctx proxy env <<<";
 
@@ -87,4 +89,96 @@ pub(crate) fn is_proxy_reachable(port: u16) -> bool {
     use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
     let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
     TcpStream::connect_timeout(&addr, proxy_timeout()).is_ok()
+}
+
+/// Tells the user, also in quiet mode, that an agent config was left as it is.
+pub(crate) fn report_not_updated(agent: &str, path: &Path, why: &str) {
+    eprintln!(
+        "  \x1b[31m✗\x1b[0m {agent}: {} not updated: {why}. The file was left unchanged; \
+         fix it and run the same command again.",
+        path.display()
+    );
+}
+
+/// An agent config as text, `""` when it is missing. `None` (reported) when it
+/// exists but cannot be read: treating it as empty replaced the user's file.
+pub(crate) fn read_agent_config(agent: &str, path: &Path) -> Option<String> {
+    match std::fs::read_to_string(path) {
+        Ok(content) => Some(content),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(String::new()),
+        Err(e) => {
+            report_not_updated(agent, path, &format!("cannot read it ({e})"));
+            None
+        }
+    }
+}
+
+/// [`read_agent_config`] for a JSON(C) settings file: always an object, `{}`
+/// when missing or blank, `None` (reported) for anything else.
+pub(crate) fn read_agent_json(agent: &str, path: &Path) -> Option<serde_json::Value> {
+    let content = read_agent_config(agent, path)?;
+    if content.trim().is_empty() {
+        return Some(serde_json::json!({}));
+    }
+    let why = match lean_ctx::core::jsonc::parse_jsonc(&content) {
+        Ok(doc) if doc.is_object() => return Some(doc),
+        Ok(_) => "the top level is not a JSON object".to_string(),
+        Err(e) => format!("not valid JSON ({e})"),
+    };
+    report_not_updated(agent, path, &why);
+    None
+}
+
+/// Writes an agent config, made from the text `base` that the caller read (`""`
+/// when it is missing), atomically with a backup. `false` (reported) when the
+/// file no longer holds `base` or the write failed; print success only on `true`.
+pub(crate) fn write_agent_config(agent: &str, path: &Path, base: &str, content: &str) -> bool {
+    let base = (!base.is_empty() || path.exists()).then_some(base);
+    match lean_ctx::config_io::write_edited(path, base, content) {
+        Ok(()) => true,
+        Err(e) => {
+            report_not_updated(agent, path, &e);
+            false
+        }
+    }
+}
+
+/// [`write_agent_config`] for a JSON document; `before` is what
+/// [`read_agent_json`] returned.
+pub(crate) fn write_agent_json(
+    agent: &str,
+    path: &Path,
+    before: &serde_json::Value,
+    doc: &serde_json::Value,
+) -> bool {
+    let Some(current) = read_agent_config(agent, path) else {
+        return false;
+    };
+    let unchanged = if current.trim().is_empty() {
+        *before == serde_json::json!({})
+    } else {
+        lean_ctx::core::jsonc::parse_jsonc(&current).ok().as_ref() == Some(before)
+    };
+    if !unchanged {
+        report_not_updated(agent, path, "another program changed it meanwhile");
+        return false;
+    }
+    match serde_json::to_string_pretty(doc) {
+        Ok(content) => write_agent_config(agent, path, &current, &(content + "\n")),
+        Err(e) => {
+            report_not_updated(agent, path, &e.to_string());
+            false
+        }
+    }
+}
+
+/// [`write_agent_config`] for TOML edited as text. Refuses a result that does
+/// not parse: the user's file was already broken. The result is checked, not
+/// the original, so removing a duplicate lean-ctx table still heals a config.
+pub(crate) fn write_agent_toml(agent: &str, path: &Path, base: &str, content: &str) -> bool {
+    if let Err(e) = content.parse::<toml_edit::DocumentMut>() {
+        report_not_updated(agent, path, &format!("not valid TOML ({})", e.message()));
+        return false;
+    }
+    write_agent_config(agent, path, base, content)
 }

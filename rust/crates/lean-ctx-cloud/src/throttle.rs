@@ -36,7 +36,11 @@
 //!   with each 429 in a row, from [`RATE_FIRST_S`] up to [`RATE_MAX_WAIT_S`],
 //!   and never ends before the server's `Retry-After` (the floor, also
 //!   above the cap). No caller passes it, a person's manual sync neither:
-//!   the server counts refused attempts too. A minted token ends it.
+//!   the server counts refused attempts too. A minted token ends it;
+//! - team stop (423 `team_stopped`, [`Scope::Uploads`]): queued work of
+//!   every channel waits, [`POLICY_HOLD_S`] at a time, and at once goes on
+//!   when the Cloud answers that the team runs again ([`team_released`]).
+//!   Reads and pulls keep working, so they are not held.
 //!
 //! `lean-ctx cloud status` lists the active throttles ([`status_lines`]).
 
@@ -86,6 +90,9 @@ pub enum Scope {
     Connect,
     /// The `leanctx` provider's requests to the Cloud models gateway (mz6).
     Models,
+    /// Every queued upload (outbox, metrics, vault pushes) of a stopped
+    /// team; pulls go on.
+    Uploads,
 }
 
 impl Scope {
@@ -96,9 +103,13 @@ impl Scope {
             Self::Tasks => "tasks",
             Self::Connect => "connect",
             Self::Models => "models",
+            Self::Uploads => "uploads",
         }
     }
 }
+
+/// The key prefix of the team-stop holds.
+const STOP_KEY: &str = "stop:";
 
 /// The paths a quota resource holds besides the one that met it.
 fn resource_scopes(resource: &str) -> &'static [Scope] {
@@ -222,6 +233,13 @@ pub fn of_error(
     error: &CloudError,
     now: UtcDateTime,
 ) -> Option<(String, Throttle)> {
+    // A stop met by a claim or a sync holds the uploads only: a claim is a
+    // person's or agent's own call, and a sync must keep pulling.
+    let scope = match (error, scope) {
+        (CloudError::TeamStopped { .. }, Some(Scope::Bus)) => Some(Scope::Bus),
+        (CloudError::TeamStopped { .. }, _) => Some(Scope::Uploads),
+        (_, scope) => scope,
+    };
     let (key, scopes, until) = match error {
         CloudError::QuotaExceeded(q) if q.waits() => {
             let until = match error.retry_after_at(now) {
@@ -257,6 +275,11 @@ pub fn of_error(
                 d.member.as_deref().unwrap_or("unknown"),
                 scope?.as_str()
             ),
+            &[][..],
+            now + lean_ctx_time::Duration::seconds(POLICY_HOLD_S),
+        ),
+        CloudError::TeamStopped { .. } => (
+            format!("{STOP_KEY}{}", scope?.as_str()),
             &[][..],
             now + lean_ctx_time::Duration::seconds(POLICY_HOLD_S),
         ),
@@ -510,6 +533,29 @@ pub fn quota_lifted(store: &CloudStore, scope: Scope) {
     }
 }
 
+/// The team stop that holds the queued uploads at `now`, as the error every
+/// sender answers instead of calling the Cloud (#2212).
+#[must_use]
+pub fn stop_hold(store: &CloudStore, now: UtcDateTime) -> Option<CloudError> {
+    let held = holding(store, Scope::Uploads, now)?;
+    let since = held
+        .line
+        .strip_prefix("the team is stopped since ")
+        .and_then(|rest| rest.split_once(';'))
+        .map(|(since, _)| since.to_owned());
+    Some(CloudError::TeamStopped { since })
+}
+
+/// The team runs again (or the machine joined another one): no path waits
+/// for a stop any more.
+pub fn team_released(store: &CloudStore) {
+    if read(store).items.keys().any(|k| k.starts_with(STOP_KEY)) {
+        let _ = change(store, |t| {
+            t.items.retain(|k, _| !k.starts_with(STOP_KEY));
+        });
+    }
+}
+
 /// A successful call on `scope`: its policy holds and quota throttles are
 /// over (a probe that passed, or a quota raised in Cloud meanwhile).
 pub fn passed(store: &CloudStore, scope: Scope) {
@@ -547,10 +593,12 @@ pub fn policy_changed(store: &CloudStore) {
     super::outbox::Outbox::at(store.data_dir()).release_policy_holds();
 }
 
-/// A new enrolment starts without the old connect throttle.
+/// A new enrolment starts without the old connect throttle and without the
+/// stop of the team it was in before.
 pub fn clear_connect(store: &CloudStore) {
     let _ = change(store, |t| {
-        t.items.retain(|_, v| !v.holds(Scope::Connect));
+        t.items
+            .retain(|k, v| !v.holds(Scope::Connect) && !k.starts_with(STOP_KEY));
     });
 }
 
@@ -561,7 +609,14 @@ pub fn status_lines(store: &CloudStore, now: UtcDateTime) -> Vec<String> {
         .items
         .iter()
         .filter(|(key, t)| t.active_at(now) && !(key.as_str() == TOKEN_KEY && t.token_stale(now)))
-        .map(|(_, t)| {
+        .map(|(key, t)| {
+            if key.starts_with(STOP_KEY) {
+                return format!(
+                    "Waiting:      {}, kept queued: {}",
+                    t.scopes.join(", "),
+                    t.line
+                );
+            }
             format!(
                 "Throttled:    {} until {}: {}",
                 t.scopes.join(", "),

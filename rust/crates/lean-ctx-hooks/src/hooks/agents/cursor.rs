@@ -5,9 +5,19 @@ use super::super::{
     HookMode, make_executable, mcp_server_quiet_mode, resolve_binary_path_for_bash,
     resolve_hook_command_binary, shell_quoted_binary, write_file, write_wrapper_file,
 };
+use super::governor_hosts::{event_array, hooks_object};
 use super::shared::{
-    install_standard_hook_scripts, read_agent_json_config, report_unreadable_agent_config,
+    install_standard_hook_scripts, is_own_hook_command, read_agent_json_config,
+    report_unreadable_agent_config, save_agent_json_config,
 };
+
+/// The LeanCTX hooks one `preToolUse` matcher may hold; a mode change swaps them.
+const CURSOR_PRE_ACTIONS: &[&str] = &[
+    "hook rewrite",
+    "hook redirect",
+    "hook deny",
+    "hook write-guard",
+];
 
 fn ensure_pretooluse_hook(
     pre: &mut Vec<serde_json::Value>,
@@ -15,10 +25,23 @@ fn ensure_pretooluse_hook(
     desired_matcher: &str,
     desired_command: &str,
 ) {
+    // Only LeanCTX's own entry is taken over: a user hook with the same matcher
+    // keeps its command and gets ours beside it.
+    let is_own = |entry: &serde_json::Value| {
+        entry
+            .get("command")
+            .and_then(|c| c.as_str())
+            .is_some_and(|c| {
+                c == desired_command
+                    || crate::hooks::is_split_hook_command(c)
+                    || is_own_hook_command(c, CURSOR_PRE_ACTIONS)
+            })
+    };
     if let Some(existing) = pre.iter_mut().find(|v| {
         v.get("matcher")
             .and_then(|m| m.as_str())
             .is_some_and(|m| matcher_variants.contains(&m))
+            && is_own(v)
     }) {
         if let Some(obj) = existing.as_object_mut() {
             obj.insert(
@@ -302,39 +325,19 @@ pub(crate) fn install_cursor_deny_hook(_global: bool) {
     let deny_cmd = crate::hooks::hook_shell_command(&binary, "deny");
 
     let hooks_json = home.join(".cursor").join("hooks.json");
-    let mut existing = match read_agent_json_config(&hooks_json, "cursor") {
-        Ok(existing) => existing,
+    let before = match read_agent_json_config(&hooks_json, "cursor") {
+        Ok(before) => before,
         Err(error) => return report_unreadable_agent_config("Cursor", &error),
     };
+    let mut existing = before.clone();
 
-    if !existing.is_object() {
-        existing = serde_json::json!({});
+    if let Some(root) = existing.as_object_mut() {
+        root.insert("version".to_string(), serde_json::json!(1));
     }
-
-    let root = existing
-        .as_object_mut()
-        .expect("existing normalized to JSON object above");
-    root.insert("version".to_string(), serde_json::json!(1));
-
-    let hooks = root
-        .entry("hooks".to_string())
-        .or_insert_with(|| serde_json::json!({}));
-    if !hooks.is_object() {
-        *hooks = serde_json::json!({});
-    }
-    let hooks_obj = hooks
-        .as_object_mut()
-        .expect("hooks normalized to JSON object above");
-
-    let pre = hooks_obj
-        .entry("preToolUse".to_string())
-        .or_insert_with(|| serde_json::json!([]));
-    if !pre.is_array() {
-        *pre = serde_json::json!([]);
-    }
-    let pre_arr = pre
-        .as_array_mut()
-        .expect("preToolUse normalized to JSON array above");
+    let Some(hooks_obj) = hooks_object(&mut existing) else {
+        return;
+    };
+    let pre_arr = event_array(hooks_obj, "preToolUse");
 
     // Read: redirect with smart compression (auto mode). Safe because
     // StrReplace does NOT fire Read PreToolUse (edit-probe PoC 2026-07).
@@ -359,10 +362,8 @@ pub(crate) fn install_cursor_deny_hook(_global: bool) {
         &deny_cmd,
     );
 
-    let formatted = serde_json::to_string_pretty(&existing).unwrap_or_default();
-    write_file(&hooks_json, &formatted);
-
-    if !mcp_server_quiet_mode() {
+    let saved = save_agent_json_config("Cursor", "cursor", &hooks_json, &before, &existing);
+    if saved.is_some() && !mcp_server_quiet_mode() {
         eprintln!("  \x1b[32m✓\x1b[0m Cursor deny hook installed (Replace mode)");
     }
 }
@@ -373,22 +374,17 @@ pub(crate) fn install_cursor_hook_config(home: &std::path::Path) {
     let redirect_cmd = crate::hooks::hook_shell_command(&binary, "redirect");
 
     let hooks_json = home.join(".cursor").join("hooks.json");
-    let mut existing = match read_agent_json_config(&hooks_json, "cursor") {
-        Ok(existing) => existing,
+    let before = match read_agent_json_config(&hooks_json, "cursor") {
+        Ok(before) => before,
         Err(error) => return report_unreadable_agent_config("Cursor", &error),
     };
-
-    if !existing.is_object() {
-        existing = serde_json::json!({});
-    }
+    let mut existing = before.clone();
 
     // Merge-based: preserve other hooks/plugins. Only upsert lean-ctx entries.
     merge_cursor_hooks(&mut existing, &rewrite_cmd, &redirect_cmd);
 
-    let formatted = serde_json::to_string_pretty(&existing).unwrap_or_default();
-    write_file(&hooks_json, &formatted);
-
-    if !mcp_server_quiet_mode() {
+    let saved = save_agent_json_config("Cursor", "cursor", &hooks_json, &before, &existing);
+    if saved.is_some() && !mcp_server_quiet_mode() {
         eprintln!("Installed Cursor hooks at {}", hooks_json.display());
     }
 }
@@ -422,7 +418,7 @@ mod tests {
             "version": 1,
             "hooks": {
                 "preToolUse": [
-                    { "matcher": "Shell", "command": "/old/bin hook rewrite" },
+                    { "matcher": "Shell", "command": "/old/lean-ctx hook rewrite" },
                     { "matcher": "Other", "command": "do-something" }
                 ],
                 "postToolUse": [
@@ -469,7 +465,7 @@ mod tests {
             "version": 1,
             "hooks": {
                 "preToolUse": [
-                    { "matcher": "Grep", "command": "/old/bin hook redirect" }
+                    { "matcher": "Grep", "command": "/old/lean-ctx hook redirect" }
                 ]
             }
         });

@@ -82,7 +82,7 @@ pub fn write_config_with_options_and_rule_steering(
         ConfigType::GooseYaml => write_goose_yaml(target, binary, opts),
         ConfigType::GeminiSettings => write_gemini_settings(target, binary, opts),
         ConfigType::QoderSettings => write_qoder_settings(target, binary, opts),
-        ConfigType::AugmentVsCode => write_augment_vscode(target, binary, opts),
+        ConfigType::AugmentVsCode => write_augment_vscode(target, binary),
         ConfigType::OpenClaw => write_openclaw_config(target, binary, opts),
         ConfigType::VibeToml => write_vibe_toml(target, binary, opts),
         ConfigType::CommandCode => {

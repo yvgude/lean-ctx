@@ -20,6 +20,7 @@ mod admission;
 mod driver;
 pub(crate) mod enterprise_headers;
 mod headers;
+pub(crate) mod model_rule;
 mod origin_gate;
 mod prepare;
 pub mod trace_id;
@@ -59,6 +60,8 @@ const OCLA_BUDGET_SCOPE_HEADER: &str = "x-ocla-budget-scope";
 const ESTIMATED_CHARS_PER_TOKEN: u64 = 4;
 /// The serving provider is not in the Cloud policy's `allowed_providers`.
 const PROVIDER_NOT_ALLOWED: &str = "destination.provider_not_allowed";
+/// The request has no valid form for the target its model alias names.
+pub(crate) const ROUTE_UNAVAILABLE: &str = "destination.route_unavailable";
 /// The installed Cloud policy cannot be trusted; nothing leaves.
 const PROVIDER_POLICY_UNAVAILABLE: &str = "destination.provider_policy_unavailable";
 
@@ -448,7 +451,8 @@ async fn prepare_upstream_request(
     } = admitted;
     // Operator aliases: may rewrite `model` in the parsed body (before
     // compression, so exactly one serialization) and re-target the upstream.
-    // Fail-open: any miss routes nothing. An org policy may exempt specific
+    // A model that is no alias routes nothing; an alias without a usable
+    // target is refused below. An org policy may exempt specific
     // projects from alias rewrites that change the model (#25).
     let routing_rules = lean_ctx::core::config::Config::load().proxy.routing.clone();
     #[cfg(feature = "enterprise")]
@@ -490,21 +494,24 @@ async fn prepare_upstream_request(
     );
     // The alias decision depends on the requested model alone; taking it on a
     // model-only probe names the expected destination without reading content.
-    let expected_route = original_parsed
-        .as_ref()
-        .and_then(|doc| doc.get("model"))
-        .and_then(|model| {
-            let mut probe = serde_json::json!({ "model": model });
-            route_upstreams.as_ref().and_then(|up| {
-                super::routing::route_request(
-                    &mut probe,
-                    provider_label,
-                    up,
-                    &routing_rules,
-                    xlat_ok,
-                )
-            })
-        });
+    let expected_route = match (original_parsed.as_ref(), route_upstreams.as_ref()) {
+        (Some(doc), Some(up)) => {
+            super::routing::probe_document(doc, provider_label, up, &routing_rules, xlat_ok)
+        }
+        _ => Ok(None),
+    };
+    // The operator named another destination for this model and it cannot take
+    // the request: nothing leaves, instead of going to the default provider.
+    let Ok(expected_route) = expected_route else {
+        let refusal = admitted::GatewayRefusal::withheld(ROUTE_UNAVAILABLE);
+        tracing::warn!("lean-ctx proxy: {}", refusal.message());
+        return Ok(admission::refused(
+            &refusal,
+            provider_label,
+            caller_bytes,
+            &trace_id,
+        ));
+    };
     let leaving = admission::Leaving {
         provider: provider_label,
         upstream_base,
@@ -635,7 +642,10 @@ async fn prepare_upstream_request(
 
     let route_hook = |parsed: &mut serde_json::Value| {
         route_upstreams.as_ref().and_then(|up| {
+            // An unroutable alias was refused above.
             super::routing::route_request(parsed, provider_label, up, &routing_rules, xlat_ok)
+                .ok()
+                .flatten()
         })
     };
     let headroom_compatible = is_headroom_compressed(&parts);
@@ -694,19 +704,53 @@ async fn prepare_upstream_request(
         // Safe mode is deliberately fail-closed for cache safety: resend exactly
         // the admitted form of what the caller supplied instead of allowing a
         // cache-busting rewrite. The caller's unadmitted bytes are gone.
-        prepared.body = raw_body_bytes.to_vec();
-        prepared.parsed = original_parsed.clone();
+        // The alias is the caller's destination, not a rewrite: it stays, with
+        // the model name and wire shape its target needs and nothing else.
+        let routed = prepared
+            .route
+            .as_ref()
+            .and_then(|route| prepare::body_for_route(original_parsed.as_ref()?, route));
+        if let Some(routed) = routed {
+            let logical =
+                serde_json::to_vec(&routed).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            prepared.body = prepare::encode_request_body(&parts, logical)?;
+            prepared.parsed = Some(routed);
+        } else {
+            prepared.body = raw_body_bytes.to_vec();
+            prepared.parsed = original_parsed.clone();
+            prepared.route = None;
+        }
         prepared.original_size = raw_body_bytes.len();
         prepared.compressed_size = raw_body_bytes.len();
         prepared.compression_candidate = false;
         prepared.content_dedup_tokens_saved = 0;
-        prepared.route = None;
         body_bytes = raw_body_bytes.clone();
         pre_optimize_result = None;
         determinism_proof = original_messages.as_deref().map_or_else(
             || guard.verify(&[], &[]),
-            |before| guard.verify_forwarded(before, before, sent_prefix.as_ref()),
+            |before| {
+                let after = prepared
+                    .parsed
+                    .as_ref()
+                    .map(super::determinism_guard::cache_relevant_messages)
+                    .unwrap_or_default();
+                guard.verify_forwarded(before, &after, sent_prefix.as_ref())
+            },
         );
+    }
+    // An alias that resolved is a destination the operator chose: without it
+    // the request would go to the default provider, so nothing leaves instead.
+    if expected_route.as_ref().is_some_and(|expected| {
+        prepared.route.as_ref().map(|r| &r.upstream_base) != Some(&expected.upstream_base)
+    }) {
+        let refusal = admitted::GatewayRefusal::withheld(ROUTE_UNAVAILABLE);
+        tracing::warn!("lean-ctx proxy: {}", refusal.message());
+        return Ok(admission::refused(
+            &refusal,
+            provider_label,
+            caller_bytes,
+            &trace_id,
+        ));
     }
     if let Some(code) = super::outbound_model_policy::outbound_violation(prepared.parsed.as_ref()) {
         let refusal = admitted::GatewayRefusal::withheld(code);
@@ -729,7 +773,9 @@ async fn prepare_upstream_request(
         .unwrap_or(upstream_base);
     let provider_refusal = provider_policy_refusal(
         lean_ctx::core::policy::cloud_agents::provider_refusal(serving_base),
-    );
+    )
+    // `security.allowed_models`, on the model that is about to leave.
+    .or_else(|| model_rule::refusal(&parts, prepared.parsed.as_ref(), &prepared.body));
     if let Some((refusal, reason)) = provider_refusal {
         tracing::warn!("lean-ctx proxy: {} ({reason})", refusal.message());
         return Ok(admission::refused(
@@ -762,7 +808,7 @@ async fn prepare_upstream_request(
 
     let mut pipeline_report = None;
     let mut pipeline_changed = false;
-    // #1912: a guard revert promised the caller's exact bytes — no pipeline
+    // #1912: a guard revert promised the caller's own content — no pipeline
     // stage and no effort injection may run on top of it. #1905: neither may
     // the input-compression control arm, which is forwarded uncompressed.
     if !guard_reverted
@@ -947,6 +993,15 @@ async fn prepare_upstream_request(
             return Err(StatusCode::UNAUTHORIZED);
         }
         super::providers::inject_gateway_credential(provider, &mut parts.headers)?;
+    } else if route.as_ref().is_some_and(|r| r.upstream_base.is_some())
+        && parts
+            .extensions
+            .get::<super::providers::RegistryProviderId>()
+            .is_some_and(|entry| entry.gateway_managed_credential)
+    {
+        // The credential on the request is the gateway's own, injected for the
+        // entry the caller addressed. It never goes to another provider.
+        super::providers::strip_credential_headers(&mut parts.headers);
     }
     schedule_provider_connector(&parts, lineage.as_ref(), route.as_ref(), provider_label);
     // #895 Track B: assign output savings from the pristine parsed body; #1905

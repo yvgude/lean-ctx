@@ -30,7 +30,9 @@ impl BM25Index {
     /// reader: a resident copy another reader holds is not touched. Returns
     /// the number of chunks removed; 0 also when nothing could be saved.
     pub(super) fn evict_sources(root: &Path, gone: &BTreeSet<String>) -> usize {
-        let _write = super::persist_lock();
+        let Ok(_write) = super::persist_lock(root) else {
+            return 0;
+        };
         let Some(mut persisted) = Self::load(root) else {
             return 0;
         };

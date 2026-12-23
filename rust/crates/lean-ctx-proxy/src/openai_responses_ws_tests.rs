@@ -69,6 +69,104 @@ async fn required_receipt_failure_never_connects_to_ws_turn_upstream() {
     );
 }
 
+/// The team policy's model rule holds on the WebSocket rail and on the
+/// ChatGPT tunnel too: neither takes the shared HTTP forward path.
+#[tokio::test(flavor = "current_thread")]
+async fn a_model_outside_the_team_policy_leaves_on_no_websocket() {
+    let data = lean_ctx::core::data_dir::isolated_data_dir();
+    let _community = lean_ctx::core::policy::runtime::TestPolicyOverride::set(None);
+    crate::forward::model_rule::install_cloud_floor(
+        data.path(),
+        &serde_json::json!({"allowed_models": [["good-*"]]}),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("listener");
+    let upstream = format!("http://{}", listener.local_addr().expect("address"));
+    let (mut sink, mut messages) = mpsc::unbounded();
+    let ledger = Mutex::new(WsLedger::default());
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        forward_turn(
+            &mut sink,
+            &test_state(),
+            &upstream,
+            "/v1/responses",
+            &[],
+            serde_json::json!({"model":"bad-1","input":"hello"}),
+            &ledger,
+        ),
+    )
+    .await
+    .expect("a model refusal must not wait for upstream");
+    assert_eq!(result.termination, TurnTermination::UpstreamRejected);
+    let frame = messages.next().await.expect("error frame");
+    let frame = frame.into_text().expect("text");
+    assert!(
+        frame.contains("destination.model_not_allowed"),
+        "{}",
+        frame.as_str()
+    );
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(50), listener.accept())
+            .await
+            .is_err()
+    );
+
+    let tunnel = |message: &str| {
+        crate::forward::model_rule::passthrough_refusal(&upstream, message.as_bytes()).is_some()
+    };
+    assert!(tunnel(r#"{"type":"response.create","model":"bad-1"}"#));
+    assert!(!tunnel(r#"{"type":"response.create","model":"good-1"}"#));
+    assert!(!tunnel(r#"{"type":"ping"}"#), "no model traffic");
+}
+
+/// An alias names another target than the default upstream; this rail applies
+/// no alias, so the turn is refused before the upstream is opened.
+#[tokio::test(flavor = "current_thread")]
+async fn a_turn_for_a_model_alias_is_refused_not_sent_to_the_default_upstream() {
+    let _data = lean_ctx::core::data_dir::isolated_data_dir();
+    let _community = lean_ctx::core::policy::runtime::TestPolicyOverride::set(None);
+    let mut config = lean_ctx::core::config::Config::default();
+    config.proxy.routing.enabled = Some(true);
+    config.proxy.routing.aliases.extend([
+        ("acme/local".into(), "openai:local-model".into()),
+        ("acme/broken".into(), "no-such-provider:model".into()),
+    ]);
+    config.save().expect("config");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("listener");
+    let upstream = format!("http://{}", listener.local_addr().expect("address"));
+    for model in ["acme/local", "acme/broken"] {
+        let (mut sink, mut messages) = mpsc::unbounded();
+        let ledger = Mutex::new(WsLedger::default());
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            forward_turn(
+                &mut sink,
+                &test_state(),
+                &upstream,
+                "/v1/responses",
+                &[],
+                serde_json::json!({"model":model,"input":"hello"}),
+                &ledger,
+            ),
+        )
+        .await
+        .expect("an alias refusal must not wait for upstream");
+        assert_eq!(result.termination, TurnTermination::UpstreamRejected);
+        let frame = messages.next().await.expect("error frame");
+        let frame: Value = serde_json::from_str(&frame.into_text().expect("text")).expect("JSON");
+        assert_eq!(frame["error"]["code"], "destination.route_unavailable");
+    }
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(50), listener.accept())
+            .await
+            .is_err()
+    );
+}
+
 fn test_state() -> ProxyState {
     let (_, upstreams) = tokio::sync::watch::channel(Arc::new(lean_ctx::core::config::Upstreams {
         anthropic: "http://127.0.0.1:1".to_owned(),

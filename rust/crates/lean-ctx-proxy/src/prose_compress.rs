@@ -1,5 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Markdown-aware normalization and task-relevance filtering.
+//! Markdown-aware normalization and task-relevance filtering of tool output.
+//!
+//! This is lossy: sections can be dropped without a marker, and whitespace,
+//! HTML comments, horizontal rules and long image alt texts are normalized.
+//! Use it only where the caller adds a way back to the original, never for a
+//! conversation turn; those get
+//! [`compress_prose_patterns`](super::prose_patterns::compress_prose_patterns).
 
 use std::collections::HashSet;
 
@@ -56,7 +62,6 @@ pub struct ProseSection {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CompressionStrategy {
-    Light,
     Medium,
     Aggressive,
 }
@@ -94,17 +99,17 @@ impl ProseCompressor {
     }
 
     pub fn compress(&self, content: &str) -> ProseResult {
-        let patterned = compress_prose_patterns(content);
-        let mut result = compress_with_strategy(
-            &patterned.compressed,
-            self.task_hint.as_deref(),
-            self.strategy,
-        );
+        let mut result = compress_with_strategy(content, self.task_hint.as_deref(), self.strategy);
 
-        // The pattern pass runs before section scoring, so retain the caller's
-        // original token count for accurate end-to-end savings reporting.
-        result.original_tokens = count_tokens_for(content, COUNTING_FAMILY) as u64;
-        result.sections_removed += patterned.units_removed;
+        // After section scoring: a marker names an earlier paragraph, so that
+        // paragraph must be one that is kept.
+        let patterned = compress_prose_patterns(&result.compressed);
+        if patterned.units_removed > 0 {
+            result.compressed_tokens =
+                count_tokens_for(&patterned.compressed, COUNTING_FAMILY) as u64;
+            result.compressed = patterned.compressed;
+            result.sections_removed += patterned.units_removed;
+        }
         result
     }
 }
@@ -176,7 +181,6 @@ fn keep_section(
         | ProseSectionType::Table
         | ProseSectionType::Frontmatter => true,
         ProseSectionType::Paragraph => match strategy {
-            CompressionStrategy::Light => true,
             CompressionStrategy::Medium => section.importance >= 0.1,
             CompressionStrategy::Aggressive => {
                 has_task_keyword(&section.content, task_keywords)

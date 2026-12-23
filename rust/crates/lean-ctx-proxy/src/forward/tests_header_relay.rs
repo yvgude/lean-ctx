@@ -690,7 +690,9 @@ async fn unchanged_request_is_forwarded_byte_identical() {
 
 /// A model alias that targets a `[[proxy.providers]]` entry with `api_key_env`
 /// moves a built-in route onto the operator's key. A request that only got in
-/// through the provider-key fallback must not have that key injected.
+/// through the provider-key fallback must not have that key injected. Both
+/// hold when the determinism guard reverts the request's rewrites: the alias
+/// target stays, with its own credential.
 #[tokio::test]
 async fn routed_gateway_credential_requires_lean_ctx_token() {
     let _isolation = lean_ctx::core::data_dir::isolated_data_dir();
@@ -705,10 +707,13 @@ async fn routed_gateway_credential_requires_lean_ctx_token() {
     lean_ctx::test_env::set_var("LC_TEST_GATEWAY_HELD_KEY", "sk-gateway-held");
     let body = serde_json::json!({
         "model": "acme/fast",
-        "messages": [{"role": "user", "content": "hi"}]
+        "messages": [{"role": "user", "content": "routed gateway credential"}]
     });
 
-    for fallback_only in [true, false] {
+    for (fallback_only, reverted) in [(true, false), (false, false), (true, true), (false, true)] {
+        if reverted {
+            super::record_conflicting_turn(&body);
+        }
         let (upstream, server) = upstream_capturing_headers().await;
         let mut state = proxy_test_state("http://127.0.0.1:9");
         let (_sender, upstreams) =
@@ -757,4 +762,117 @@ async fn routed_gateway_credential_requires_lean_ctx_token() {
         }
     }
     lean_ctx::test_env::remove_var("LC_TEST_GATEWAY_HELD_KEY");
+}
+
+/// The credential the gateway injected for the entry the caller addressed (a
+/// provider key, or the Cloud instance token) stays with that entry: an alias
+/// to a provider without its own key gets the request without it. A key the
+/// caller sent on a built-in route is the caller's own and still travels.
+#[tokio::test]
+async fn an_alias_never_carries_a_gateway_credential_to_another_provider() {
+    use lean_ctx_ext::core::cloud_models::{CloudTokenSource, ModelsAdmission, ModelsRefusal};
+    struct Token;
+    impl CloudTokenSource for Token {
+        fn admit_route(&self, _fresh: bool) -> Result<ModelsAdmission, ModelsRefusal> {
+            Ok(ModelsAdmission {
+                origin: "http://127.0.0.1:9".into(),
+                token: "instance-token-fixture".to_owned().into(),
+                probe: false,
+            })
+        }
+        fn note_answer(&self, _: u16, _: Option<&str>, _: &[u8]) {}
+        fn note_passed(&self) {}
+    }
+
+    let _isolation = lean_ctx::core::data_dir::isolated_data_dir();
+    let _community = lean_ctx::core::policy::runtime::TestPolicyOverride::set(None);
+    let mut config = lean_ctx::core::config::Config::default();
+    config.proxy.routing.enabled = Some(true);
+    config
+        .proxy
+        .routing
+        .aliases
+        .insert("acme/fast".into(), "keyless:gpt-4o-mini".into());
+    config.save().unwrap();
+    lean_ctx::test_env::set_var("LC_TEST_ALIAS_SOURCE_KEY", "held-key-fixture");
+
+    for entry in ["held", "leanctx", "built-in"] {
+        let (target, server) = upstream_capturing_headers().await;
+        let provider = |id: &str, base_url: &str, key: Option<&str>| {
+            lean_ctx::core::config::ResolvedProvider {
+                id: id.into(),
+                shape: lean_ctx::core::config::WireShape::OpenAi,
+                base_url: base_url.into(),
+                api_key_env: key.map(str::to_owned),
+                aws_region: None,
+                account_ref: None,
+                region: None,
+                local: true,
+                credential: lean_ctx::core::config::CredentialSource::Configured,
+            }
+        };
+        let mut state = proxy_test_state("http://127.0.0.1:9");
+        let mut upstreams = (*state.upstream_snapshot()).clone();
+        upstreams.providers = vec![
+            provider(
+                "held",
+                "http://127.0.0.1:9",
+                Some("LC_TEST_ALIAS_SOURCE_KEY"),
+            ),
+            provider("keyless", &target, None),
+        ];
+        let (_sender, upstreams) = tokio::sync::watch::channel(Arc::new(upstreams));
+        state.upstreams = upstreams;
+        let rest = "v1/chat/completions";
+        let mut request = Request::builder()
+            .method("POST")
+            .uri(format!("/{rest}"))
+            .header(CONTENT_TYPE, "application/json")
+            .header("x-api-key", "caller-key-fixture")
+            .body(Body::from(
+                r#"{"model":"acme/fast","messages":[{"role":"user","content":"hi"}]}"#,
+            ))
+            .unwrap();
+        let response = match entry {
+            "held" => {
+                crate::providers::handler(
+                    State(state),
+                    axum::extract::Path((entry.to_owned(), rest.to_owned())),
+                    request,
+                )
+                .await
+            }
+            "leanctx" => {
+                crate::leanctx_provider::serve(state, rest, &mut request, Arc::new(Token)).await
+            }
+            _ => {
+                forward_request(
+                    State(state),
+                    request,
+                    "http://127.0.0.1:9",
+                    "/v1/chat/completions",
+                    add_test_marker,
+                    "OpenAI",
+                    &[],
+                )
+                .await
+            }
+        };
+        assert_eq!(response.unwrap().status(), StatusCode::OK, "{entry}");
+        let headers = server.await.unwrap();
+        let sent: Vec<&str> = headers
+            .lines()
+            .filter_map(|line| line.split_once(':').map(|(name, _)| name))
+            .filter(|name| {
+                ["authorization", "x-api-key", "api-key", "x-goog-api-key"].contains(name)
+            })
+            .collect();
+        let expected: &[&str] = if entry == "built-in" {
+            &["x-api-key"]
+        } else {
+            &[]
+        };
+        assert_eq!(sent, expected, "{entry}: credential headers at the target");
+    }
+    lean_ctx::test_env::remove_var("LC_TEST_ALIAS_SOURCE_KEY");
 }

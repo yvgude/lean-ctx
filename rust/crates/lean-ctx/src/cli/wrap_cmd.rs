@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Agent-specific proxy setup for `lean-ctx wrap` and `lean-ctx unwrap`.
 //!
-//! This command deliberately snapshots only files it owns before changing
-//! them.  `unwrap` can therefore restore an agent's configuration exactly as
-//! it was, instead of trying to reconstruct a user's previous endpoint.
+//! This command snapshots the files it changes and records what it wrote.
+//! `unwrap` restores a file exactly as it was while it still holds that; from
+//! a file edited since, it removes only the lean-ctx parts.
 
 use std::collections::BTreeSet;
 use std::ffi::OsString;
@@ -163,6 +163,9 @@ fn parse_port(value: &str) -> Result<u16, String> {
 #[derive(Debug, Serialize, Deserialize)]
 struct BackupManifest {
     agent: String,
+    /// The port of the last wrap. Missing in manifests of older versions.
+    #[serde(default)]
+    port: Option<u16>,
     files: Vec<BackupFile>,
 }
 
@@ -171,6 +174,10 @@ struct BackupFile {
     path: PathBuf,
     existed: bool,
     backup: Option<PathBuf>,
+    /// The [`file_state`] wrap left. `None`: not known (older versions), or
+    /// the file was edited between two wraps.
+    #[serde(default)]
+    written: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -262,18 +269,32 @@ fn wrap_agent_at_home(
 
     save_backup_manifest(args.agent, &files)
         .map_err(|error| format!("could not create backups: {error}"))?;
+    let manifest = load_backup_manifest(args.agent)
+        .and_then(|manifest| manifest.ok_or_else(|| "the manifest is missing".to_string()))
+        .map_err(|error| format!("could not read backups: {error}"))?;
+    let unedited = unedited_files(&manifest);
 
+    let applied = apply_wrap(args, home, transport);
+    // Also after a failed step: the steps before it wrote. Without the record
+    // unwrap is only more careful.
+    if let Err(error) = record_written(args.agent, args.port, manifest, &unedited) {
+        eprintln!("wrap: could not record the written files: {error}");
+    }
+    applied?;
+
+    print_wrap_success(args.agent, args.port, transport);
+    Ok(())
+}
+
+fn apply_wrap(args: &WrapArgs, home: &Path, transport: WrapTransport) -> Result<(), String> {
     configure_agent_endpoint(args.agent, args.port, home, transport)
         .map_err(|error| format!("could not configure {}: {error}", args.agent.display_name()))?;
 
     register_mcp(args.agent, home)
         .map_err(|error| format!("could not register MCP server: {error}"))?;
 
-    install_shell_exports(args.agent, args.port, home, proxy_enabled)
-        .map_err(|error| format!("could not persist environment variables: {error}"))?;
-
-    print_wrap_success(args.agent, args.port, transport);
-    Ok(())
+    install_shell_exports(args.agent, args.port, home, transport.uses_proxy())
+        .map_err(|error| format!("could not persist environment variables: {error}"))
 }
 
 fn wrap_transport(agent: WrapAgent, port: u16, home: &Path) -> Result<WrapTransport, String> {
@@ -317,7 +338,7 @@ fn classify_claude_transport(
 }
 
 fn claude_base_url(home: &Path) -> Result<Option<String>, String> {
-    let path = lean_ctx::core::editor_registry::claude_state_dir(home).join("settings.json");
+    let path = claude_settings_path(home);
     let content = match std::fs::read_to_string(&path) {
         Ok(content) if !content.trim().is_empty() => content,
         Ok(_) => return Ok(None),
@@ -344,8 +365,13 @@ fn claude_base_url(home: &Path) -> Result<Option<String>, String> {
 }
 
 fn unwrap_agent(agent: WrapAgent) -> Result<(), String> {
+    let home = dirs::home_dir().ok_or_else(|| "cannot determine the home directory".to_string())?;
+    unwrap_agent_at_home(agent, &home)
+}
+
+fn unwrap_agent_at_home(agent: WrapAgent, home: &Path) -> Result<(), String> {
     match load_backup_manifest(agent) {
-        Ok(Some(manifest)) => match restore_backup_manifest(&manifest) {
+        Ok(Some(manifest)) => match restore_backup_manifest(&manifest, agent, home) {
             Ok(()) => {
                 remove_backup_manifest(agent);
                 println!("✓ lean-ctx unwrapped {}.", agent.display_name());
@@ -360,7 +386,7 @@ fn unwrap_agent(agent: WrapAgent) -> Result<(), String> {
         Ok(None) => {
             // A manually removed manifest should not strand an integration.  This
             // fallback only removes entries that identify themselves as lean-ctx.
-            remove_owned_integration(agent)?;
+            remove_owned_integration(agent, home)?;
             println!(
                 "✓ Removed lean-ctx integration for {}.",
                 agent.display_name()
@@ -410,6 +436,15 @@ fn ensure_proxy_running(port: u16) -> Result<(), String> {
     ))
 }
 
+fn claude_settings_path(home: &Path) -> PathBuf {
+    lean_ctx::core::editor_registry::claude_state_dir(home).join("settings.json")
+}
+
+fn codex_config_path(home: &Path) -> PathBuf {
+    lean_ctx::core::home::resolve_codex_config_path()
+        .unwrap_or_else(|| home.join(".codex/config.toml"))
+}
+
 fn agent_config_paths(agent: WrapAgent, home: &Path) -> Vec<PathBuf> {
     let mut paths = Vec::new();
     let targets = lean_ctx::core::editor_registry::build_targets(home);
@@ -421,7 +456,7 @@ fn agent_config_paths(agent: WrapAgent, home: &Path) -> Vec<PathBuf> {
     );
 
     if agent == WrapAgent::Claude {
-        paths.push(lean_ctx::core::editor_registry::claude_state_dir(home).join("settings.json"));
+        paths.push(claude_settings_path(home));
     }
     paths
 }
@@ -433,15 +468,11 @@ fn configure_agent_endpoint(
     transport: WrapTransport,
 ) -> Result<(), String> {
     match (agent, transport) {
-        (WrapAgent::Claude, WrapTransport::Proxy) => {
-            let path =
-                lean_ctx::core::editor_registry::claude_state_dir(home).join("settings.json");
-            set_json_env(
-                &path,
-                "ANTHROPIC_BASE_URL",
-                &format!("http://127.0.0.1:{port}"),
-            )
-        }
+        (WrapAgent::Claude, WrapTransport::Proxy) => set_json_env(
+            &claude_settings_path(home),
+            "ANTHROPIC_BASE_URL",
+            &format!("http://127.0.0.1:{port}"),
+        ),
         (
             WrapAgent::Claude,
             WrapTransport::ClaudeSubscription {
@@ -451,11 +482,10 @@ fn configure_agent_endpoint(
             home,
             &format!("http://127.0.0.1:{port}"),
         ),
-        (WrapAgent::Codex, _) => {
-            let path = lean_ctx::core::home::resolve_codex_config_path()
-                .unwrap_or_else(|| home.join(".codex/config.toml"));
-            set_codex_base_url(&path, &format!("http://127.0.0.1:{port}/v1"))
-        }
+        (WrapAgent::Codex, _) => set_codex_base_url(
+            &codex_config_path(home),
+            &format!("http://127.0.0.1:{port}/v1"),
+        ),
         (
             WrapAgent::Claude
             | WrapAgent::Cursor
@@ -521,7 +551,7 @@ impl Drop for QuietEnvGuard {
 }
 
 fn set_json_env(path: &Path, key: &str, value: &str) -> Result<(), String> {
-    let existing = std::fs::read_to_string(path).unwrap_or_default();
+    let existing = lean_ctx::config_io::read_existing_config(path)?.unwrap_or_default();
     let mut document = if existing.trim().is_empty() {
         serde_json::json!({})
     } else {
@@ -543,16 +573,16 @@ fn set_json_env(path: &Path, key: &str, value: &str) -> Result<(), String> {
     );
 
     let rendered = serde_json::to_string_pretty(&document).map_err(|error| error.to_string())?;
-    write_config(path, &(rendered + "\n"))
+    write_config(path, &existing, &(rendered + "\n"))
 }
 
 fn set_codex_base_url(path: &Path, value: &str) -> Result<(), String> {
-    let existing = std::fs::read_to_string(path).unwrap_or_default();
+    let existing = lean_ctx::config_io::read_existing_config(path)?.unwrap_or_default();
     let mut document = existing
         .parse::<toml_edit::DocumentMut>()
         .map_err(|error| format!("{} contains invalid TOML: {error}", path.display()))?;
     document["openai_base_url"] = toml_edit::value(value);
-    write_config(path, &document.to_string())
+    write_config(path, &existing, &document.to_string())
 }
 
 fn existing_shell_profiles(home: &Path) -> Vec<PathBuf> {
@@ -578,8 +608,9 @@ fn install_shell_exports(
         crate::proxy_setup::anthropic_api_key_available(home),
     );
     if variables.is_empty() {
-        for profile in existing_shell_profiles(home) {
-            remove_marked_block(&profile, agent)?;
+        // Nothing to export: an old block that cannot go does not stop the wrap.
+        if let Err(error) = remove_marked_blocks(agent, home) {
+            eprintln!("  ! {error}");
         }
         return Ok(());
     }
@@ -594,7 +625,7 @@ fn install_shell_exports(
         let existing = std::fs::read_to_string(&profile).map_err(|error| error.to_string())?;
         let rendered = replace_marked_block(&existing, agent, &block);
         if rendered != existing {
-            write_config(&profile, &rendered)?;
+            write_config(&profile, &existing, &rendered)?;
         }
     }
     Ok(())
@@ -625,35 +656,17 @@ fn shell_markers(agent: WrapAgent) -> (String, String) {
 
 fn replace_marked_block(existing: &str, agent: WrapAgent, replacement: &str) -> String {
     let (start, end) = shell_markers(agent);
-    let Some(start_at) = existing.find(&start) else {
-        let separator = if existing.is_empty() || existing.ends_with('\n') {
-            ""
-        } else {
-            "\n"
-        };
-        return format!("{existing}{separator}{replacement}");
-    };
-    let after_start = start_at + start.len();
-    let Some(end_offset) = existing[after_start..].find(&end) else {
-        return existing.to_string();
-    };
-    let mut end_at = after_start + end_offset + end.len();
-    if existing[end_at..].starts_with('\n') {
-        end_at += 1;
-    }
-    format!(
-        "{}{}{}",
-        &existing[..start_at],
-        replacement,
-        &existing[end_at..]
-    )
+    lean_ctx::marked_block::upsert_in_place(existing, &start, &end, replacement)
 }
 
-fn write_config(path: &Path, content: &str) -> Result<(), String> {
+/// Writes `content`, made from the text `base` that the caller read (`""` when
+/// the file is missing). Refused when the file no longer holds `base`.
+fn write_config(path: &Path, base: &str, content: &str) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     }
-    lean_ctx::config_io::write_atomic_with_backup(path, content)
+    let base = (!base.is_empty() || path.exists()).then_some(base);
+    lean_ctx::config_io::write_edited_keep_mode(path, base, content).map(|_| ())
 }
 
 fn backup_root() -> Result<PathBuf, String> {
@@ -689,12 +702,15 @@ fn save_backup_manifest(agent: WrapAgent, paths: &BTreeSet<PathBuf>) -> Result<(
         files.push(BackupFile {
             path: path.clone(),
             existed,
+            // Of the copy: an edit after it is not taken for the original.
+            written: Some(file_state(backup.as_deref().unwrap_or(path))?),
             backup,
         });
     }
 
     let manifest = BackupManifest {
         agent: agent.as_str().to_string(),
+        port: None,
         files,
     };
     let rendered = serde_json::to_string_pretty(&manifest).map_err(|error| error.to_string())?;
@@ -712,24 +728,236 @@ fn load_backup_manifest(agent: WrapAgent) -> Result<Option<BackupManifest>, Stri
         .map_err(|error| format!("invalid backup manifest: {error}"))
 }
 
-fn restore_backup_manifest(manifest: &BackupManifest) -> Result<(), String> {
+/// What `path` holds now, comparable with [`BackupFile::written`].
+fn file_state(path: &Path) -> Result<String, String> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(blake3::hash(&bytes).to_hex().to_string()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok("absent".to_string()),
+        Err(error) => Err(format!("read {}: {error}", path.display())),
+    }
+}
+
+/// Whether each file still is as the snapshot or the last wrap left it. Taken
+/// before a wrap writes: what someone else changed is never recorded as ours.
+fn unedited_files(manifest: &BackupManifest) -> Vec<bool> {
+    manifest
+        .files
+        .iter()
+        .map(|file| file.written.is_some() && file_state(&file.path).ok() == file.written)
+        .collect()
+}
+
+/// Records what wrap wrote, so that unwrap can tell it from later edits.
+fn record_written(
+    agent: WrapAgent,
+    port: u16,
+    mut manifest: BackupManifest,
+    unedited: &[bool],
+) -> Result<(), String> {
+    manifest.port = Some(port);
+    for (file, unedited) in manifest.files.iter_mut().zip(unedited) {
+        file.written = unedited.then(|| file_state(&file.path).ok()).flatten();
+    }
+    let rendered = serde_json::to_string_pretty(&manifest).map_err(|error| error.to_string())?;
+    lean_ctx::config_io::write_atomic(&manifest_path(agent)?, &rendered)
+}
+
+/// Undoes wrap in every file. One that fails does not stop the others; the
+/// first error is returned and the caller keeps the snapshots.
+fn restore_backup_manifest(
+    manifest: &BackupManifest,
+    agent: WrapAgent,
+    home: &Path,
+) -> Result<(), String> {
+    let port = manifest
+        .port
+        .unwrap_or_else(crate::proxy_setup::default_port);
+    let mut result = Ok(());
     for file in &manifest.files {
-        if file.existed {
-            let backup = file
+        result = result.and(restore_file(file, agent, port, home));
+    }
+    result
+}
+
+fn restore_file(file: &BackupFile, agent: WrapAgent, port: u16, home: &Path) -> Result<(), String> {
+    let path = &file.path;
+    let snapshot = if file.existed {
+        let backup = file
+            .backup
+            .as_ref()
+            .ok_or_else(|| format!("missing backup record for {}", path.display()))?;
+        Some(
+            std::fs::read(backup)
+                .map_err(|error| format!("read backup of {}: {error}", path.display()))?,
+        )
+    } else {
+        None
+    };
+    let current = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        // Deleted since, or never there.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(format!("read {}: {error}", path.display())),
+    };
+    if snapshot.as_ref() == Some(&current) {
+        return Ok(());
+    }
+    let current = match String::from_utf8(current) {
+        Ok(text) => text,
+        // Wrap edits text only: without our name in it, nothing here is ours.
+        Err(error) if !String::from_utf8_lossy(error.as_bytes()).contains("lean-ctx") => {
+            return Ok(());
+        }
+        Err(error) => return Err(format!("{}: {error}", path.display())),
+    };
+    let snapshot = snapshot
+        .map(String::from_utf8)
+        .transpose()
+        .map_err(|error| format!("backup of {}: {error}", path.display()))?;
+
+    // Snapshots of older versions carry no record: treated as edited.
+    let ours = blake3::hash(current.as_bytes()).to_hex();
+    if file.written.as_deref() == Some(ours.as_str()) {
+        return if let Some(snapshot) = snapshot {
+            lean_ctx::config_io::write_edited_keep_mode(path, Some(&current), &snapshot)?;
+            if let Some(mode) = file
                 .backup
                 .as_ref()
-                .ok_or_else(|| format!("missing backup record for {}", file.path.display()))?;
-            if let Some(parent) = file.path.parent() {
-                std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+                .and_then(|backup| std::fs::metadata(backup).ok())
+            {
+                std::fs::set_permissions(path, mode.permissions())
+                    .map_err(|error| format!("restore {}: {error}", path.display()))?;
             }
-            std::fs::copy(backup, &file.path)
-                .map_err(|error| format!("restore {}: {error}", file.path.display()))?;
-        } else if file.path.exists() {
-            std::fs::remove_file(&file.path)
-                .map_err(|error| format!("remove {}: {error}", file.path.display()))?;
+            Ok(())
+        } else {
+            // Wrap wrote through a link of the user: the link stays theirs.
+            let created = lean_ctx::core::pathutil::safe_canonicalize_or_self(path);
+            lean_ctx::config_io::remove_edited(&created, &current).map(|_| ())
+        };
+    }
+
+    let snapshot = snapshot.unwrap_or_default();
+    let targets = lean_ctx::core::editor_registry::build_targets(home);
+    if !had_mcp_entry(&snapshot)
+        && let Some(target) = targets
+            .iter()
+            .find(|target| target.agent_key == agent.as_str() && target.config_path == *path)
+    {
+        remove_mcp_entry(target)?;
+    }
+    if existing_shell_profiles(home).contains(path) {
+        remove_marked_block(path, agent)?;
+    }
+    restore_endpoint(path, agent, port, home, &snapshot)?;
+    println!(
+        "  {} changed since wrap: only the lean-ctx parts were removed.",
+        path.display()
+    );
+    Ok(())
+}
+
+/// Whether the user had registered lean-ctx themselves before wrap. The name
+/// alone (a project path, a comment) is no entry.
+fn had_mcp_entry(snapshot: &str) -> bool {
+    if let Ok(toml) = snapshot.parse::<toml_edit::DocumentMut>() {
+        return toml
+            .get("mcp_servers")
+            .and_then(|servers| servers.get("lean-ctx"))
+            .is_some();
+    }
+    crate::doctor::has_lean_ctx_mcp_entry(snapshot)
+}
+
+/// Gives the endpoint its value from `snapshot` back, if it still is the one
+/// wrap set.
+fn restore_endpoint(
+    path: &Path,
+    agent: WrapAgent,
+    port: u16,
+    home: &Path,
+    snapshot: &str,
+) -> Result<(), String> {
+    let proxy = format!("http://127.0.0.1:{port}");
+    let Some(current) = lean_ctx::config_io::read_existing_config(path)? else {
+        return Ok(());
+    };
+    let updated = match agent {
+        WrapAgent::Claude if *path == claude_settings_path(home) => {
+            without_claude_endpoint(&current, &proxy, snapshot)
+        }
+        WrapAgent::Codex if *path == codex_config_path(home) => {
+            without_codex_endpoint(&current, &format!("{proxy}/v1"), snapshot)
+        }
+        _ => return Ok(()),
+    }
+    .map_err(|error| format!("{}: {error}", path.display()))?;
+    match updated {
+        Some(updated) => write_config(path, &current, &updated),
+        None => Ok(()),
+    }
+}
+
+/// `None`: the endpoint is not `owned`, nothing to do.
+fn without_claude_endpoint(
+    current: &str,
+    owned: &str,
+    snapshot: &str,
+) -> Result<Option<String>, String> {
+    const KEY: &str = "ANTHROPIC_BASE_URL";
+    if current.trim().is_empty() {
+        return Ok(None);
+    }
+    let mut document = lean_ctx::core::jsonc::parse_jsonc(current)
+        .map_err(|error| format!("contains invalid JSON: {error}"))?;
+    let Some(env) = document
+        .get_mut("env")
+        .and_then(serde_json::Value::as_object_mut)
+    else {
+        return Ok(None);
+    };
+    if env.get(KEY).and_then(serde_json::Value::as_str) != Some(owned) {
+        return Ok(None);
+    }
+    let before = lean_ctx::core::jsonc::parse_jsonc(snapshot).unwrap_or_default();
+    match before.get("env").and_then(|env| env.get(KEY)) {
+        Some(value) => {
+            env.insert(KEY.to_string(), value.clone());
+        }
+        None => {
+            env.remove(KEY);
         }
     }
-    Ok(())
+    if env.is_empty() && before.get("env").is_none() {
+        document.as_object_mut().map(|object| object.remove("env"));
+    }
+    serde_json::to_string_pretty(&document)
+        .map(|rendered| Some(rendered + "\n"))
+        .map_err(|error| error.to_string())
+}
+
+/// See [`without_claude_endpoint`].
+fn without_codex_endpoint(
+    current: &str,
+    owned: &str,
+    snapshot: &str,
+) -> Result<Option<String>, String> {
+    const KEY: &str = "openai_base_url";
+    let mut document = current
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(|error| format!("contains invalid TOML: {error}"))?;
+    if document.get(KEY).and_then(toml_edit::Item::as_str) != Some(owned) {
+        return Ok(None);
+    }
+    let before = snapshot
+        .parse::<toml_edit::DocumentMut>()
+        .unwrap_or_default();
+    match before.get(KEY) {
+        Some(value) => document[KEY] = value.clone(),
+        None => {
+            document.remove(KEY);
+        }
+    }
+    Ok(Some(document.to_string()))
 }
 
 fn remove_backup_manifest(agent: WrapAgent) {
@@ -738,47 +966,59 @@ fn remove_backup_manifest(agent: WrapAgent) {
     }
 }
 
-fn remove_owned_integration(agent: WrapAgent) -> Result<(), String> {
-    let Some(home) = dirs::home_dir() else {
-        return Err("cannot determine the home directory".to_string());
-    };
-    let targets = lean_ctx::core::editor_registry::build_targets(&home);
+fn remove_mcp_entry(target: &lean_ctx::core::editor_registry::EditorTarget) -> Result<(), String> {
+    lean_ctx::core::editor_registry::remove_lean_ctx_server(
+        target,
+        lean_ctx::core::editor_registry::WriteOptions {
+            overwrite_invalid: false,
+        },
+    )
+    .map(|_| ())
+}
+
+fn remove_owned_integration(agent: WrapAgent, home: &Path) -> Result<(), String> {
+    let targets = lean_ctx::core::editor_registry::build_targets(home);
     if let Some(target) = targets
         .iter()
         .find(|target| target.agent_key == agent.as_str())
     {
-        lean_ctx::core::editor_registry::remove_lean_ctx_server(
-            target,
-            lean_ctx::core::editor_registry::WriteOptions {
-                overwrite_invalid: false,
-            },
-        )?;
+        remove_mcp_entry(target)?;
     }
 
-    for profile in existing_shell_profiles(&home) {
-        remove_marked_block(&profile, agent)?;
+    remove_marked_blocks(agent, home)
+}
+
+/// Cleans every shell profile, also when one of them fails.
+fn remove_marked_blocks(agent: WrapAgent, home: &Path) -> Result<(), String> {
+    let errors: Vec<String> = existing_shell_profiles(home)
+        .iter()
+        .filter_map(|profile| remove_marked_block(profile, agent).err())
+        .collect();
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("; "))
     }
-    Ok(())
 }
 
 fn remove_marked_block(path: &Path, agent: WrapAgent) -> Result<(), String> {
     let existing = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
     let (start, end) = shell_markers(agent);
-    let Some(start_at) = existing.find(&start) else {
-        return Ok(());
-    };
-    let after_start = start_at + start.len();
-    let Some(end_offset) = existing[after_start..].find(&end) else {
-        return Ok(());
-    };
-    let mut end_at = after_start + end_offset + end.len();
-    if existing[end_at..].starts_with('\n') {
-        end_at += 1;
+    let cleaned = lean_ctx::marked_block::remove_blocks_where(
+        &existing,
+        |line| line == start,
+        |line| line == end,
+    );
+    if cleaned != existing {
+        write_config(path, &existing, &cleaned)?;
     }
-    write_config(
-        path,
-        &format!("{}{}", &existing[..start_at], &existing[end_at..]),
-    )
+    if lean_ctx::marked_block::contains_marker_line(&cleaned, &start) {
+        return Err(format!(
+            "{} has the line `{start}` without `{end}`; remove that block by hand",
+            path.display()
+        ));
+    }
+    Ok(())
 }
 
 fn print_wrap_success(agent: WrapAgent, port: u16, transport: WrapTransport) {
@@ -834,12 +1074,14 @@ fn print_help() {
     print_usage();
     println!("\nRegisters lean-ctx MCP and configures a compatible local proxy route.");
     println!("Claude Pro/Max OAuth stays direct; its MCP and shell paths remain available.");
-    println!("`--unwrap` restores the pre-wrap configuration.");
+    println!("`--unwrap` restores the pre-wrap configuration; files you edited since");
+    println!("keep your edits and lose only the lean-ctx parts.");
 }
 
 fn print_unwrap_help() {
     print_unwrap_usage();
-    println!("\nRestores the configuration backed up by `lean-ctx wrap`.");
+    println!("\nRestores the configuration backed up by `lean-ctx wrap`. Files you edited");
+    println!("since keep your edits and lose only the lean-ctx parts.");
 }
 
 #[cfg(test)]
@@ -1100,6 +1342,67 @@ mod tests {
         assert_eq!(error, "proxy startup failed");
         assert_eq!(std::fs::read_to_string(profile).unwrap(), "export KEEP=1\n");
         assert!(!home.path().join(".codex/config.toml").exists());
+    }
+
+    /// Unwrap copied the snapshot over the whole file and lost every later edit.
+    #[test]
+    fn unwrap_keeps_edits_made_since_wrap() {
+        for recorded in [true, false] {
+            let _data = lean_ctx::core::data_dir::isolated_data_dir();
+            let home = tempfile::tempdir().unwrap();
+            let home = home.path();
+            let codex_home = home.join(".codex");
+            let _codex =
+                lean_ctx::test_env::EnvVarGuard::set("CODEX_HOME", codex_home.to_str().unwrap());
+            // An older version's manifest has no port either.
+            let _port = lean_ctx::test_env::EnvVarGuard::set("LEAN_CTX_PROXY_PORT", "9340");
+            let config = codex_home.join("config.toml");
+            let (zshrc, bashrc) = (home.join(".zshrc"), home.join(".bashrc"));
+            std::fs::create_dir_all(&codex_home).unwrap();
+            std::fs::write(
+                &config,
+                "# not the lean-ctx entry\nopenai_base_url = \"https://corp.example\"\n",
+            )
+            .unwrap();
+            std::fs::write(&zshrc, "export KEEP=1\n").unwrap();
+            std::fs::write(&bashrc, "export KEEP=2").unwrap();
+
+            let parsed = WrapArgs {
+                agent: WrapAgent::Codex,
+                port: 9340,
+                unwrap: false,
+            };
+            wrap_agent_at_home(&parsed, home, |_| Ok(())).unwrap();
+            let read = |path: &Path| std::fs::read_to_string(path).unwrap();
+            assert!(read(&config).contains("127.0.0.1:9340"));
+            assert!(read(&bashrc).contains("lean-ctx wrap"));
+
+            std::fs::write(&config, format!("theirs = true\n{}", read(&config))).unwrap();
+            std::fs::write(&zshrc, format!("{}alias later=1\n", read(&zshrc))).unwrap();
+            // A second wrap must not take these edits for its own output.
+            wrap_agent_at_home(&parsed, home, |_| Ok(())).unwrap();
+            if !recorded {
+                let path = manifest_path(WrapAgent::Codex).unwrap();
+                let mut manifest: serde_json::Value = serde_json::from_str(&read(&path)).unwrap();
+                manifest.as_object_mut().unwrap().remove("port");
+                for file in manifest["files"].as_array_mut().unwrap() {
+                    file.as_object_mut().unwrap().remove("written");
+                }
+                std::fs::write(&path, manifest.to_string()).unwrap();
+            }
+
+            unwrap_agent_at_home(WrapAgent::Codex, home).unwrap();
+
+            let config = read(&config);
+            assert!(config.contains("theirs = true"), "{config}");
+            assert!(config.contains("https://corp.example"), "{config}");
+            assert!(!config.contains("127.0.0.1"), "{config}");
+            assert!(!config.contains("mcp_servers.lean-ctx"), "{config}");
+            assert_eq!(read(&zshrc), "export KEEP=1\nalias later=1\n");
+            // Untouched since: byte for byte as before, if wrap recorded that.
+            let separator = if recorded { "" } else { "\n" };
+            assert_eq!(read(&bashrc), format!("export KEEP=2{separator}"));
+        }
     }
 
     #[test]

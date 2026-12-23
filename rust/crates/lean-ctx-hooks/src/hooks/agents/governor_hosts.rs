@@ -22,6 +22,11 @@
 
 use std::path::{Path, PathBuf};
 
+use super::shared::{
+    read_agent_json_config, read_agent_text_config, report_unreadable_agent_config,
+    write_agent_config, write_agent_json_config,
+};
+
 /// What a host's hooks let the governor do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GovernorClass {
@@ -127,7 +132,13 @@ pub(crate) fn rules_block(class: GovernorClass, start: &str, end: &str) -> Strin
 /// Replace every managed block in `path` with the governor block (the
 /// single-channel invariant: one LeanCTX block per rules file).
 pub(super) fn upsert_rules_block(path: &Path, start: &str, end: &str, class: GovernorClass) {
-    let existing = std::fs::read_to_string(path).unwrap_or_default();
+    let existing = match read_agent_text_config(path) {
+        Ok(existing) => existing,
+        Err(error) => {
+            report_unreadable_agent_config("Agent", &error);
+            return;
+        }
+    };
     let cleaned = super::shared::remove_managed_md_blocks(&existing, start, end);
     let cleaned = cleaned.trim();
     let block = rules_block(class, start, end);
@@ -136,11 +147,8 @@ pub(super) fn upsert_rules_block(path: &Path, start: &str, end: &str, class: Gov
     } else {
         format!("{cleaned}\n\n{block}\n")
     };
-    if updated != existing {
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        super::super::write_file(path, &updated);
+    if let Err(error) = write_agent_config(path, &existing, &updated) {
+        report_unreadable_agent_config("Agent", &error);
     }
 }
 
@@ -156,8 +164,8 @@ pub(super) fn remove_rules_block(path: &Path, start: &str, end: &str) {
     let cleaned = cleaned.trim();
     if cleaned.is_empty() {
         let _ = std::fs::remove_file(path);
-    } else {
-        super::super::write_file(path, &format!("{cleaned}\n"));
+    } else if let Err(error) = write_agent_config(path, &existing, &format!("{cleaned}\n")) {
+        report_unreadable_agent_config("Agent", &error);
     }
 }
 
@@ -166,30 +174,21 @@ pub(super) fn remove_rules_block(path: &Path, start: &str, end: &str) {
 pub(super) use lean_ctx::core::governor_hosts::{has_group_hook, load_json};
 
 /// Parse a config the install must not clobber: `None` when it exists but
-/// is not a JSON object (the step then leaves it untouched).
+/// cannot be read or is not a JSON object (the step then leaves it untouched).
 pub(super) fn load_json_strict(path: &Path) -> Option<serde_json::Value> {
-    match std::fs::read_to_string(path) {
-        Ok(c) if !c.trim().is_empty() => lean_ctx::core::jsonc::parse_jsonc(&c)
-            .ok()
-            .filter(serde_json::Value::is_object),
-        _ => Some(serde_json::json!({})),
-    }
+    read_agent_json_config(path, "")
+        .map_err(|error| report_unreadable_agent_config("Agent", &error))
+        .ok()
 }
 
 pub(super) fn save_if_changed(path: &Path, before: &serde_json::Value, value: &serde_json::Value) {
-    if before == value {
-        return;
+    if let Err(error) = write_agent_json_config(path, "", before, value) {
+        report_unreadable_agent_config("Agent", &error);
     }
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    super::super::write_file(
-        path,
-        &serde_json::to_string_pretty(value).unwrap_or_default(),
-    );
 }
 
-/// `root.hooks` as an object (created when missing or malformed).
+/// `root.hooks` as an object (created when missing or malformed; the JSON
+/// writer then refuses a malformed one, so the user's value stays).
 pub(super) fn hooks_object(
     root: &mut serde_json::Value,
 ) -> Option<&mut serde_json::Map<String, serde_json::Value>> {
@@ -332,7 +331,7 @@ pub(super) fn remove_mcp_entry(
 }
 
 #[cfg(test)]
-pub(super) mod test_support {
+pub(in crate::hooks) mod test_support {
     /// Isolated data dir (holds the env lock), a stable hook binary and an
     /// isolated `HOME`, so rendered commands read `lean-ctx hook …` and no
     /// real host config is ever touched.

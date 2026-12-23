@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 use std::time::Instant;
 
-use crate::prose_patterns::remove_seen_instruction_lines;
+use crate::prose_patterns::{SeenParagraphs, compress_prose_patterns, elide_seen_instructions};
 use axum::http::HeaderValue;
 use serde_json::Value;
-use std::collections::HashSet;
 
 use crate::{
     compress::gate,
@@ -12,7 +11,6 @@ use crate::{
     determinism_guard,
     live_zone::{compress_live_only, detect_live_zone},
     pre_optimize::classify_task,
-    prose_compress::{CompressionStrategy, ProseCompressor},
 };
 use lean_ctx::core::{
     adaptive_policy::select_policy,
@@ -118,21 +116,6 @@ impl CompressionPipeline {
         let policy = select_policy(task_class);
         stages_run.push(stage_report("adaptive_policy", true, 0, policy_started));
 
-        let prose_started = Instant::now();
-        let prose_saved = if config.enable_prose {
-            let before = messages_tokens(&live_messages);
-            compress_live_prose(&mut live_messages, task_class, context_advice);
-            before.saturating_sub(messages_tokens(&live_messages))
-        } else {
-            0
-        };
-        stages_run.push(stage_report(
-            "prose",
-            config.enable_prose,
-            prose_saved,
-            prose_started,
-        ));
-
         let tool_started = Instant::now();
         let tool_saved = if config.enable_prose {
             let before = messages_tokens(&live_messages);
@@ -146,6 +129,23 @@ impl CompressionPipeline {
             config.enable_prose,
             tool_saved,
             tool_started,
+        ));
+
+        // After the stage that may cut any text: a marker names an earlier
+        // paragraph, which must leave exactly as it was read here.
+        let prose_started = Instant::now();
+        let prose_saved = if config.enable_prose {
+            let before = messages_tokens(&live_messages);
+            compress_live_prose(&mut live_messages, context_advice);
+            before.saturating_sub(messages_tokens(&live_messages))
+        } else {
+            0
+        };
+        stages_run.push(stage_report(
+            "prose",
+            config.enable_prose,
+            prose_saved,
+            prose_started,
         ));
 
         // Dedup runs after every stage that rewrites tool output: its references
@@ -266,12 +266,8 @@ fn task_class(messages: &[Value]) -> &'static str {
     classify_task(text)
 }
 
-fn compress_live_prose(
-    messages: &mut [Value],
-    task_class: &str,
-    context_advice: Option<&ContextAdvice>,
-) {
-    let mut seen_instruction_lines = HashSet::new();
+fn compress_live_prose(messages: &mut [Value], context_advice: Option<&ContextAdvice>) {
+    let mut seen_instructions = SeenParagraphs::default();
     for message in messages {
         if message.get("role").and_then(Value::as_str) == Some("tool") {
             continue;
@@ -289,13 +285,13 @@ fn compress_live_prose(
             continue;
         };
 
-        // Both steps drop text (lines an earlier turn carried in another
-        // spelling, near-duplicate and explanatory sentences): they are one
-        // change of the block and pass the shared gate once. Under
-        // protection the block changes only with a recovery copy bound to
-        // its lineage; a turn the host wrote has none and stays whole.
+        // Both steps replace a paragraph by a marker that names an identical
+        // earlier one: they are one change of the block and pass the shared
+        // gate once. Under protection the block changes only with a recovery
+        // copy bound to its lineage; a turn the host wrote has none and stays
+        // whole.
         match content {
-            Value::String(text) => gate::rewrite(text, |text| compress_text(text, task_class)),
+            Value::String(text) => gate::rewrite(text, |text| elide_repeats(text, None)),
             Value::Array(blocks) => {
                 for block in blocks {
                     let Some(block) = block.as_object_mut() else {
@@ -304,8 +300,7 @@ fn compress_live_prose(
                     if block.get("type").and_then(Value::as_str) == Some("text") {
                         if let Some(Value::String(text)) = block.get_mut("text") {
                             gate::rewrite(text, |text| {
-                                remove_seen_instruction_lines(text, &mut seen_instruction_lines);
-                                compress_text(text, task_class);
+                                elide_repeats(text, Some(&mut seen_instructions));
                             });
                         }
                     }
@@ -316,24 +311,23 @@ fn compress_live_prose(
     }
 }
 
-/// Compress one conversation turn.
+/// Replace repeated paragraphs of one conversation turn by markers, if that
+/// saves tokens.
 ///
-/// #1789: this deliberately pins the strategy to [`CompressionStrategy::Light`]
-/// instead of letting `ProseCompressor::new` infer `Aggressive` from the
-/// presence of a task hint. `Aggressive` *drops* whole sections that carry no
-/// task/technical keyword — sound for a document, where the surviving sections
-/// still carry the content, but a chat turn is a single paragraph, so dropping
-/// its only section deletes the message. `Light` keeps every section and still
-/// applies the lossless pattern pass, which is the only squeeze a conversation
-/// turn may safely receive. Tool output keeps its section-dropping compressor
-/// in the `tool_results` stage, where whole-message deletion is impossible.
-fn compress_text(text: &mut String, task_class: &str) {
-    let result = ProseCompressor::new(Some(task_class))
-        .with_strategy(CompressionStrategy::Light)
-        .compress(text);
-    if result.compressed_tokens < result.original_tokens
-        && result.compressed.len() < text.len()
-        && !result.compressed.trim().is_empty()
+/// This is the only squeeze a turn receives in the prose stage. The section
+/// filter of `prose_compress` is not used here: it drops sections and
+/// normalizes whitespace without a marker, and a turn is often a single
+/// section, so it could even empty the message (#1789).
+fn elide_repeats(text: &mut String, seen_instructions: Option<&mut SeenParagraphs>) {
+    let across_turns = seen_instructions.map(|seen| elide_seen_instructions(text, seen));
+    let (current, mut removed) = across_turns.as_ref().map_or((text.as_str(), 0), |result| {
+        (result.compressed.as_str(), result.units_removed)
+    });
+    let result = compress_prose_patterns(current);
+    removed += result.units_removed;
+    if removed > 0
+        && count_tokens_for(&result.compressed, COUNTING_FAMILY)
+            < count_tokens_for(text, COUNTING_FAMILY)
     {
         *text = result.compressed;
     }
@@ -411,11 +405,12 @@ mod tests {
                 .collect::<Vec<_>>(),
             // `dedup` must follow `tool_results` (#1980): a delta against a
             // result that is compressed afterwards no longer reconstructs it.
+            // `prose` follows it too: its markers name text as it is sent.
             vec![
                 "live_zone",
                 "adaptive_policy",
-                "prose",
                 "tool_results",
+                "prose",
                 "dedup",
                 "determinism_guard",
             ]
@@ -514,7 +509,7 @@ mod tests {
 
     /// #1789: the proxy emptied every non-system turn on provider routes.
     ///
-    /// The prose stage runs `ProseCompressor` with a task hint, which selects
+    /// The prose stage ran `ProseCompressor` with a task hint, which selects
     /// `CompressionStrategy::Aggressive`. That strategy drops any paragraph
     /// without a hardcoded English technical keyword — and a chat turn *is* a
     /// single paragraph, so dropping it deletes the whole message. The system
@@ -547,12 +542,51 @@ mod tests {
         std::fs::write(config.join("config.toml"), text).expect("gateway config");
     }
 
-    /// [real registers and store] The prose stage (default on) removes lines
-    /// an earlier turn carried and near-duplicate sentences. Under protection
+    /// The prose stage replaces an exactly repeated paragraph by a visible
+    /// marker and keeps every other byte of a user or assistant turn, in both
+    /// wire shapes.
+    #[test]
+    fn prose_stage_keeps_every_byte_outside_a_marked_repetition() {
+        let _data = lean_ctx::core::data_dir::isolated_data_dir();
+        let _community = lean_ctx::core::policy::runtime::TestPolicyOverride::set(None);
+        let repeated = "The worker reads config.toml v1.2.3 from https://a.com/x?y=1 and \
+             writes src/main.rs.  Voilà, p. ex. at 10.30 a.m.! "
+            .repeat(4);
+        let error = "Error: write failed at src/io.rs:42. The worker attempted every available \
+             fallback and recorded extensive retry diagnostics for each failed filesystem \
+             operation. Port 80 was busy. Port 81 was busy.";
+        let head = format!("{repeated}\n\n{error}\n# A\n- x\n\n\n---\n<!-- keep. me -->\n\n");
+        let source = format!("{head}{repeated}\n\n  tail.  \n");
+        let mut messages = vec![
+            json!({"role": "user", "content": source}),
+            json!({"role": "assistant", "content": [{"type": "text", "text": source}]}),
+        ];
+
+        compress_live_prose(&mut messages, None);
+
+        for sent in [
+            messages[0]["content"].as_str().expect("text"),
+            messages[1]["content"][0]["text"].as_str().expect("text"),
+        ] {
+            let rest = sent.strip_prefix(head.as_str()).expect("head is untouched");
+            let marker = rest
+                .strip_suffix("\n\n  tail.  \n")
+                .expect("tail is untouched");
+            assert!(
+                marker.starts_with(concat!("[lean-ctx: ", "omitted ")),
+                "{marker}"
+            );
+            assert!(marker.contains("The worker reads config.toml v1.2.3"));
+            assert!(!marker.contains('\n'));
+        }
+    }
+
+    /// [real registers and store] The prose stage (default on) replaces
+    /// instruction paragraphs an earlier turn carried. Under protection
     /// a turn changes only with a recovery copy bound to its lineage: text
     /// the Engine delivered leaves shorter, with a stub that resolves to the
     /// exact original; a turn the host wrote stays whole. Developer mode
-    /// removes the repeated lines as before.
+    /// replaces the repeated paragraph by its marker alone.
     #[test]
     fn prose_stage_changes_a_turn_under_protection_only_with_a_recovery_copy() {
         use crate::compress::{Reader, observing, resolve_recovery};
@@ -576,7 +610,7 @@ mod tests {
             );
             rules
         });
-        let delivered_text = format!("{rules}Keep the failure output.\n");
+        let delivered_text = format!("{rules}\nKeep the failure output.\n");
         in_project(&root, || {
             let binding = PresentedBinding::admitted_now(
                 &root,
@@ -608,12 +642,16 @@ mod tests {
 
         let mut messages = turns();
         let ((), kept) = observing(Reader::Model, || {
-            compress_live_prose(&mut messages, "coding_fix", None);
+            compress_live_prose(&mut messages, None);
         });
         assert_eq!(text_of(&messages, 0), rules, "the host's turn stays whole");
         let sent = text_of(&messages, 1);
         assert!(sent.len() < delivered_text.len());
-        assert!(!sent.contains("Always run check number"), "{sent}");
+        assert!(
+            sent.starts_with(concat!("[lean-ctx: ", "omitted ")),
+            "{sent}"
+        );
+        assert!(!sent.contains("Always run check number 1 "), "{sent}");
         assert!(sent.contains("Keep the failure output."), "{sent}");
         let stub = sent.rsplit('\n').next().unwrap_or_default();
         assert!(stub.starts_with("[lean-ctx recovery: "), "{sent}");
@@ -634,10 +672,14 @@ mod tests {
         write_config("");
         let mut messages = turns();
         let ((), kept) = observing(Reader::Model, || {
-            compress_live_prose(&mut messages, "coding_fix", None);
+            compress_live_prose(&mut messages, None);
         });
         let sent = text_of(&messages, 1);
-        assert!(!sent.contains("Always run check number"), "{sent}");
+        assert!(
+            sent.starts_with(concat!("[lean-ctx: ", "omitted ")),
+            "{sent}"
+        );
+        assert!(!sent.contains("Always run check number 1 "), "{sent}");
         assert!(sent.contains("Keep the failure output."), "{sent}");
         assert!(!sent.contains("[lean-ctx recovery: "));
         assert!(kept.is_empty());

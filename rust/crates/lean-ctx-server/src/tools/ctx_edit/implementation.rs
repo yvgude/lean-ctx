@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
+use std::borrow::Cow;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use lean_ctx::core::cache::SessionCache;
@@ -39,12 +41,13 @@ pub struct EditParams {
     pub allow_lossy_utf8: bool,
 }
 
-struct ReplaceArgs<'a> {
-    content: &'a str,
-    old_str: &'a str,
-    new_str: &'a str,
-    occurrences: usize,
-    replace_all: bool,
+/// One place to edit: the byte range of the file that matched and the text that
+/// takes its place. Every matcher hands over ranges, so the match that was
+/// counted is the match that is written.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Splice<'a> {
+    pub range: Range<usize>,
+    pub replacement: Cow<'a, str>,
 }
 
 fn verify_expected_preimage(pre: &FilePreimage, params: &EditParams) -> Result<(), String> {
@@ -115,6 +118,10 @@ pub enum CacheEffect {
     /// Auto-escalation re-read full content that should be stored and marked
     /// as fully delivered.
     StoreFull(String),
+    /// Auto-escalation showed only part of the file: nothing is stored, and an
+    /// earlier full delivery no longer counts (same rule as a partial read,
+    /// #841), so the next full read delivers the content.
+    PartialView,
 }
 
 /// Performs a string replacement edit on a file with CRLF/LF and whitespace
@@ -144,7 +151,7 @@ pub fn record_outcome(params: &EditParams, last_mode: &str, text: &str, effect: 
         return;
     }
     let success = matches!(effect, CacheEffect::Invalidate);
-    let not_found_failure = matches!(effect, CacheEffect::StoreFull(_))
+    let not_found_failure = matches!(effect, CacheEffect::StoreFull(_) | CacheEffect::PartialView)
         || (matches!(effect, CacheEffect::None)
             && text.starts_with("ERROR: old_string not found")
             && !text.contains("already"));
@@ -184,6 +191,12 @@ pub fn apply_cache_effect(cache: &mut SessionCache, path: &str, effect: CacheEff
         CacheEffect::StoreFull(content) => {
             cache.store(path, &content);
             cache.mark_full_delivered(path);
+        }
+        CacheEffect::PartialView => {
+            if let Some(entry) = cache.get_mut(path) {
+                entry.full_content_delivered = false;
+                entry.reset_reread_count();
+            }
         }
     }
 }
@@ -270,46 +283,24 @@ pub fn run_io(params: &EditParams, last_mode: &str) -> (String, CacheEffect) {
     let old_str = &params.old_string;
     let new_str = &params.new_string;
 
-    let occurrences = content.matches(old_str).count();
-
-    if occurrences > 0 {
-        let args = ReplaceArgs {
-            content,
-            old_str,
-            new_str,
-            occurrences,
-            replace_all: params.replace_all,
-        };
-        return do_replace(path, &pre, params, cap, &args);
+    let exact = exact_splices(content, old_str, new_str);
+    if !exact.is_empty() {
+        return do_replace(path, &pre, params, cap, &exact);
     }
 
     if uses_crlf && !old_str.contains('\r') {
         let old_crlf = old_str.replace('\n', "\r\n");
-        let occ = content.matches(&old_crlf).count();
-        if occ > 0 {
-            let new_crlf = new_str.replace('\n', "\r\n");
-            let args = ReplaceArgs {
-                content,
-                old_str: &old_crlf,
-                new_str: &new_crlf,
-                occurrences: occ,
-                replace_all: params.replace_all,
-            };
-            return do_replace(path, &pre, params, cap, &args);
+        let new_crlf = adapt_new_string_to_line_sep(new_str, "\r\n");
+        let found = exact_splices(content, &old_crlf, &new_crlf);
+        if !found.is_empty() {
+            return do_replace(path, &pre, params, cap, &found);
         }
     } else if !uses_crlf && old_str.contains("\r\n") {
         let old_lf = old_str.replace("\r\n", "\n");
-        let occ = content.matches(&old_lf).count();
-        if occ > 0 {
-            let new_lf = new_str.replace("\r\n", "\n");
-            let args = ReplaceArgs {
-                content,
-                old_str: &old_lf,
-                new_str: &new_lf,
-                occurrences: occ,
-                replace_all: params.replace_all,
-            };
-            return do_replace(path, &pre, params, cap, &args);
+        let new_lf = adapt_new_string_to_line_sep(new_str, "\n");
+        let found = exact_splices(content, &old_lf, &new_lf);
+        if !found.is_empty() {
+            return do_replace(path, &pre, params, cap, &found);
         }
     }
 
@@ -319,38 +310,17 @@ pub fn run_io(params: &EditParams, last_mode: &str) -> (String, CacheEffect) {
     // below are skipped and the miss asks for a full re-read.
     let lossy_read = last_read_was_lossy(last_mode);
 
-    let normalized_content = trim_trailing_per_line(content);
-    let normalized_old = trim_trailing_per_line(old_str);
-    if !lossy_read && !normalized_old.is_empty() && normalized_content.contains(&normalized_old) {
-        let line_sep = if uses_crlf { "\r\n" } else { "\n" };
-        let adapted_new = adapt_new_string_to_line_sep(new_str, line_sep);
-        let adapted_old = find_original_span(content, &normalized_old);
-        if let Some(original_match) = adapted_old {
-            let occ = content.matches(&original_match).count();
-            let args = ReplaceArgs {
-                content,
-                old_str: &original_match,
-                new_str: &adapted_new,
-                occurrences: occ,
-                replace_all: params.replace_all,
-            };
-            return do_replace(path, &pre, params, cap, &args);
+    if !lossy_read {
+        let found = trailing_whitespace_splices(content, old_str, new_str);
+        if !found.is_empty() {
+            return do_replace(path, &pre, params, cap, &found);
         }
     }
 
     // Same block at a uniformly different indentation, in exactly one place.
     if !lossy_read && let Some(found) = super::reindent::find(content, old_str, new_str) {
-        let line_sep = if uses_crlf { "\r\n" } else { "\n" };
-        let replacement = adapt_new_string_to_line_sep(&found.replacement, line_sep);
-        let args = ReplaceArgs {
-            content,
-            old_str: &found.span,
-            new_str: &replacement,
-            occurrences: content.matches(found.span.as_str()).count(),
-            replace_all: params.replace_all,
-        };
-        let (out, effect) = do_replace(path, &pre, params, cap, &args);
-        if out.starts_with("ERROR") {
+        let (out, effect) = do_replace(path, &pre, params, cap, &[found]);
+        if !matches!(effect, CacheEffect::Invalidate) {
             return (out, effect);
         }
         return (
@@ -493,7 +463,8 @@ fn find_closest_line_hint(content: &str, old_str: &str) -> String {
 /// Auto-escalation: when old_string is not found and the file was previously read
 /// in a compressed mode, re-read in full and return the content so the agent
 /// can immediately retry with the correct old_string. Returns the text to append
-/// plus the [`CacheEffect`] the caller should apply (store full content).
+/// plus the [`CacheEffect`] the caller should apply: the content counts as
+/// fully delivered only when nothing was left out of it.
 ///
 /// `admitted` is the Gateway-admitted reading of the file; `None` (withheld or
 /// unreadable) escalates nothing. Restricted text is shown as admitted but
@@ -515,24 +486,44 @@ fn auto_escalate_reread(
     let line_count = fresh_content.lines().count();
     const MAX_LINES: usize = 300;
 
-    let content_preview = if line_count <= MAX_LINES {
-        fresh_content.clone()
-    } else {
+    if line_count > MAX_LINES {
         let lines: Vec<&str> = fresh_content.lines().collect();
-        let head = &lines[..MAX_LINES / 2];
-        let tail = &lines[line_count - MAX_LINES / 2..];
+        let head_end = MAX_LINES / 2;
+        let tail_start = line_count - MAX_LINES / 2;
         let omitted = line_count - MAX_LINES;
-        format!(
-            "{}\n[... {omitted} lines omitted ...]\n{}",
-            head.join("\n"),
-            tail.join("\n")
-        )
-    };
+        let first_omitted = head_end + 1;
+        return (
+            format!(
+                "\n\n[auto-escalation] Last read used mode=\"{last_mode}\". \
+                 Partial content below: {omitted} of {line_count} lines (lines \
+                 {first_omitted}-{tail_start}) are omitted — read them with ctx_read \
+                 mode=\"lines:{first_omitted}-{tail_start}\". Retry edit with exact text:\n\n\
+                 {}\n[... {omitted} lines omitted ...]\n{}",
+                lines[..head_end].join("\n"),
+                lines[tail_start..].join("\n")
+            ),
+            CacheEffect::PartialView,
+        );
+    }
+
+    // Few but long lines: the response pipeline may still cut the reply, so it
+    // is no full delivery either (the rule every full read follows, #2172).
+    if crate::tools::ctx_read::dedup_hook::exceeds_turn_budget(&fresh_content) {
+        return (
+            format!(
+                "\n\n[auto-escalation] Last read used mode=\"{last_mode}\". \
+                 Content ({line_count}L) below; it is large, so this reply may be cut — read \
+                 missing lines with ctx_read mode=\"lines:A-B\". Retry edit with exact text:\n\n\
+                 {fresh_content}"
+            ),
+            CacheEffect::PartialView,
+        );
+    }
 
     (
         format!(
             "\n\n[auto-escalation] Last read used mode=\"{last_mode}\". \
-             Full content ({line_count}L) below — retry edit with exact text from here:\n\n{content_preview}"
+             Full content ({line_count}L) below — retry edit with exact text from here:\n\n{fresh_content}"
         ),
         if storable {
             CacheEffect::StoreFull(fresh_content)
@@ -545,55 +536,82 @@ fn auto_escalate_reread(
 /// Occurrences named by line in an ambiguous-match error.
 const LISTED_OCCURRENCES: usize = 5;
 
-/// `lines 4, 9, 17` — the 1-based lines where the first matches of `needle`
-/// start (non-overlapping, as `str::matches` counts them), with `and N more`
-/// beyond [`LISTED_OCCURRENCES`].
-fn occurrence_lines(content: &str, needle: &str, occurrences: usize) -> String {
+/// `lines 4, 9, 17` — the 1-based lines where the first matches start, with
+/// `and N more` beyond [`LISTED_OCCURRENCES`].
+fn occurrence_lines(content: &str, splices: &[Splice<'_>]) -> String {
     let mut lines = Vec::with_capacity(LISTED_OCCURRENCES);
     let (mut line, mut scanned) = (1, 0);
-    for (offset, _) in content.match_indices(needle).take(LISTED_OCCURRENCES) {
-        line += content[scanned..offset].matches('\n').count();
-        scanned = offset;
+    for splice in splices.iter().take(LISTED_OCCURRENCES) {
+        line += content[scanned..splice.range.start].matches('\n').count();
+        scanned = splice.range.start;
         lines.push(line.to_string());
     }
     let mut out = format!("lines {}", lines.join(", "));
-    if occurrences > lines.len() {
-        out.push_str(&format!(" and {} more", occurrences - lines.len()));
+    if splices.len() > lines.len() {
+        out.push_str(&format!(" and {} more", splices.len() - lines.len()));
     }
     out
 }
 
+/// Replaces every range in `splices` (ascending, non-overlapping) and writes
+/// the file. More than one needs `replace_all`; none is an error, never a
+/// receipt.
 fn do_replace(
     path: &Path,
     pre: &FilePreimage,
     params: &EditParams,
     cap: usize,
-    args: &ReplaceArgs<'_>,
+    splices: &[Splice<'_>],
 ) -> (String, CacheEffect) {
-    if args.occurrences > 1 && !args.replace_all {
+    let content = pre.text.as_str();
+    if splices.is_empty() {
+        return (
+            format!(
+                "ERROR: old_string not found in {}. Nothing was written.",
+                path.display()
+            ),
+            CacheEffect::None,
+        );
+    }
+    if splices.len() > 1 && !params.replace_all {
         return (
             format!(
                 "ERROR: old_string found {} times in {} ({}). \
                  Use replace_all=true to replace every occurrence, or add surrounding \
                  lines to old_string until it matches exactly one.",
-                args.occurrences,
+                splices.len(),
                 path.display(),
-                occurrence_lines(args.content, args.old_str, args.occurrences)
+                occurrence_lines(content, splices)
             ),
             CacheEffect::None,
         );
     }
 
-    let new_content = if args.replace_all {
-        args.content.replace(args.old_str, args.new_str)
-    } else {
-        args.content.replacen(args.old_str, args.new_str, 1)
-    };
+    let mut new_content = String::with_capacity(content.len());
+    let mut copied = 0;
+    for splice in splices {
+        new_content.push_str(&content[copied..splice.range.start]);
+        new_content.push_str(&splice.replacement);
+        copied = splice.range.end;
+    }
+    new_content.push_str(&content[copied..]);
+
+    // A tolerant match can find text that already reads as new_string.
+    if new_content == content {
+        return (
+            format!(
+                "{NO_CHANGE_PREFIX} {} already contains new_string (old_string differs \
+                 from the file only in whitespace or line endings).",
+                params.path
+            ),
+            CacheEffect::None,
+        );
+    }
 
     // Code-health gate: warn on (or block) cognitive-complexity drift before write.
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
     let health_notice =
-        match lean_ctx::core::code_health::gate::evaluate(args.content, &new_content, ext) {
+        match lean_ctx::core::code_health::gate::evaluate(content, &new_content, ext) {
             lean_ctx::core::code_health::gate::GateOutcome::Block(reason) => {
                 return (
                     format!("ERROR: code-health gate: {reason}"),
@@ -604,8 +622,7 @@ fn do_replace(
         };
 
     // Pre-edit checks (unit claims, decisions): hint, or refuse when strict.
-    if let Err(e) = crate::tools::claims_gate::before_write(path, Some(args.content), &new_content)
-    {
+    if let Err(e) = crate::tools::claims_gate::before_write(path, Some(content), &new_content) {
         return (e, CacheEffect::None);
     }
 
@@ -648,18 +665,22 @@ fn do_replace(
     // The pair as the caller sent it: a repeat sends the same pair.
     super::applied_edits::record(path, &params.old_string, &params.new_string);
 
-    let replacements = if args.replace_all {
-        args.occurrences
-    } else {
-        1
-    };
-    let replacements = u64::try_from(replacements).unwrap_or(u64::MAX);
-    let lines_added = u64::try_from(args.new_str.lines().count())
-        .unwrap_or(u64::MAX)
-        .saturating_mul(replacements);
-    let lines_removed = u64::try_from(args.old_str.lines().count())
-        .unwrap_or(u64::MAX)
-        .saturating_mul(replacements);
+    let (mut lines_added, mut lines_removed) = (0_u64, 0_u64);
+    let (mut net_added, mut net_removed) = (0_u64, 0_u64);
+    for splice in splices {
+        let old = &content[splice.range.clone()];
+        let new = splice.replacement.as_ref();
+        let count = |text: &str| u64::try_from(text.lines().count()).unwrap_or(u64::MAX);
+        lines_added = lines_added.saturating_add(count(new));
+        lines_removed = lines_removed.saturating_add(count(old));
+        // The receipt counts the lines that actually changed, not the spans the
+        // caller sent: an anchor repeated in new_text is unchanged text, and a
+        // receipt of "+80 -6" for a pure 74-line insertion sent agents to
+        // `git diff` to see what had been deleted.
+        let (added, removed) = net_line_change(old.lines(), new.lines());
+        net_added = net_added.saturating_add(added);
+        net_removed = net_removed.saturating_add(removed);
+    }
     lean_ctx::core::edit_metering::record_loc_change(
         Some(&params.path),
         lines_added,
@@ -671,26 +692,14 @@ fn do_replace(
     }
 
     let new_lines = new_content.lines().count();
-    // The receipt counts the lines that actually changed, not the spans the
-    // caller sent: an anchor repeated in new_text is unchanged text, and a
-    // receipt of "+80 -6" for a pure 74-line insertion sent agents to
-    // `git diff` to see what had been deleted.
-    let (net_added, net_removed) = net_line_change(args.old_str.lines(), args.new_str.lines());
-    let detail = (args.replace_all && args.occurrences > 1)
-        .then(|| format!("{} replacements", args.occurrences));
+    let detail = (splices.len() > 1).then(|| format!("{} replacements", splices.len()));
 
     let short = path.file_name().map_or_else(
         || path.to_string_lossy().to_string(),
         |f| f.to_string_lossy().to_string(),
     );
 
-    let mut out = edit_summary_line(
-        &short,
-        new_lines,
-        net_added.saturating_mul(replacements),
-        net_removed.saturating_mul(replacements),
-        detail.as_deref(),
-    );
+    let mut out = edit_summary_line(&short, new_lines, net_added, net_removed, detail.as_deref());
     if let Some(bp) = backup_path {
         out.push_str(&format!("\nbackup: {bp}"));
     }
@@ -714,13 +723,13 @@ postimage: bytes={}, mtime_ms={}, blake3={}",
             post_fp.mtime_ms,
             post_fp.blake3
         ));
-        let diff = build_diff_evidence(args.content, &new_content, &short, params.diff_max_lines);
+        let diff = build_diff_evidence(content, &new_content, &short, params.diff_max_lines);
         out.push_str("\n\nevidence (diff, redacted, bounded):\n```diff\n");
         out.push_str(&diff);
         out.push_str("\n```");
     } else if params.diff_artifact
         && let Some(trailer) =
-            diff_artifact_trailer(args.content, &new_content, &short, params.diff_max_lines)
+            diff_artifact_trailer(content, &new_content, &short, params.diff_max_lines)
     {
         out.push('\n');
         out.push_str(&trailer);
@@ -914,8 +923,15 @@ fn handle_create(
     (out, CacheEffect::Invalidate)
 }
 
-fn trim_trailing_per_line(s: &str) -> String {
-    s.lines().map(str::trim_end).collect::<Vec<_>>().join("\n")
+/// Every non-overlapping place where `old` occurs byte for byte.
+fn exact_splices<'a>(content: &str, old: &str, new: &'a str) -> Vec<Splice<'a>> {
+    content
+        .match_indices(old)
+        .map(|(start, matched)| Splice {
+            range: start..start + matched.len(),
+            replacement: Cow::Borrowed(new),
+        })
+        .collect()
 }
 
 fn adapt_new_string_to_line_sep(s: &str, sep: &str) -> String {
@@ -927,33 +943,80 @@ fn adapt_new_string_to_line_sep(s: &str, sep: &str) -> String {
     }
 }
 
-/// Find the original (un-trimmed) span in `content` that matches `normalized_needle`
-/// after trailing-whitespace trimming per line.
-fn find_original_span(content: &str, normalized_needle: &str) -> Option<String> {
-    let needle_lines: Vec<&str> = normalized_needle.lines().collect();
-    if needle_lines.is_empty() {
-        return None;
+/// The terminator of one line of `split_inclusive('\n')`: `"\r\n"`, `"\n"`, or
+/// `""` for a last line without one.
+fn line_terminator(line: &str) -> &'static str {
+    if line.ends_with("\r\n") {
+        "\r\n"
+    } else if line.ends_with('\n') {
+        "\n"
+    } else {
+        ""
     }
+}
 
-    let content_lines: Vec<&str> = content.lines().collect();
-
-    'outer: for start in 0..content_lines.len() {
-        if start + needle_lines.len() > content_lines.len() {
-            break;
-        }
-        for (i, nl) in needle_lines.iter().enumerate() {
-            if content_lines[start + i].trim_end() != *nl {
-                continue 'outer;
-            }
-        }
-        let sep = if content.contains("\r\n") {
+/// The splice that replaces the whole file lines `matched` (terminators
+/// included, starting at byte `start`) for an `old` that matched them line by
+/// line.
+///
+/// The last terminator belongs to the match only when `old` ends with one, as
+/// in an exact match. `new` takes the line ending of the matched lines, not the
+/// file's prevailing one, and a file that ends without a newline keeps doing so.
+pub(super) fn splice_lines(
+    content: &str,
+    start: usize,
+    matched: &[&str],
+    old: &str,
+    new: &str,
+) -> Splice<'static> {
+    let last = matched.last().map_or("", |line| line_terminator(line));
+    let line_sep = matched
+        .iter()
+        .map(|line| line_terminator(line))
+        .find(|sep| !sep.is_empty())
+        .unwrap_or(if content.contains("\r\n") {
             "\r\n"
         } else {
             "\n"
-        };
-        return Some(content_lines[start..start + needle_lines.len()].join(sep));
+        });
+
+    let mut replacement = adapt_new_string_to_line_sep(new, line_sep);
+    let mut end = start + matched.iter().map(|line| line.len()).sum::<usize>();
+    if !old.ends_with('\n') {
+        end -= last.len();
+    } else if last.is_empty() && replacement.ends_with(line_sep) {
+        replacement.truncate(replacement.len() - line_sep.len());
     }
-    None
+    Splice {
+        range: start..end,
+        replacement: Cow::Owned(replacement),
+    }
+}
+
+/// Every non-overlapping place where the lines of `old` equal whole file lines
+/// apart from trailing whitespace and line endings. Blank lines alone identify
+/// no place, so an `old` made only of them matches nowhere.
+fn trailing_whitespace_splices(content: &str, old: &str, new: &str) -> Vec<Splice<'static>> {
+    let needle: Vec<&str> = old.lines().map(str::trim_end).collect();
+    if needle.iter().all(|line| line.is_empty()) {
+        return Vec::new();
+    }
+    let lines: Vec<&str> = content.split_inclusive('\n').collect();
+
+    let mut found = Vec::new();
+    let (mut at, mut offset) = (0, 0);
+    while at + needle.len() <= lines.len() {
+        let window = &lines[at..at + needle.len()];
+        let step = if window.iter().zip(&needle).all(|(l, n)| l.trim_end() == *n) {
+            found.push(splice_lines(content, offset, window, old, new));
+            needle.len()
+        } else {
+            1
+        };
+        offset += lines[at..at + step].iter().map(|l| l.len()).sum::<usize>();
+        at += step;
+    }
+    found
 }
 
 pub fn captured_solution_decision_kinds(old_content: &str, new_content: &str) -> Vec<&'static str> {

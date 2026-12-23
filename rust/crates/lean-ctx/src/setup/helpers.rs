@@ -114,135 +114,131 @@ pub(crate) fn shorten_path(path: &str, home: &str) -> String {
     }
 }
 
-/// Returns the byte offset where the root (top-level) section ends — i.e. the
-/// start of the first `[table]` / `[[array-of-tables]]` header line. Keys
-/// inserted before this offset live in the root section. Inserting at the end
-/// of the file instead would wrongly place a root key inside whatever table
-/// happens to be last (e.g. `[updates]`). If no section header is present,
-/// returns `content.len()`.
-fn root_section_end(content: &str) -> usize {
-    let mut offset = 0;
-    for line in content.lines() {
-        if line.trim_start().starts_with('[') {
-            return offset;
+/// Saves the default project root as the top-level `project_root` key.
+///
+/// Older wizards appended the key as text to the end of the file, right after
+/// writing `[updates]` and `[archive]`, so it landed in one of those tables and
+/// was never read. Neither table has such a key, so the stray copy goes. Other
+/// tables stay as they are: `[proxy] project_root` is a real setting.
+pub(crate) fn save_default_project_root(
+    config_path: &std::path::Path,
+    root: &str,
+) -> Result<(), String> {
+    lean_ctx::config_io::edit_toml_document(config_path, |doc| {
+        doc["project_root"] = toml_edit::value(root);
+        for table in ["updates", "archive"] {
+            if let Some(table) = doc
+                .get_mut(table)
+                .and_then(toml_edit::Item::as_table_like_mut)
+            {
+                table.remove("project_root");
+            }
         }
-        // `lines()` strips the terminator; account for the consumed `\n`.
-        offset += line.len() + 1;
-    }
-    content.len()
+        Ok(())
+    })
 }
 
-fn upsert_toml_key(content: &mut String, key: &str, value: &str) {
-    let pattern = format!("{key} = ");
-    let root_end = root_section_end(content);
-    // Only touch a root-section occurrence so we never clobber a same-named key
-    // inside a table (e.g. `compression_level` under `[profiles.cloud]`).
-    if let Some(start) = content[..root_end].find(&pattern) {
-        let line_end = content[start..]
-            .find('\n')
-            .map_or(content.len(), |p| start + p);
-        content.replace_range(start..line_end, &format!("{key} = \"{value}\""));
+/// Applies the wizard's compression and archive answers to the config and
+/// returns the status lines to show once the change is saved.
+fn apply_premium_choices(
+    doc: &mut toml_edit::DocumentMut,
+    level: &str,
+    archive_on: bool,
+) -> (StatusLine, Option<StatusLine>) {
+    let compression_status = if level != "off" {
+        doc["compression_level"] = toml_edit::value(level);
+        doc.remove("terse_agent");
+        doc.remove("output_density");
+        StatusLine::ok(format!("Compression: {level}"))
+    } else if doc.contains_key("compression_level") {
+        doc["compression_level"] = toml_edit::value("off");
+        StatusLine::ok("Compression: off".to_string())
     } else {
-        // Insert into the root section — before the first `[section]` header —
-        // never at the end of the file (which would land the key in the last
-        // table, e.g. `[updates]`).
-        let insert_at = root_end;
-        let mut prefix = String::new();
-        if insert_at > 0 && !content[..insert_at].ends_with('\n') {
-            prefix.push('\n');
-        }
-        let new_line = format!("{prefix}{key} = \"{value}\"\n");
-        content.insert_str(insert_at, &new_line);
-    }
-}
+        StatusLine::skip(
+            "Compression: off (change later with: lean-ctx compression <level>)".to_string(),
+        )
+    };
 
-fn remove_toml_key(content: &mut String, key: &str) {
-    let pattern = format!("{key} = ");
-    let root_end = root_section_end(content);
-    if let Some(start) = content[..root_end].find(&pattern) {
-        let line_end = content[start..]
-            .find('\n')
-            .map_or(content.len(), |p| start + p + 1);
-        content.replace_range(start..line_end, "");
-    }
+    let archive_status = if !archive_on {
+        Some(StatusLine::skip(
+            "Archive: off (enable later in config.toml)".to_string(),
+        ))
+    } else if doc.contains_key("archive") {
+        None
+    } else {
+        let mut archive = toml_edit::Table::new();
+        archive.insert("enabled", toml_edit::value(true));
+        doc.insert("archive", toml_edit::Item::Table(archive));
+        Some(StatusLine::ok("Tool Result Archive: enabled".to_string()))
+    };
+    (compression_status, archive_status)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn upsert_inserts_new_key_into_root_before_section() {
-        let mut content =
-            String::from("memory_profile = \"balanced\"\n\n[updates]\nauto_update = true\n");
-        upsert_toml_key(&mut content, "compression_level", "lite");
-        let updates_pos = content.find("[updates]").unwrap();
-        let key_pos = content.find("compression_level").unwrap();
-        assert!(key_pos < updates_pos, "root key must precede [updates]");
-        assert!(
-            !content[updates_pos..].contains("compression_level"),
-            "key must not leak into [updates]"
-        );
-        assert!(content.contains("compression_level = \"lite\""));
+    fn premium(content: &str, level: &str, archive_on: bool) -> String {
+        let mut doc = content.parse::<toml_edit::DocumentMut>().unwrap();
+        apply_premium_choices(&mut doc, level, archive_on);
+        doc.to_string()
     }
 
     #[test]
-    fn upsert_inserts_root_key_when_section_is_first_line() {
-        let mut content = String::from("[updates]\nauto_update = true\n");
-        upsert_toml_key(&mut content, "compression_level", "standard");
-        assert!(
-            content.starts_with("compression_level = \"standard\"\n"),
-            "root key should be inserted before the leading section header"
+    fn premium_choices_change_only_top_level_keys() {
+        let result = premium(
+            "# terse_agent = true is legacy\nterse_agent = \"full\"\n\n\
+             [updates]\nauto_update = true\n\n\
+             [profiles.cloud]\ncompression_level = \"max\"\nterse_agent = \"lite\"\n",
+            "lite",
+            false,
         );
+        let table: toml::Table = result.parse().unwrap();
+        assert_eq!(table["compression_level"].as_str(), Some("lite"));
+        assert!(!table.contains_key("terse_agent"), "{result}");
+        let cloud = &table["profiles"]["cloud"];
+        assert_eq!(cloud["compression_level"].as_str(), Some("max"));
+        assert_eq!(cloud["terse_agent"].as_str(), Some("lite"));
+    }
+
+    /// Comments that mention a key or table are not that key or table.
+    #[test]
+    fn premium_choices_ignore_comments() {
+        let comments = "# compression_level = \"max\"\n# [archive]\nmax_ram_percent = 7\n";
+        let result = premium(comments, "standard", true);
+        assert!(result.contains(comments), "comments stay: {result}");
+        let table: toml::Table = result.parse().unwrap();
+        assert_eq!(table["compression_level"].as_str(), Some("standard"));
+        assert_eq!(table["archive"]["enabled"].as_bool(), Some(true));
+
+        assert_eq!(premium(comments, "off", false), comments);
     }
 
     #[test]
-    fn upsert_updates_only_root_occurrence() {
-        let mut content = String::from(
-            "compression_level = \"off\"\n\n[profiles.cloud]\ncompression_level = \"max\"\n",
-        );
-        upsert_toml_key(&mut content, "compression_level", "lite");
-        assert!(content.starts_with("compression_level = \"lite\""));
-        assert!(
-            content.contains("[profiles.cloud]\ncompression_level = \"max\""),
-            "profile-scoped value must be left untouched"
-        );
-    }
+    fn project_root_is_saved_top_level_and_the_stray_copy_removed() {
+        let iso = lean_ctx::core::data_dir::isolated_data_dir_with(|dir| {
+            std::fs::write(
+                dir.join("config.toml"),
+                "# project_root = \"/example\"\n\
+                 [proxy]\nproject_root = \"/srv/proxy\"\n\n\
+                 [updates]\nauto_update = false\nproject_root = \"/old\"\n",
+            )
+            .unwrap();
+        });
+        let path = iso.path().join("config.toml");
+        // A Windows path: unescaped, `\U` made the whole file invalid TOML.
+        let root = r"C:\Users\me\code";
+        save_default_project_root(&path, root).unwrap();
 
-    #[test]
-    fn upsert_inserts_into_empty_content() {
-        let mut content = String::new();
-        upsert_toml_key(&mut content, "compression_level", "lite");
-        assert_eq!(content, "compression_level = \"lite\"\n");
-    }
-
-    #[test]
-    fn remove_only_deletes_root_occurrence() {
-        let mut content =
-            String::from("terse_agent = true\n\n[profiles.local]\nterse_agent = true\n");
-        remove_toml_key(&mut content, "terse_agent");
-        assert!(
-            !content.starts_with("terse_agent"),
-            "root key should be removed"
-        );
-        assert!(
-            content.contains("[profiles.local]\nterse_agent = true"),
-            "profile-scoped value must remain"
-        );
-    }
-
-    #[test]
-    fn root_section_end_handles_no_section() {
-        assert_eq!(root_section_end("a = 1\nb = 2\n"), 12);
-        assert_eq!(root_section_end(""), 0);
-    }
-
-    #[test]
-    fn root_section_end_finds_first_header() {
-        let _home = lean_ctx::core::data_dir::test_env_lock();
-        assert_eq!(root_section_end("a = 1\n[updates]\nb = 2\n"), 6);
-        assert_eq!(root_section_end("[updates]\n"), 0);
-        assert_eq!(root_section_end("a = 1\n[[items]]\n"), 6);
+        let saved = std::fs::read_to_string(&path).unwrap();
+        let config: lean_ctx::core::config::Config = toml::from_str(&saved).unwrap();
+        assert_eq!(config.project_root.as_deref(), Some(root), "{saved}");
+        let table: toml::Table = saved.parse().unwrap();
+        assert_eq!(table["proxy"]["project_root"].as_str(), Some("/srv/proxy"));
+        let updates = table["updates"].as_table().unwrap();
+        assert!(!updates.contains_key("project_root"), "{saved}");
+        assert_eq!(updates["auto_update"].as_bool(), Some(false));
+        assert!(saved.contains("# project_root = \"/example\""), "{saved}");
     }
 }
 
@@ -337,10 +333,6 @@ pub(crate) fn configure_premium_features(home: &std::path::Path) {
 
     let config_path = lean_ctx::core::config::Config::path()
         .unwrap_or_else(|| home.join(".config/lean-ctx").join("config.toml"));
-    if let Some(dir) = config_path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let mut config_content = std::fs::read_to_string(&config_path).unwrap_or_default();
 
     let dim = "\x1b[2m";
     let bold = "\x1b[1m";
@@ -377,31 +369,6 @@ pub(crate) fn configure_premium_features(home: &std::path::Path) {
         "off"
     };
 
-    // Stage the compression change in the config text; the success line is only
-    // emitted after the write below actually persists (#415).
-    let (effective_level, compression_status) = if level != "off" {
-        upsert_toml_key(&mut config_content, "compression_level", level);
-        remove_toml_key(&mut config_content, "terse_agent");
-        remove_toml_key(&mut config_content, "output_density");
-        (
-            lean_ctx::core::config::CompressionLevel::from_str_label(level),
-            StatusLine::ok(format!("Compression: {level}")),
-        )
-    } else if config_content.contains("compression_level") {
-        upsert_toml_key(&mut config_content, "compression_level", "off");
-        (
-            Some(lean_ctx::core::config::CompressionLevel::Off),
-            StatusLine::ok("Compression: off".to_string()),
-        )
-    } else {
-        (
-            Some(lean_ctx::core::config::CompressionLevel::Off),
-            StatusLine::skip(
-                "Compression: off (change later with: lean-ctx compression <level>)".to_string(),
-            ),
-        )
-    };
-
     // Tool Result Archive
     println!(
         "\n  {bold}Tool Result Archive{rst} {dim}(zero-loss: large outputs archived, retrievable via ctx_expand){rst}"
@@ -417,35 +384,22 @@ pub(crate) fn configure_premium_features(home: &std::path::Path) {
         true
     };
 
-    let archive_status = if archive_on && !config_content.contains("[archive]") {
-        if !config_content.is_empty() && !config_content.ends_with('\n') {
-            config_content.push('\n');
-        }
-        config_content.push_str("\n[archive]\nenabled = true\n");
-        Some(StatusLine::ok("Tool Result Archive: enabled".to_string()))
-    } else if !archive_on {
-        Some(StatusLine::skip(
-            "Archive: off (enable later in config.toml)".to_string(),
-        ))
-    } else {
-        None
-    };
-
     // Single atomic write. Only claim success — and only inject the rules prompt —
     // once the config has genuinely been persisted; a swallowed write error here
     // is exactly what made setup report settings it never applied (#415).
-    match lean_ctx::config_io::write_atomic_with_backup(&config_path, &config_content) {
-        Ok(()) => {
+    let saved = lean_ctx::config_io::edit_toml_document(&config_path, |doc| {
+        Ok(apply_premium_choices(doc, level, archive_on))
+    });
+    match saved {
+        Ok((compression_status, archive_status)) => {
             compression_status.emit();
-            if effective_level.is_some() {
-                let home = dirs::home_dir().unwrap_or_default();
-                let result = lean_ctx::rules_inject::inject_all_rules(&home);
-                if !result.updated.is_empty() {
-                    terminal_ui::print_status_ok(&format!(
-                        "Updated {} rules file(s) with compression prompt",
-                        result.updated.len()
-                    ));
-                }
+            let home = dirs::home_dir().unwrap_or_default();
+            let result = lean_ctx::rules_inject::inject_all_rules(&home);
+            if !result.updated.is_empty() {
+                terminal_ui::print_status_ok(&format!(
+                    "Updated {} rules file(s) with compression prompt",
+                    result.updated.len()
+                ));
             }
             if let Some(status) = archive_status {
                 status.emit();

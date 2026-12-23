@@ -5,6 +5,11 @@ use super::super::{
     HookMode, hybrid_rules_content, mcp_server_quiet_mode, replace_rules_content,
     resolve_hook_command_binary, write_file,
 };
+use super::claude::{is_lean_ctx_command_for, lean_ctx_action_token, strip_lean_ctx_hooks};
+use super::governor_hosts::{event_array, hooks_object};
+use super::shared::{
+    read_agent_json_config, report_unreadable_agent_config, save_agent_json_config,
+};
 
 pub(crate) fn install_qoder_runtime_hook_with_mode(mode: HookMode) {
     install_qoder_hook();
@@ -47,146 +52,71 @@ fn install_qoder_deny_hook() {
     let settings_path = home.join(".qoder").join("settings.json");
     let deny_cmd = crate::hooks::hook_shell_command(&resolve_hook_command_binary(), "deny");
 
-    let mut root = if settings_path.exists() {
-        std::fs::read_to_string(&settings_path)
-            .ok()
-            .and_then(|c| lean_ctx::core::jsonc::parse_jsonc(&c).ok())
-            .unwrap_or_else(|| serde_json::json!({}))
-    } else {
-        serde_json::json!({})
+    let before = match read_agent_json_config(&settings_path, "qoder") {
+        Ok(before) => before,
+        Err(error) => return report_unreadable_agent_config("Qoder", &error),
     };
-
-    let original = root.clone();
-    if !root.is_object() {
-        root = serde_json::json!({});
+    let mut root = before.clone();
+    if let Some(hooks) = hooks_object(&mut root) {
+        ensure_own_group(hooks, "Read|Grep|Glob", &deny_cmd, 10);
     }
-    let root_obj = root
-        .as_object_mut()
-        .expect("root normalized to JSON object above");
-    let hooks_value = root_obj
-        .entry("hooks".to_string())
-        .or_insert_with(|| serde_json::json!({}));
-    if !hooks_value.is_object() {
-        *hooks_value = serde_json::json!({});
-    }
-    let hooks_obj = hooks_value
-        .as_object_mut()
-        .expect("hooks normalized to JSON object above");
-    let pre = hooks_obj
-        .entry("PreToolUse".to_string())
-        .or_insert_with(|| serde_json::json!([]));
-    if !pre.is_array() {
-        *pre = serde_json::json!([]);
-    }
-    let entries = pre
-        .as_array_mut()
-        .expect("PreToolUse normalized to JSON array above");
-
-    entries.retain(|e| !is_lean_ctx_qoder_deny_entry(e));
-    entries.push(serde_json::json!({
-        "matcher": "Read|Grep|Glob",
-        "hooks": [{
-            "type": "command",
-            "command": deny_cmd,
-            "timeout": 10
-        }]
-    }));
-
-    if root != original {
-        write_file(
-            &settings_path,
-            &serde_json::to_string_pretty(&root).unwrap_or_default(),
-        );
-        if !mcp_server_quiet_mode() {
-            eprintln!("  \x1b[32m✓\x1b[0m Qoder deny hook installed (Replace mode)");
-        }
+    let saved = save_agent_json_config("Qoder", "qoder", &settings_path, &before, &root);
+    if saved == Some(true) && !mcp_server_quiet_mode() {
+        eprintln!("  \x1b[32m✓\x1b[0m Qoder deny hook installed (Replace mode)");
     }
 }
 
-fn is_lean_ctx_qoder_deny_entry(entry: &serde_json::Value) -> bool {
-    entry
-        .get("hooks")
-        .and_then(|v| v.as_array())
-        .is_some_and(|hooks| {
-            hooks.iter().any(|hook| {
-                hook.get("command")
-                    .and_then(|v| v.as_str())
-                    .is_some_and(|c| c.contains("lean-ctx") && c.contains("hook deny"))
-            })
-        })
+/// Makes `command` one `PreToolUse` group of its own. Any other LeanCTX hook for
+/// the same action goes; the user's groups, and their hooks beside ours, stay.
+fn ensure_own_group(
+    hooks: &mut serde_json::Map<String, serde_json::Value>,
+    matcher: &str,
+    command: &str,
+    timeout: u64,
+) {
+    let action = lean_ctx_action_token(command);
+    let desired = serde_json::json!({
+        "matcher": matcher,
+        "hooks": [{ "type": "command", "command": command, "timeout": timeout }]
+    });
+    let entries = event_array(hooks, "PreToolUse");
+    let own = entries
+        .iter()
+        .filter_map(|group| group.get("hooks").and_then(|h| h.as_array()))
+        .flatten()
+        .filter(|hook| is_lean_ctx_command_for(hook, action))
+        .count();
+    if own == 1 && entries.contains(&desired) {
+        return;
+    }
+    strip_lean_ctx_hooks(entries, action);
+    entries.push(desired);
 }
 
 fn install_qoder_hook_config_at(name: &str, settings_path: &Path) -> bool {
     let command = crate::hooks::hook_shell_command(&resolve_hook_command_binary(), "rewrite");
-    let mut changed = false;
-    let mut root = if settings_path.exists() {
-        if let Some(parsed) = std::fs::read_to_string(settings_path)
-            .ok()
-            .and_then(|content| lean_ctx::core::jsonc::parse_jsonc(&content).ok())
-        {
-            parsed
-        } else {
-            changed = true;
-            serde_json::json!({})
+    let before = match read_agent_json_config(settings_path, "qoder") {
+        Ok(before) => before,
+        Err(error) => {
+            report_unreadable_agent_config(name, &error);
+            return false;
         }
-    } else {
-        changed = true;
-        serde_json::json!({})
     };
-
-    if upsert_qoder_hook_config(&mut root, &command) {
-        changed = true;
+    let mut root = before.clone();
+    upsert_qoder_hook_config(&mut root, &command);
+    let changed =
+        save_agent_json_config(name, "qoder", settings_path, &before, &root).unwrap_or(false);
+    if changed && !mcp_server_quiet_mode() {
+        eprintln!("Installed {name} hooks at {}", settings_path.display());
     }
-
-    if changed {
-        write_file(
-            settings_path,
-            &serde_json::to_string_pretty(&root).unwrap_or_default(),
-        );
-        if !mcp_server_quiet_mode() {
-            eprintln!("Installed {name} hooks at {}", settings_path.display());
-        }
-    }
-
     changed
 }
 
 fn upsert_qoder_hook_config(root: &mut serde_json::Value, rewrite_cmd: &str) -> bool {
     let original = root.clone();
-    if !root.is_object() {
-        *root = serde_json::json!({});
+    if let Some(hooks) = hooks_object(root) {
+        ensure_own_group(hooks, "Bash", rewrite_cmd, 60);
     }
-    let root_obj = root.as_object_mut().expect("root should be object");
-    let hooks_value = root_obj
-        .entry("hooks".to_string())
-        .or_insert_with(|| serde_json::json!({}));
-    if !hooks_value.is_object() {
-        *hooks_value = serde_json::json!({});
-    }
-    let hooks_obj = hooks_value
-        .as_object_mut()
-        .expect("hooks should be object after normalization");
-
-    let pre_tool_use = hooks_obj
-        .entry("PreToolUse".to_string())
-        .or_insert_with(|| serde_json::json!([]));
-    if !pre_tool_use.is_array() {
-        *pre_tool_use = serde_json::json!([]);
-    }
-    let entries = pre_tool_use
-        .as_array_mut()
-        .expect("PreToolUse should be array after normalization");
-
-    entries.retain(|entry| !is_lean_ctx_qoder_managed_entry(entry));
-    entries.push(serde_json::json!({
-        "matcher": "Bash",
-        "hooks": [{
-            "type": "command",
-            "command": rewrite_cmd,
-            "timeout": 60
-        }]
-    }));
-
     *root != original
 }
 
@@ -213,35 +143,6 @@ fn install_qoder_hybrid_rules(mode: HookMode) {
         "  \x1b[32m✓\x1b[0m Qoder rules installed in {mode_name} mode at {}",
         rules_path.display()
     );
-}
-
-fn is_lean_ctx_qoder_managed_entry(entry: &serde_json::Value) -> bool {
-    let Some(entry_obj) = entry.as_object() else {
-        return false;
-    };
-    let matcher = entry_obj
-        .get("matcher")
-        .and_then(|value| value.as_str())
-        .unwrap_or("*");
-    let is_shell_matcher = matcher
-        .split('|')
-        .map(str::trim)
-        .any(|part| matches!(part, "Bash" | "run_in_terminal"));
-    if !is_shell_matcher {
-        return false;
-    }
-    entry_obj
-        .get("hooks")
-        .and_then(|value| value.as_array())
-        .is_some_and(|hooks| {
-            hooks.iter().any(|hook| {
-                hook.get("command")
-                    .and_then(|value| value.as_str())
-                    .is_some_and(|command| {
-                        command.contains("lean-ctx") && command.contains("hook rewrite")
-                    })
-            })
-        })
 }
 
 #[cfg(test)]

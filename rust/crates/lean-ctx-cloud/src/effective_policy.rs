@@ -376,6 +376,34 @@ pub fn report_refusal_with(client: &super::transport::CloudClient, record: &mut 
     }
 }
 
+/// What this build does not enforce of the policy in force: read from the
+/// installed `floor` when it is the one `state` records, because the list in
+/// the state is the claim of the build that installed it.
+fn unenforced_now(floor: Option<&Floor>, state: &EffectiveState) -> Vec<String> {
+    match floor {
+        Some(floor) if floor.version == state.version && floor.digest == state.digest => {
+            unenforced_members(&floor.policy)
+        }
+        _ => state.unenforced.clone(),
+    }
+}
+
+/// After an engine update: correct the recorded list and drop an ack that
+/// claimed another one, so the next [`ack_with`] reports what this build does.
+fn refresh_unenforced(cloud_data: &Path, state: &mut EffectiveState) {
+    // A damaged floor refuses every tool; there is nothing to correct then.
+    let Ok(floor) = super::effective_floor::read(&floor_dir_in(cloud_data))
+        .and_then(|(f, r)| super::effective_floor::check(f.as_deref(), r.as_deref()))
+    else {
+        return;
+    };
+    let now = unenforced_now(floor.as_ref(), state);
+    if now != state.unenforced {
+        state.unenforced = now;
+        state.ack = None;
+    }
+}
+
 /// Ack the installed version once (again after a failure, or once a newer
 /// version is in force). Only after [`install`]: the ack says "applied".
 pub fn ack_with(client: &super::transport::CloudClient, state: &mut EffectiveState) {
@@ -481,6 +509,7 @@ pub(crate) fn on_pull(
     if let Some(effective) = state.effective.as_mut()
         && let Ok(client) = session.client()
     {
+        refresh_unenforced(session.store.data_dir(), effective);
         ack_with(&client, effective);
     }
     if let Some(record) = state.effective_refused.as_mut()
@@ -540,7 +569,7 @@ pub fn status_lines(
         (_, Err(problem)) => lines.push(format!(
             "Policy:       {problem}; every tool is refused until the next pull installs it"
         )),
-        (Some(e), Ok(_)) => {
+        (Some(e), Ok(floor)) => {
             let expired = expired_at(&e.not_after, now);
             lines.push(format!(
                 "Policy:       v{} {} ({}), {} {}",
@@ -565,11 +594,19 @@ pub fn status_lines(
             });
             // Status says what Cloud enforces itself and what nobody does.
             // (A state of an older build lists server members as unenforced.)
-            let (mut by_cloud, nowhere): (Vec<&str>, Vec<&str>) = e
+            let unenforced = unenforced_now(floor.as_ref(), e);
+            let is_server = lean_ctx_protocol::cloud::effective_policy::is_server_member;
+            let nowhere: Vec<&str> = unenforced
+                .iter()
+                .map(String::as_str)
+                .filter(|m| !is_server(m))
+                .collect();
+            let mut by_cloud: Vec<&str> = e
                 .unenforced
                 .iter()
                 .map(String::as_str)
-                .partition(|m| lean_ctx_protocol::cloud::effective_policy::is_server_member(m));
+                .filter(|m| is_server(m))
+                .collect();
             by_cloud.extend(e.by_cloud.iter().map(String::as_str));
             by_cloud.sort_unstable();
             by_cloud.dedup();
@@ -577,6 +614,15 @@ pub fn status_lines(
                 lines.push(format!(
                     "By Cloud:     {} (the Cloud refuses, this instance does not check)",
                     by_cloud.join(", ")
+                ));
+            }
+            let proxied = floor.as_ref().map_or_else(Vec::new, |floor| {
+                lean_ctx_protocol::cloud::effective_policy::proxy_members(&floor.policy)
+            });
+            if !proxied.is_empty() {
+                lines.push(format!(
+                    "Proxy only:   {} (model traffic that does not go through the LeanCTX proxy is not checked)",
+                    proxied.join(", ")
                 ));
             }
             lines.push(if nowhere.is_empty() {

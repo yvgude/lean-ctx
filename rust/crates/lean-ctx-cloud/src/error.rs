@@ -100,6 +100,13 @@ pub enum CloudError {
         /// The roles a `not_permitted` refusal names (Cloud task #17).
         detail: Option<String>,
     },
+    /// `423 team_stopped`: the team is stopped, so the service takes no
+    /// change of its engines until the release. Never a refusal of the
+    /// change itself: queued work waits ([`crate::throttle::stop_hold`]).
+    TeamStopped {
+        /// When the stop began, second precision `Z`, if the answer says it.
+        since: Option<String>,
+    },
     /// Any other service answer.
     Server {
         status: u16,
@@ -459,6 +466,8 @@ pub(crate) fn wire_time(value: Option<&str>) -> Option<String> {
 
 /// The code of a one-step trial refusal (`402 trial_used`).
 pub const TRIAL_USED: &str = "trial_used";
+/// The code of a write refused because the team is stopped (HTTP 423).
+pub const TEAM_STOPPED: &str = "team_stopped";
 /// `409 not_ready`: Cloud cannot serve a signed answer yet (plans without
 /// a control key, contract §37.2). Kept as the code of a `Server` error.
 pub const NOT_READY: &str = "not_ready";
@@ -857,6 +866,17 @@ pub const RETRY_AFTER_CAP_S: u64 = 32 * 86_400;
 impl CloudError {
     /// Map a non-2xx answer to an error.
     pub(crate) fn from_response(status: u16, body: &serde_json::Value) -> Self {
+        // The only 423 of the service is the team stop, so a bare one (no
+        // body, or one an edge replaced) means the same.
+        let nested = &body["error"];
+        if status == 423
+            || nested["code"].as_str() == Some(TEAM_STOPPED)
+            || body["code"].as_str() == Some(TEAM_STOPPED)
+        {
+            return Self::TeamStopped {
+                since: wire_time(nested["since"].as_str().or(body["since"].as_str())),
+            };
+        }
         let value_reason = body["error"]["reason"].clone();
         let revocation = body["error"]["revocation"].clone();
         let trial_used = body["error"]["code"].as_str() == Some(TRIAL_USED);
@@ -1124,7 +1144,8 @@ impl CloudError {
     }
 
     /// Whether retrying later can help (a 408 request timeout counts: the
-    /// request never reached a verdict).
+    /// request never reached a verdict, and so does a team stop: the change
+    /// is taken after the release).
     pub fn is_transient(&self) -> bool {
         match self {
             Self::QuotaExceeded(q) => q.waits(),
@@ -1133,6 +1154,7 @@ impl CloudError {
                 Self::Offline(_)
                     | Self::RateLimited { .. }
                     | Self::UploadRateLimited { .. }
+                    | Self::TeamStopped { .. }
                     | Self::Server {
                         status: 408 | 500..,
                         ..
@@ -1177,6 +1199,13 @@ impl fmt::Display for CloudError {
                 Ok(())
             }
             Self::InstanceLimit(cap) => write_instance_cap(f, cap),
+            Self::TeamStopped { since } => {
+                f.write_str("the team is stopped")?;
+                if let Some(since) = since {
+                    write!(f, " since {since}")?;
+                }
+                f.write_str("; the Cloud takes changes again after the release")
+            }
             Self::QuotaExceeded(q) => write_quota(f, q),
             Self::StorageFull(s) => {
                 f.write_str("this workspace's Cloud storage is full")?;
@@ -1331,6 +1360,7 @@ impl CloudError {
             Self::PlanRequired(need) if need.trial_used() => TRIAL_USED.into(),
             Self::PlanRequired(_) => "plan_required".into(),
             Self::TrialUnsupported { .. } => "trial_unsupported".into(),
+            Self::TeamStopped { .. } => TEAM_STOPPED.into(),
             Self::DeviceFlow(why) if why == CODE_EXPIRED || why == TRIAL_CODE_EXPIRED => {
                 "expired".into()
             }
@@ -1480,6 +1510,34 @@ fn write_quota(f: &mut fmt::Formatter<'_>, q: &Quota) -> fmt::Result {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// #2212: a team stop is recognised by its code and by a bare 423, and
+    /// is a wait, never a refusal for good.
+    #[test]
+    fn a_team_stop_is_recognised_by_code_and_by_a_bare_423() {
+        let since = "2026-11-19T10:00:00Z";
+        let nested =
+            json!({"error": {"code": "team_stopped", "message": "stopped", "since": since}});
+        let flat = json!({"code": "team_stopped", "since": since});
+        for (status, body, since) in [
+            (423, nested.clone(), Some(since)),
+            (409, nested, Some(since)),
+            (423, flat, Some(since)),
+            (423, serde_json::Value::Null, None),
+            (423, json!("<html>locked</html>"), None),
+        ] {
+            let error = CloudError::from_response(status, &body);
+            assert_eq!(
+                error,
+                CloudError::TeamStopped {
+                    since: since.map(str::to_owned)
+                },
+                "{status} {body}"
+            );
+            assert!(error.is_transient());
+            assert_eq!(error.event_code(), "team_stopped");
+        }
+    }
 
     /// p37 `402 trial_used` (browser approve of a second trial): a plan
     /// refusal that says no second trial starts and where to choose a plan.

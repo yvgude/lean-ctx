@@ -531,18 +531,17 @@ pub(crate) fn has_user_decided() -> bool {
 }
 
 /// Writes the `[updates]` settings to config.toml, preserving all comments,
-/// formatting, and unrelated keys.
-pub fn set_auto_update(enabled: bool, notify_only: bool, interval_hours: u64) {
-    let Some(config_path) = crate::core::config::Config::path() else {
-        return;
-    };
-    if let Some(dir) = config_path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-
-    let mut doc = crate::config_io::load_toml_document(&config_path);
-    apply_auto_update(&mut doc, enabled, notify_only, interval_hours);
-    let _ = crate::config_io::write_toml_document(&config_path, &doc);
+/// formatting, and unrelated keys. On `Err` nothing was saved.
+pub fn set_auto_update(
+    enabled: bool,
+    notify_only: bool,
+    interval_hours: u64,
+) -> Result<(), String> {
+    let config_path = crate::core::config::Config::path()
+        .ok_or_else(|| "Cannot determine config dir".to_string())?;
+    crate::config_io::edit_toml_document(&config_path, |doc| {
+        apply_auto_update(doc, enabled, notify_only, interval_hours)
+    })
 }
 
 /// Applies the `[updates]` settings onto a TOML document in place. Pure helper
@@ -552,11 +551,15 @@ fn apply_auto_update(
     enabled: bool,
     notify_only: bool,
     interval_hours: u64,
-) {
+) -> Result<(), String> {
     let updates = doc["updates"].or_insert(toml_edit::table());
+    if !updates.is_table_like() {
+        return Err("`updates` in config.toml is not a table".to_string());
+    }
     updates["auto_update"] = toml_edit::value(enabled);
     updates["check_interval_hours"] = toml_edit::value(interval_hours as i64);
     updates["notify_only"] = toml_edit::value(notify_only);
+    Ok(())
 }
 
 #[cfg(test)]
@@ -599,7 +602,7 @@ buddy_enabled = true
         .parse::<toml_edit::DocumentMut>()
         .unwrap();
 
-        apply_auto_update(&mut doc, true, false, 12);
+        apply_auto_update(&mut doc, true, false, 12).unwrap();
 
         let result = doc.to_string();
         assert!(result.contains("auto_update = true"));
@@ -620,13 +623,29 @@ check_interval_hours = 99
         .parse::<toml_edit::DocumentMut>()
         .unwrap();
 
-        apply_auto_update(&mut doc, true, true, 6);
+        apply_auto_update(&mut doc, true, true, 6).unwrap();
 
         let result = doc.to_string();
         assert!(result.contains("auto_update = true"));
         assert!(result.contains("check_interval_hours = 6"));
         assert!(result.contains("notify_only = true"));
         assert!(!result.contains("check_interval_hours = 99"));
+    }
+
+    #[test]
+    fn set_auto_update_reports_an_invalid_config_and_leaves_it_untouched() {
+        let invalid = "broken = = =\n[telemetry]\nenabled = false\n";
+        let iso = crate::core::data_dir::isolated_data_dir_with(|dir| {
+            std::fs::write(dir.join("config.toml"), invalid).unwrap();
+        });
+        let path = iso.path().join("config.toml");
+        assert!(set_auto_update(false, false, 6).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), invalid);
+
+        // Valid TOML of the wrong shape is refused as well, without a panic.
+        std::fs::write(&path, "updates = 3\n").unwrap();
+        assert!(set_auto_update(true, false, 6).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "updates = 3\n");
     }
 
     #[test]

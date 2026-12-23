@@ -22,7 +22,17 @@ pub(crate) fn render_conflict(path: &str, lines: &[String], misses: &[AnchorMiss
         misses.len()
     );
     for m in misses {
-        if m.actual == "<eof>" {
+        if let Some(twin) = &m.twin {
+            let meant = twin.meant.map_or_else(
+                || "was rewritten or removed, or cannot be followed".to_string(),
+                |now| format!("is now line {now}"),
+            );
+            out.push_str(&format!(
+                "\n  line {}: anchor={} also fits an equal line that an edit moved here; \
+                 the line that stood here {meant}",
+                m.line, m.expected
+            ));
+        } else if m.actual == "<eof>" {
             out.push_str(&format!(
                 "\n  line {}: anchor={} but the file now has only {} lines",
                 m.line,
@@ -55,17 +65,20 @@ pub(crate) fn render_conflict(path: &str, lines: &[String], misses: &[AnchorMiss
 }
 
 /// Compute merged, de-duplicated `[start, end]` (1-based, inclusive) windows of
-/// ±[`CONFLICT_CONTEXT`] lines around each in-range miss.
-fn merged_windows(misses: &[AnchorMiss], len: usize) -> Vec<(usize, usize)> {
+/// ±[`CONFLICT_CONTEXT`] lines around each in-range miss, and around the line a
+/// twin was mistaken for.
+pub(crate) fn merged_windows(misses: &[AnchorMiss], len: usize) -> Vec<(usize, usize)> {
     if len == 0 {
         return Vec::new();
     }
     let mut ranges: Vec<(usize, usize)> = misses
         .iter()
-        .filter(|m| m.line <= len)
-        .map(|m| {
-            let start = m.line.saturating_sub(CONFLICT_CONTEXT).max(1);
-            let end = (m.line + CONFLICT_CONTEXT).min(len);
+        .flat_map(|m| [Some(m.line), m.twin.as_ref().and_then(|twin| twin.meant)])
+        .flatten()
+        .filter(|line| *line <= len)
+        .map(|line| {
+            let start = line.saturating_sub(CONFLICT_CONTEXT).max(1);
+            let end = (line + CONFLICT_CONTEXT).min(len);
             (start, end)
         })
         .collect();
@@ -96,6 +109,7 @@ mod tests {
             line,
             expected: expected.to_string(),
             actual: actual.to_string(),
+            twin: None,
         }
     }
 

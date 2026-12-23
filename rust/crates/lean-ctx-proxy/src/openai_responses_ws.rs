@@ -436,6 +436,24 @@ where
     }
 }
 
+/// Whether the turn's model is a configured alias, with a usable target or
+/// not: the same decision as on the HTTP rail, on the model alone.
+fn names_an_alias(state: &ProxyState, turn: &Value) -> bool {
+    let rules = lean_ctx::core::config::Config::load().proxy.routing.clone();
+    let mut probe = json!({ "model": turn["model"] });
+    rules.is_active()
+        && !matches!(
+            super::routing::route_request(
+                &mut probe,
+                "OpenAI",
+                &state.upstream_snapshot(),
+                &rules,
+                false,
+            ),
+            Ok(None)
+        )
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn forward_turn<S>(
     socket: &mut S,
@@ -462,6 +480,25 @@ where
     // G01: the gateway decides on the caller's turn before pruning,
     // compression or any derived store reads it, as on the HTTP rail.
     let model = doc.get("model").and_then(Value::as_str).map(str::to_owned);
+    // The Cloud provider and model rules, as on the HTTP rail. Nothing below
+    // changes the model or the upstream of a turn.
+    if let Some(refusal) = super::forward::model_rule::turn_refusal(upstream, &doc) {
+        let flow = send_gateway_refusal(socket, &refusal).await;
+        return refused_turn(flow, original_size);
+    }
+    // This rail has one upstream and applies no alias. A turn whose model is
+    // an alias was meant for another target, so it is refused
+    // instead of going to the default upstream.
+    if model.is_some() && names_an_alias(state, &doc) {
+        let refusal = GatewayRefusal::withheld(super::forward::ROUTE_UNAVAILABLE);
+        tracing::warn!(
+            "lean-ctx proxy: {} (the model is a [proxy.routing] alias; aliases are not \
+             applied to Responses WebSocket turns, use HTTP)",
+            refusal.message()
+        );
+        let flow = send_gateway_refusal(socket, &refusal).await;
+        return refused_turn(flow, original_size);
+    }
     let target = EgressTarget {
         provider: "OpenAI",
         model: model.as_deref(),

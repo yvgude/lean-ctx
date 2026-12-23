@@ -177,7 +177,13 @@ pub fn session_read_only_roots() -> Vec<PathBuf> {
 /// security gain. Upgrade to a session-keyed map only if writable roots ever go
 /// down this path.
 pub fn register_session_read_only_root(root: &Path) -> bool {
-    let canon = canonicalize_secure(root);
+    register_canonical_read_only_root(canonicalize_secure(root))
+}
+
+/// [`register_session_read_only_root`] for a root that is already resolved: it
+/// is stored exactly as checked, never resolved a second time, so a directory
+/// swapped for a link after the check does not change what is registered.
+fn register_canonical_read_only_root(canon: PathBuf) -> bool {
     let mut guard = match session_read_only_roots_cell().lock() {
         Ok(g) => g,
         Err(poisoned) => poisoned.into_inner(),
@@ -758,6 +764,7 @@ const AGENT_INSTRUCTION_ROOTS: &[(&str, &str)] = &[
 /// `mcp-auth.json`, transcripts and the rest of `~/.cursor` stay jailed.
 const CURSOR_AGENT_OUTPUT_DIRS: &[&str] = &["agent-tools", "terminals"];
 const CURSOR_AGENT_OUTPUT_LABEL: &str = "Cursor agent output";
+const HOST_SESSION_OUTPUT_LABEL: &str = "Claude Code session output";
 
 /// Cursor names a workspace's folder after the path it opened: every
 /// character other than an ASCII letter or digit becomes `-`, leading ones
@@ -881,7 +888,7 @@ fn detect_host_session_output_root(
             _,
             "tool-results" | "subagents",
             ..,
-        ] => (5, "Claude Code session output"),
+        ] => (5, HOST_SESSION_OUTPUT_LABEL),
         _ => return None,
     };
     Some((
@@ -931,7 +938,9 @@ fn detect_host_scratch_root(_candidate: &Path) -> Option<(&'static str, PathBuf)
 /// Only agent instruction roots qualify: lean-ctx's tools cannot write there
 /// (protected zone, read-only root), so a link inside was put there by the
 /// user. A language cache such as `node_modules` sits in a writable project,
-/// where an agent could plant a link to anything — those are never followed.
+/// where a repository or an agent could plant a link to anything: links inside
+/// one are never followed, and a cache directory that is itself reached through
+/// a link opens only when its target is a cache too (`admissible_root`).
 /// Targets must stay below `~` and outside protected zones, so a link cannot
 /// smuggle `~/.ssh` or a system directory in. Cursor's agent output folders
 /// are excluded: the agent writes them itself. Returns `true` when a target
@@ -979,7 +988,8 @@ pub fn register_symlink_target_read_only(candidate: &Path, root: &Path) -> bool 
 /// registers that root read-only for the session and resolves again, so the
 /// call is served instead of failing with "retry". A symlinked skill whose
 /// target is still refused gets its target opened read-only
-/// ([`register_symlink_target_read_only`]). Writes stay denied either way.
+/// ([`register_symlink_target_read_only`]). What opens is decided on the
+/// resolved root (`admissible_root`). Writes stay denied either way.
 /// One implementation for the MCP server and the one-shot CLI.
 pub fn jail_path_auto_admitting(
     candidate: &Path,
@@ -995,7 +1005,9 @@ pub fn jail_path_auto_admitting(
     if crate::core::workspace_authority::is_configured() {
         return Err(refused);
     }
-    let Some((label, root)) = detect_language_cache_root(candidate) else {
+    // Like the jail, resolve a relative path against its root, not the CWD.
+    let absolute = jail_root.join(candidate);
+    let Some((label, root)) = detect_language_cache_root(&absolute) else {
         return Err(refused);
     };
     // One output folder per Cursor workspace: another project's terminal logs
@@ -1005,11 +1017,14 @@ pub fn jail_path_auto_admitting(
     {
         return Err(refused);
     }
-    if register_session_read_only_root(&root) {
-        tracing::info!(
-            "auto-registered {label} at {} as a read-only root",
-            root.display()
-        );
+    let admitted = match admissible_root(&absolute, label, &root) {
+        Ok(admitted) => admitted,
+        Err(None) => return Err(refused),
+        Err(Some(target)) => return Err(linked_root_refusal(refused, label, &root, &target)),
+    };
+    let shown = admitted.display().to_string();
+    if register_canonical_read_only_root(admitted) {
+        tracing::info!("auto-registered {label} at {shown} as a read-only root");
     }
     let retry = jail_path_with_roots(candidate, jail_root, extra_roots);
     // Only when the jail still refuses the target is it opened — never when it
@@ -1021,11 +1036,104 @@ pub fn jail_path_auto_admitting(
     retry
 }
 
+/// The resolved directory to open for `root`, which
+/// [`detect_language_cache_root`] found in the spelling of `candidate`. The
+/// spelling proves nothing: a repository can ship `node_modules` as a link to
+/// any directory. `Err(Some(target))` when `root` resolves to a `target` that
+/// must not open, `Err(None)` when opening it would not help (nothing there, or
+/// `candidate` leaves it through `..` or a link inside).
+///
+/// - A language cache must resolve to a directory with the same marker: another
+///   worktree's `node_modules`, `.cargo/registry` on another disk. It could be
+///   requested by that path directly, so the link adds nothing.
+/// - `~/.cargo`, `~/go` and the like may live under another name elsewhere
+///   (`~/.cargo` → `/Volumes/dev/cargo`): no repository controls that spelling.
+///   The rest of the marker must still be there, outside protected zones.
+/// - Agent instruction roots sit in protected zones only the user links from;
+///   a moved one keeps its name (dotfiles managers) or lies in open home space.
+fn admissible_root(candidate: &Path, label: &str, root: &Path) -> Result<PathBuf, Option<PathBuf>> {
+    // Not the bounded variant: on a timeout that one returns the unresolved
+    // spelling, which would pass every check below.
+    let target = crate::core::pathutil::canonicalize_secure(root).map_err(|_| None)?;
+    let home = dirs::home_dir();
+    let canon_home = home.as_deref().map(canonicalize_secure);
+    if canon_home.as_ref().is_some_and(|h| h.starts_with(&target)) {
+        return Err(Some(target));
+    }
+    let open_space = |dir: &Path| {
+        !crate::core::pathutil::is_broad_or_unsafe_root(dir)
+            && !super::pathjail_scope::in_protected_zone(dir)
+    };
+
+    let marker = LANGUAGE_CACHE_PATTERNS
+        .iter()
+        .find(|(_, name, _)| *name == label)
+        .map(|(marker, _, _)| marker.trim_matches('/'));
+    let genuine = if let Some(marker) = marker {
+        let relocated = || {
+            marker.split_once('/').is_some_and(|(_, rest)| {
+                [&home, &canon_home]
+                    .into_iter()
+                    .flatten()
+                    .any(|h| root == h.join(marker))
+                    && target.ends_with(rest)
+                    && open_space(&target)
+            })
+        };
+        target.ends_with(marker) || relocated()
+    } else {
+        // Agent roots are spelled below the canonical home, the scratch
+        // directory is canonical already: unmoved means equal.
+        target == root
+            || target.file_name() == root.file_name()
+            || (label != HOST_SESSION_OUTPUT_LABEL
+                && (detect_agent_instruction_root(&target).is_some()
+                    || (canon_home.is_some_and(|h| target.starts_with(h)) && open_space(&target))))
+    };
+    if !genuine {
+        return Err(Some(target));
+    }
+    if marker.is_some() && !canonical_target(candidate).starts_with(&target) {
+        return Err(None);
+    }
+    Ok(target)
+}
+
+/// `refused`, saying that `root` leads to `target` and which config key opens
+/// it. A target that holds the home directory is not offered.
+fn linked_root_refusal(
+    mut refused: PathJailError,
+    label: &str,
+    root: &Path,
+    target: &Path,
+) -> PathJailError {
+    if let PathJailError::EscapesRoot { hint, .. } = &mut refused {
+        hint.push_str(&format!(
+            ". {} resolves to {}, which is not a {label} directory LeanCTX opens on its own",
+            root.display(),
+            target.display()
+        ));
+        let holds_home =
+            dirs::home_dir().is_some_and(|home| canonicalize_secure(&home).starts_with(target));
+        if holds_home {
+            hint.push_str("; read_only_roots can open the exact directory needed below it");
+        } else {
+            // Debug formatting quotes and escapes like a TOML string.
+            hint.push_str(&format!(
+                ". If the user placed that link, they add read_only_roots = [{:?}] to \
+                 ~/.config/lean-ctx/config.toml",
+                target.to_string_lossy()
+            ));
+        }
+    }
+    refused
+}
+
 /// Detect well-known language cache paths and return a targeted hint. Used for
 /// jail callers that don't auto-register (e.g. batch reads); the single-path
 /// ctx_read flow instead auto-registers via [`detect_language_cache_root`].
 fn detected_cache_hint(candidate: &std::path::Path) -> Option<String> {
-    let s = candidate.to_string_lossy();
+    let s = candidate.to_string_lossy().replace('\\', "/");
     for &(pattern, name, example) in LANGUAGE_CACHE_PATTERNS {
         if s.contains(pattern) {
             return Some(format!(
@@ -1039,8 +1147,10 @@ fn detected_cache_hint(candidate: &std::path::Path) -> Option<String> {
 
 /// If `candidate` sits inside a known language cache, return `(label, root)`
 /// where `root` is the path truncated at the end of the marker directory (no
-/// trailing slash). resolve_path uses this to auto-register a session read-only
-/// root so the retry resolves without a config edit or a subprocess (#899).
+/// trailing slash). [`jail_path_auto_admitting`] uses this to auto-register a
+/// session read-only root so the retry resolves without a config edit or a
+/// subprocess (#899). This reads the spelling only and grants nothing: `root`
+/// may be a link to anywhere, and `admissible_root` decides whether it opens.
 pub fn detect_language_cache_root(candidate: &Path) -> Option<(&'static str, PathBuf)> {
     if let Some(found) = detect_agent_instruction_root(candidate) {
         return Some(found);
@@ -1171,11 +1281,12 @@ fn jail_path_checked(
         // Read-only roots are also allowed for reads (they only block writes
         // via enforce_writable, not reads via the jail). The registry is
         // process-global; a Cursor output folder is per workspace, so one
-        // registered by another project's session stays jailed here.
+        // registered by another project's session stays jailed here. The roots
+        // are canonical already; resolving them again would follow a link that
+        // replaced a registered directory since.
         allow.extend(
             read_only_roots_from_env_and_config()
                 .into_iter()
-                .map(|p| canonicalize_fixed(&p))
                 .filter(|p| {
                     !is_cursor_agent_output_root(p)
                         || cursor_workspace_matches(p, jail_root, extra_roots)

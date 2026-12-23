@@ -176,9 +176,10 @@ impl BM25Index {
 
     /// Write the origins of the provider chunks this index holds beside the
     /// index file in `dir`; none (or a failed write) leaves no file, which
-    /// is the originless state.
-    pub(super) fn save_provider_origins(&self, dir: &Path) {
-        self.save_origins_at(dir, FILE);
+    /// is the originless state. A failed write is an error: without its origin
+    /// a provider chunk is neither served nor carried over a rebuild.
+    pub(super) fn save_provider_origins(&self, dir: &Path) -> std::io::Result<()> {
+        self.save_origins_at(dir, FILE)
     }
 
     /// [`Self::with_provider_origins`] for the artifact index stored at
@@ -196,7 +197,7 @@ impl BM25Index {
     #[doc(hidden)]
     pub fn save_artifact_origins(&self, index_file: &Path) {
         if let Some(dir) = index_file.parent() {
-            self.save_origins_at(dir, ARTIFACT_FILE);
+            let _ = self.save_origins_at(dir, ARTIFACT_FILE);
         }
     }
 
@@ -216,7 +217,7 @@ impl BM25Index {
         self
     }
 
-    fn save_origins_at(&self, dir: &Path, name: &str) {
+    fn save_origins_at(&self, dir: &Path, name: &str) -> std::io::Result<()> {
         let path = dir.join(name);
         let held: HashSet<&str> = if self.provider_origins.is_empty() {
             HashSet::new()
@@ -233,20 +234,26 @@ impl BM25Index {
             .filter(|(source, _)| held.contains(source.as_str()))
             .map(|(source, origin)| (source.clone(), origin.clone()))
             .collect();
-        let written = !origins.is_empty()
-            && serde_json::to_vec(&Recorded {
+        let bytes = if origins.is_empty() {
+            None
+        } else {
+            serde_json::to_vec(&Recorded {
                 version: VERSION,
                 origins,
             })
             .ok()
             .filter(|bytes| bytes.len() <= MAX_FILE_BYTES)
-            .is_some_and(|bytes| {
-                let tmp = dir.join(format!("{name}.tmp"));
-                std::fs::write(&tmp, bytes).is_ok() && std::fs::rename(&tmp, &path).is_ok()
-            });
-        if !written {
+        };
+        let Some(bytes) = bytes else {
             let _ = std::fs::remove_file(&path);
-        }
+            return Ok(());
+        };
+        let tmp = super::persist::TempBeside::new(&path);
+        std::fs::write(tmp.path(), bytes)
+            .and_then(|()| tmp.replace(&path))
+            .inspect_err(|_| {
+                let _ = std::fs::remove_file(&path);
+            })
     }
 }
 

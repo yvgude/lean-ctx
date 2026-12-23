@@ -485,3 +485,47 @@ fn a_transient_failure_keeps_the_item_for_a_later_retry() {
     );
     assert_eq!(seen.lock().unwrap().len(), 1);
 }
+
+/// #2212: a stopped team holds the evidence in its order, one refused
+/// request at most; after the release all of it goes, once.
+#[test]
+fn evidence_waits_for_a_stopped_team_and_goes_after_the_release() {
+    use crate::team_stop::stoppable::{Cloud, assert_untouched};
+    let (cloud, _dir, session) = Cloud::stopped(|_, _| json!({"ok": true}));
+    let outbox = Outbox::at(session.store.data_dir());
+    // Items of one millisecond have no order: queue them a second apart.
+    let now = UtcDateTime::now();
+    for (number, id, age) in [(42, "42", 1), (7, "7", 0)] {
+        let evidence = evidence("vault_1", id);
+        let queued_at = now - lean_ctx_time::Duration::seconds(age);
+        queue(&outbox, "vault_1", json!(number), evidence, queued_at);
+    }
+    let ids: Vec<String> = outbox
+        .list(CHANNEL_TASK_EVIDENCE)
+        .into_iter()
+        .map(|item| item.id)
+        .collect();
+    for _ in 0..3 {
+        let stopped = send(&session, &BTreeSet::new(), None, UtcDateTime::now());
+        assert!(
+            matches!(stopped, Err(CloudError::TeamStopped { .. })),
+            "{stopped:?}"
+        );
+        assert_untouched(&session, CHANNEL_TASK_EVIDENCE, &ids);
+    }
+    assert_eq!(cloud.refused(), 1, "held after the first refusal");
+
+    cloud.release();
+    crate::team_stop::before_sending(&session);
+    let run = send(&session, &BTreeSet::new(), None, UtcDateTime::now()).unwrap();
+    assert_eq!((run.sent, run.dropped), (2, 0));
+    assert!(outbox.list(CHANNEL_TASK_EVIDENCE).is_empty());
+    let paths: Vec<String> = cloud.taken().into_iter().map(|(path, _)| path).collect();
+    assert_eq!(
+        paths,
+        [
+            "/v1/vaults/vault_1/tasks/42/evidence",
+            "/v1/vaults/vault_1/tasks/7/evidence"
+        ]
+    );
+}

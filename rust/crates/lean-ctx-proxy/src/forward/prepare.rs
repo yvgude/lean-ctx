@@ -280,7 +280,8 @@ pub(crate) fn prepare_request_body(
     let control_scope = crate::holdout::enter_compression_control(compression_control);
     // Cross-shape route (enterprise#16): translate Messages→Chat-Completions
     // and compress with the target shape's compressor. An untranslatable body
-    // fails open — the route is cancelled and the request forwards natively.
+    // has no form its target accepts: the route is dropped, and the forward
+    // path refuses a request that lost its route (never sends it natively).
     let (logical_body, _, compressed_size) =
         if let Some(mut openai_body) = translated_openai_body(route.as_ref(), &parsed) {
             if wants_billed_cost {
@@ -291,11 +292,9 @@ pub(crate) fn prepare_request_body(
             if route.as_ref().is_some_and(|r| r.xlat) {
                 let decision = route.take().expect("checked is_some");
                 tracing::warn!(
-                    "lean-ctx proxy: request not translatable to OpenAI shape — \
-                 cancelling route to '{}', forwarding natively",
+                    "lean-ctx proxy: request not translatable to OpenAI shape for '{}'",
                     decision.provider_id.as_deref().unwrap_or("?")
                 );
-                parsed["model"] = serde_json::Value::String(decision.routed_from);
             }
             compress_body(parsed.clone(), original_size)
         };
@@ -313,6 +312,20 @@ pub(crate) fn prepare_request_body(
         content_dedup_tokens_saved,
         route,
     })
+}
+
+/// `doc` as the target of `route` must receive it: the target's model name
+/// and wire shape, every other field as it is. `None` = no valid form.
+pub(crate) fn body_for_route(
+    doc: &serde_json::Value,
+    route: &crate::routing::RouteDecision,
+) -> Option<serde_json::Value> {
+    let mut doc = doc.clone();
+    *doc.get_mut("model")? = serde_json::Value::String(route.model.clone());
+    if route.xlat {
+        return translated_openai_body(Some(route), &doc);
+    }
+    Some(doc)
 }
 
 /// Encodes a rewritten logical JSON body with the caller's `Content-Encoding`,

@@ -276,6 +276,73 @@ class PublicExportTest(unittest.TestCase):
                 self.assertEqual(result.returncode, code, result.stderr)
                 self.assertIn(message, result.stderr)
 
+    def commit_file(self, repo: Path, name: str, text: str | None, message: str = "change") -> str:
+        path = repo / name
+        if text is None:
+            path.unlink()
+        else:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        git(repo, "add", "-A")
+        git(repo, "commit", "-q", "-m", message)
+        return git(repo, "rev-parse", "HEAD")
+
+    def test_an_export_may_not_undo_a_change_made_in_the_public_repository(self) -> None:
+        # #2214 was merged on GitHub only; the 3.12.3 export replaced the tree,
+        # deleting its new file and reverting the workflow that used it.
+        public = self.base / "public"
+        public.mkdir()
+        git(public, "init", "-q")
+        self.commit_file(public, "README.md", "public\n")
+        exported = self.commit_file(public, "rust/src/lib.rs", "pub fn f() {}\n",
+                                    f"chore(release): 1.0.0\n\nExported from private source {self.commit} (r).")
+
+        def check(public_commit: str, *extra: str) -> subprocess.CompletedProcess[str]:
+            return self.run_tool("check-public", "--repo", str(self.repo), "--source-commit", self.commit,
+                                 "--manifest", str(self.manifest), "--public", str(public),
+                                 "--public-commit", public_commit, *extra)
+
+        self.commit = self.commit_file(self.repo, "README.md", "private release work\n")
+        self.assertEqual(check(exported).returncode, 0, check(exported).stderr)
+
+        for name, text in {"rust/new.py": "print()\n", "rust/src/lib.rs": "pub fn fixed() {}\n",
+                           "README.md": None}.items():
+            with self.subTest(name):
+                git(public, "checkout", "-q", "--detach", exported)
+                head = self.commit_file(public, name, text)
+                lost = check(head)
+                self.assertEqual(lost.returncode, 1, lost.stdout)
+                self.assertIn(f"public change not in the export: {name}\n", lost.stderr)
+                self.assertEqual(check(head, "--discard-public-changes", exported).returncode, 1)
+                self.assertEqual(check(head, "--discard-public-changes", head).returncode, 0)
+                # Taken into the private source: nothing is lost, also when a
+                # later private commit changed the file again on purpose.
+                self.commit = self.commit_file(self.repo, name, text)
+                self.assertEqual(check(head).returncode, 0, check(head).stderr)
+                if text is not None:
+                    self.commit = self.commit_file(self.repo, name, "later private edit\n")
+                    self.assertEqual(check(head).returncode, 0, check(head).stderr)
+
+        # Content the private source had only before the last export is no proof
+        # that a later public commit restoring it was seen.
+        git(public, "checkout", "-q", "--detach", exported)
+        self.commit_file(public, "rust/src/lib.rs", "later private edit\n",
+                         f"chore(release): 1.0.1\n\nExported from private source {self.commit} (r).")
+        restored = self.commit_file(public, "rust/src/lib.rs", "pub fn f() {}\n")
+        self.assertIn("not in the export: rust/src/lib.rs", check(restored).stderr)
+
+        # Without an earlier export commit nothing can be judged: refuse.
+        git(public, "checkout", "-q", "--orphan", "unrelated")
+        unrelated = self.commit_file(public, "README.md", "public\n")
+        self.assertIn("no earlier export commit", check(unrelated).stderr)
+
+    def test_the_release_export_runs_the_public_change_check_first(self) -> None:
+        script = SCRIPT.parent / "release" / "export_to_github.sh"
+        if not script.is_file():
+            self.skipTest("the release export script is private")
+        text = script.read_text(encoding="utf-8")
+        self.assertLess(text.index('public-export.py" check-public'), text.index("rsync -a --delete"))
+
     def write(self, name: str, text: str) -> None:
         path = self.out / name
         path.parent.mkdir(parents=True, exist_ok=True)

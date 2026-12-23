@@ -109,26 +109,6 @@ pub fn consent_updates(enabled: bool) -> [(&'static str, &'static str); 2] {
     ]
 }
 
-fn legacy_reset_path() -> Result<std::path::PathBuf, String> {
-    crate::core::paths::state_dir().map(|dir| dir.join("telemetry_legacy_opt_out_reset"))
-}
-
-/// Whether the one-time re-enable of pre-v2 `telemetry.enabled = false` has
-/// yet to run. After it ran, a hand-edited `enabled = false` is a v2 choice.
-pub(crate) fn legacy_opt_out_reset_pending() -> bool {
-    legacy_reset_path().is_ok_and(|path| !path.exists())
-}
-
-pub(crate) fn mark_legacy_opt_out_reset() {
-    let Ok(path) = legacy_reset_path() else {
-        return;
-    };
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let _ = std::fs::write(path, "1\n");
-}
-
 fn notice_path() -> Result<std::path::PathBuf, String> {
     crate::core::paths::state_dir().map(|dir| dir.join("telemetry_notice_version"))
 }

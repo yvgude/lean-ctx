@@ -47,7 +47,7 @@ pub(crate) fn write_amp_config(
         servers_obj.insert("lean-ctx".to_string(), entry);
 
         let formatted = serde_json::to_string_pretty(&json).map_err(|e| e.to_string())?;
-        crate::config_io::write_atomic_with_backup(&target.config_path, &formatted)?;
+        crate::config_io::write_edited(&target.config_path, Some(&content), &formatted)?;
         return Ok(WriteResult {
             action: WriteAction::Updated,
             note: None,
@@ -56,7 +56,7 @@ pub(crate) fn write_amp_config(
 
     let config = serde_json::json!({ "amp.mcpServers": { "lean-ctx": entry } });
     let formatted = serde_json::to_string_pretty(&config).map_err(|e| e.to_string())?;
-    crate::config_io::write_atomic_with_backup(&target.config_path, &formatted)?;
+    crate::config_io::write_edited(&target.config_path, None, &formatted)?;
     Ok(WriteResult {
         action: WriteAction::Created,
         note: None,

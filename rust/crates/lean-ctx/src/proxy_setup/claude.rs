@@ -3,7 +3,10 @@
 
 use std::path::Path;
 
-use super::util::{is_local_lean_ctx_url, is_proxy_reachable, shell_anthropic_endpoint};
+use super::util::{
+    is_local_lean_ctx_url, is_proxy_reachable, read_agent_json, report_not_updated,
+    shell_anthropic_endpoint, write_agent_json,
+};
 
 /// Returns true when an Anthropic **API key** is available for the proxy to forward
 /// upstream.
@@ -105,7 +108,7 @@ pub(crate) fn repair_claude_subscription_env(home: &Path, owned_url: &str) -> Re
     }
 
     let rendered = serde_json::to_string_pretty(&doc).map_err(|error| error.to_string())?;
-    lean_ctx::config_io::write_atomic_with_backup(&settings_path, &(rendered + "\n"))
+    lean_ctx::config_io::write_edited(&settings_path, Some(&existing), &(rendered + "\n"))
 }
 
 pub(crate) fn uninstall_claude_env(home: &Path, quiet: bool) {
@@ -113,14 +116,10 @@ pub(crate) fn uninstall_claude_env(home: &Path, quiet: bool) {
 
     let settings_dir = lean_ctx::core::editor_registry::claude_state_dir(home);
     let settings_path = settings_dir.join("settings.json");
-    let existing = match std::fs::read_to_string(&settings_path) {
-        Ok(s) if !s.trim().is_empty() => s,
-        _ => return,
+    let Some(before) = read_agent_json("Claude Code", &settings_path) else {
+        return;
     };
-    let mut doc: serde_json::Value = match lean_ctx::core::jsonc::parse_jsonc(&existing) {
-        Ok(v) => v,
-        Err(_) => return,
-    };
+    let mut doc = before.clone();
 
     let Some(env_obj) = doc.get_mut("env").and_then(|e| e.as_object_mut()) else {
         return;
@@ -137,26 +136,23 @@ pub(crate) fn uninstall_claude_env(home: &Path, quiet: bool) {
     }
 
     let cfg = Config::load();
-    if let Some(ref upstream) = cfg.proxy.anthropic_upstream {
+    let done = if let Some(ref upstream) = cfg.proxy.anthropic_upstream {
         env_obj.insert(
             "ANTHROPIC_BASE_URL".to_string(),
             serde_json::Value::String(upstream.clone()),
         );
-        if !quiet {
-            println!("  ✓ Restored ANTHROPIC_BASE_URL → {upstream} in Claude Code settings");
-        }
+        format!("Restored ANTHROPIC_BASE_URL → {upstream} in Claude Code settings")
     } else {
         env_obj.remove("ANTHROPIC_BASE_URL");
         if env_obj.is_empty() {
             doc.as_object_mut().map(|o| o.remove("env"));
         }
-        if !quiet {
-            println!("  ✓ Removed ANTHROPIC_BASE_URL from Claude Code settings");
-        }
-    }
+        "Removed ANTHROPIC_BASE_URL from Claude Code settings".to_string()
+    };
 
-    let content = serde_json::to_string_pretty(&doc).unwrap_or_default();
-    let _ = std::fs::write(&settings_path, content + "\n");
+    if write_agent_json("Claude Code", &settings_path, &before, &doc) && !quiet {
+        println!("  ✓ {done}");
+    }
 }
 
 pub(crate) fn install_claude_env(home: &Path, port: u16, quiet: bool) {
@@ -170,15 +166,10 @@ pub(crate) fn install_claude_env_inner(home: &Path, port: u16, quiet: bool, forc
 
     let settings_dir = lean_ctx::core::editor_registry::claude_state_dir(home);
     let settings_path = settings_dir.join("settings.json");
-    let existing = std::fs::read_to_string(&settings_path).unwrap_or_default();
-    let mut doc: serde_json::Value = if existing.trim().is_empty() {
-        serde_json::json!({})
-    } else {
-        match lean_ctx::core::jsonc::parse_jsonc(&existing) {
-            Ok(v) => v,
-            Err(_) => return,
-        }
+    let Some(before) = read_agent_json("Claude Code", &settings_path) else {
+        return;
     };
+    let mut doc = before.clone();
 
     let current_url = doc
         .get("env")
@@ -196,6 +187,11 @@ pub(crate) fn install_claude_env_inner(home: &Path, port: u16, quiet: bool, forc
         if !quiet {
             warn_claude_subscription_skip();
         }
+        return;
+    }
+
+    if doc.get("env").is_some_and(|env| !env.is_object()) {
+        report_not_updated("Claude Code", &settings_path, "`env` is not an object");
         return;
     }
 
@@ -279,10 +275,7 @@ pub(crate) fn install_claude_env_inner(home: &Path, port: u16, quiet: bool, forc
         );
     }
 
-    let _ = std::fs::create_dir_all(&settings_dir);
-    let content = serde_json::to_string_pretty(&doc).unwrap_or_default();
-    let _ = std::fs::write(&settings_path, content + "\n");
-    if !quiet {
+    if write_agent_json("Claude Code", &settings_path, &before, &doc) && !quiet {
         println!("  Configured ANTHROPIC_BASE_URL in Claude Code settings");
     }
 }

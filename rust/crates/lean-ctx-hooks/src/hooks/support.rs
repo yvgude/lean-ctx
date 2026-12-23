@@ -1,10 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 use std::path::Path;
 
+use super::agents::shared::{
+    read_agent_json_config, read_agent_text_config, report_unreadable_agent_config,
+    write_agent_config, write_agent_json_config,
+};
+
 pub(crate) fn install_named_json_server(
     name: &str,
     display_path: &str,
-    config_path: &std::path::Path,
+    config_path: &Path,
     root_key: &str,
     entry: serde_json::Value,
 ) {
@@ -22,72 +27,36 @@ pub(crate) fn install_named_json_server(
         return;
     }
 
-    if let Some(parent) = config_path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-
-    if config_path.exists() {
-        let content = std::fs::read_to_string(config_path).unwrap_or_default();
-        if content.contains("lean-ctx") {
+    match upsert_named_json_server(config_path, "", root_key, entry) {
+        Ok(true) => print_named_json_server_success(name, display_path),
+        Ok(false) => {
             if !super::mcp_server_quiet_mode() {
                 eprintln!("{name} MCP already configured at {display_path}");
             }
-            return;
         }
-        if update_named_json_server(config_path, &content, root_key, &entry) {
-            print_named_json_server_success(name, display_path);
-            return;
-        }
-    }
-
-    if write_named_json_server_root(config_path, root_key, entry) {
-        print_named_json_server_success(name, display_path);
-    } else {
-        tracing::error!("Failed to configure {name}");
+        Err(error) => report_unreadable_agent_config(name, &error),
     }
 }
 
-fn update_named_json_server(
-    config_path: &std::path::Path,
-    content: &str,
-    root_key: &str,
-    entry: &serde_json::Value,
-) -> bool {
-    let Ok(mut json) = lean_ctx::core::jsonc::parse_jsonc(content) else {
-        return false;
-    };
-    let Some(obj) = json.as_object_mut() else {
-        return false;
-    };
-    let servers = obj
-        .entry(root_key.to_string())
-        .or_insert_with(|| serde_json::json!({}));
-    let Some(servers_obj) = servers.as_object_mut() else {
-        return false;
-    };
-    servers_obj.insert("lean-ctx".to_string(), entry.clone());
-    write_json_config(config_path, &json)
-}
-
-fn write_named_json_server_root(
-    config_path: &std::path::Path,
+/// Adds the lean-ctx entry under `root_key` and keeps everything else in the
+/// file; `Ok(false)` when that entry exists. A file that cannot be read, parsed
+/// or merged into is an error and stays byte-identical.
+pub(super) fn upsert_named_json_server(
+    config_path: &Path,
+    agent_id: &str,
     root_key: &str,
     entry: serde_json::Value,
-) -> bool {
-    let mut servers = serde_json::Map::new();
-    servers.insert("lean-ctx".to_string(), entry);
-
-    let mut root = serde_json::Map::new();
-    root.insert(root_key.to_string(), serde_json::Value::Object(servers));
-
-    write_json_config(config_path, &serde_json::Value::Object(root))
-}
-
-fn write_json_config(config_path: &std::path::Path, value: &serde_json::Value) -> bool {
-    let Ok(json_str) = serde_json::to_string_pretty(value) else {
-        return false;
-    };
-    std::fs::write(config_path, json_str).is_ok()
+) -> Result<bool, String> {
+    let before = read_agent_json_config(config_path, agent_id)?;
+    if !before[root_key]["lean-ctx"].is_null() {
+        return Ok(false);
+    }
+    let mut json = before.clone();
+    if !json[root_key].is_object() {
+        json[root_key] = serde_json::json!({});
+    }
+    json[root_key]["lean-ctx"] = entry;
+    write_agent_json_config(config_path, agent_id, &before, &json)
 }
 
 fn print_named_json_server_success(name: &str, display_path: &str) {
@@ -120,14 +89,13 @@ pub(super) fn install_codex_instruction_docs(codex_dir: &Path) -> bool {
                 lean_ctx::marked_block::contains_marker_line(&c, CODEX_AGENTS_BLOCK_START)
             })
         {
-            lean_ctx::marked_block::remove_from_file(
+            changed |= lean_ctx::marked_block::remove_from_file(
                 &agents_path,
                 CODEX_AGENTS_BLOCK_START,
                 CODEX_AGENTS_BLOCK_END,
                 true,
                 "Codex AGENTS.md lean-ctx block",
             );
-            changed = true;
         }
         return changed;
     }
@@ -139,7 +107,8 @@ pub(super) fn install_codex_instruction_docs(codex_dir: &Path) -> bool {
     let existing_lean_ctx = std::fs::read_to_string(&lean_ctx_md).unwrap_or_default();
     if existing_lean_ctx != lean_ctx_content {
         super::write_file(&lean_ctx_md, &lean_ctx_content);
-        changed = true;
+        // `write_file` reports a failure and returns nothing.
+        changed = std::fs::read_to_string(&lean_ctx_md).is_ok_and(|now| now == lean_ctx_content);
     }
 
     // Dedicated mode (#343): never touch AGENTS.md. The Codex SessionStart hook
@@ -152,14 +121,13 @@ pub(super) fn install_codex_instruction_docs(codex_dir: &Path) -> bool {
                 lean_ctx::marked_block::contains_marker_line(&c, CODEX_AGENTS_BLOCK_START)
             })
         {
-            lean_ctx::marked_block::remove_from_file(
+            changed |= lean_ctx::marked_block::remove_from_file(
                 &agents_path,
                 CODEX_AGENTS_BLOCK_START,
                 CODEX_AGENTS_BLOCK_END,
                 true,
                 "Codex AGENTS.md lean-ctx block",
             );
-            changed = true;
         }
         return changed;
     }
@@ -179,40 +147,53 @@ pub(super) fn install_codex_instruction_docs(codex_dir: &Path) -> bool {
         rules = rules_path.display()
     );
 
+    match upsert_codex_agents_block(&agents_path, &block) {
+        Ok(written) => changed || written,
+        Err(error) => {
+            report_unreadable_agent_config("Codex", &error);
+            changed
+        }
+    }
+}
+
+/// Puts the lean-ctx block into the user's AGENTS.md and keeps the rest.
+fn upsert_codex_agents_block(agents_path: &Path, block: &str) -> Result<bool, String> {
     if !agents_path.exists() {
         let content = format!("# Global Agent Instructions\n\n{block}");
-        super::write_file(&agents_path, &content);
-        return true;
+        return write_agent_config(agents_path, "", &content);
     }
 
-    let existing = std::fs::read_to_string(&agents_path).unwrap_or_default();
+    let existing = read_agent_text_config(agents_path)?;
 
-    if lean_ctx::marked_block::contains_marker_line(&existing, CODEX_AGENTS_BLOCK_START) {
+    let has_block = lean_ctx::marked_block::block_span(
+        &existing,
+        CODEX_AGENTS_BLOCK_START,
+        CODEX_AGENTS_BLOCK_END,
+    )
+    .is_some();
+    if has_block {
         let updated = lean_ctx::marked_block::replace_marked_block(
             &existing,
             CODEX_AGENTS_BLOCK_START,
             CODEX_AGENTS_BLOCK_END,
-            &block,
+            block,
         );
-        if updated != existing {
-            super::write_file(&agents_path, &updated);
-            return true;
-        }
-        return changed;
+        return write_agent_config(agents_path, &existing, &updated);
     }
 
-    if existing.contains("lean-ctx") || existing.contains("LEAN-CTX") {
-        return changed;
+    // A half-deleted block gets a complete one beside it.
+    let half = lean_ctx::marked_block::contains_marker_line(&existing, CODEX_AGENTS_BLOCK_START);
+    if !half && (existing.contains("lean-ctx") || existing.contains("LEAN-CTX")) {
+        return Ok(false);
     }
 
-    let mut out = existing;
+    let mut out = existing.clone();
     if !out.ends_with('\n') {
         out.push('\n');
     }
     out.push('\n');
-    out.push_str(&block);
-    super::write_file(&agents_path, &out);
-    true
+    out.push_str(block);
+    write_agent_config(agents_path, &existing, &out)
 }
 
 fn codex_instruction_doc_content() -> String {

@@ -12,6 +12,8 @@ mistake fails instead of exporting.
            files into an empty directory and a receipt beside it
   verify   check that a directory is exactly the receipt's tree — the whole
            tree, every path — and that the receipt follows from the manifest
+  check-public  refuse an export that would undo a change made in the public
+           repository and never taken into the private source
 
 This tool selects paths. It grants no right: licence classification stays with
 `ip-provenance-audit.py`, dependency closure with `check-source-layout.py
@@ -387,6 +389,59 @@ def verify(
             raise ExportError(f"generated file differs from the manifest digest: {path!r}")
 
 
+def _blobs(repo: Path, commit: str, paths: list[str]) -> dict[str, str]:
+    """path -> blob id of the listed paths that exist at `commit`."""
+    wanted, found = set(paths), {}
+    for record in _git(repo, "ls-tree", "-r", "-z", "--full-tree", commit).split(b"\x00"):
+        if record:
+            meta, name = record.split(b"\t", 1)
+            if name.decode("utf-8") in wanted:
+                found[name.decode("utf-8")] = meta.decode().split()[2]
+    return found
+
+
+def lost_public_changes(repo: Path, commit: str, manifest: Manifest, public: Path,
+                        public_commit: str) -> list[str]:
+    """Paths changed in the public repository since its last export that `commit` never took in.
+
+    An export replaces the whole public tree, so a change merged there and not
+    carried into the private source disappears with the next release (#2214 was
+    merged publicly, and the 3.12.3 export deleted and reverted it). A change
+    counts as taken in when the export has the same content, or when the private
+    history since the last export's source had it: then a later private commit
+    changed it on purpose.
+    """
+    log = _git(public, "log", "-n1", "--format=%H%x00%B", "-E",
+               "--grep=^Exported from (the )?private source [0-9a-f]{40}", public_commit).decode()
+    last_export, _, message = log.partition("\x00")
+    source = re.search(r"^Exported from (?:the )?private source ([0-9a-f]{40})\b", message, re.M)
+    if not source:
+        raise ExportError(f"no earlier export commit is reachable from {public_commit} in the public "
+                          "repository, so changes made there cannot be told apart")
+    last_source = source.group(1)
+    changed = [
+        name.decode("utf-8")
+        for name in _git(public, "diff-tree", "-r", "-z", "--name-only", "--no-renames",
+                         last_export, public_commit).split(b"\x00")
+        if name and name.decode("utf-8") not in {RECEIPT_NAME, *manifest.generated}
+    ]
+    if not changed:
+        return []
+    exported = {row["path"]: row["blob"] for row in select(repo, commit, manifest)}
+    live = _blobs(public, public_commit, changed)
+    lost = []
+    for path in sorted(changed):
+        blob = live.get(path)
+        if exported.get(path) == blob:
+            continue
+        if blob is not None and _git(repo, "log", "-n1", "--format=%H", "-m", "--full-history",
+                                     f"--find-object={blob}", f"{last_source}..{commit}", "--",
+                                     f":(literal){path}").strip():
+            continue
+        lost.append(path)
+    return lost
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     commands = parser.add_subparsers(dest="command", required=True)
@@ -404,6 +459,15 @@ def main() -> int:
     check.add_argument("--receipt-sha256", help="digest of the receipt a release pinned")
     check.add_argument("--staging", action="store_true",
                        help="before the release steps ran: required generated files may be absent")
+    drift = commands.add_parser("check-public",
+                                help="refuse an export that would undo changes made in the public repository")
+    drift.add_argument("--repo", type=Path, required=True)
+    drift.add_argument("--source-commit", required=True)
+    drift.add_argument("--manifest", type=Path, required=True)
+    drift.add_argument("--public", type=Path, required=True, help="checkout of the public repository")
+    drift.add_argument("--public-commit", required=True, help="full id of the commit the export replaces")
+    drift.add_argument("--discard-public-changes", metavar="COMMIT",
+                       help="undo the listed changes on purpose; must repeat --public-commit")
     args = parser.parse_args()
     try:
         if args.command == "export":
@@ -415,6 +479,21 @@ def main() -> int:
                 f"exported {len(receipt['files'])} files, tree {receipt['tree_sha256']}, "
                 f"receipt {receipt_sha256(receipt)}"
             )
+        elif args.command == "check-public":
+            if not COMMIT.fullmatch(args.public_commit):
+                raise ExportError("--public-commit must be a full 40-hex commit id, not a moving ref")
+            lost = lost_public_changes(args.repo, args.source_commit, Manifest(args.manifest),
+                                       args.public, args.public_commit)
+            for path in lost:
+                print(f"public change not in the export: {path}", file=sys.stderr)
+            if lost and args.discard_public_changes != args.public_commit:
+                raise ExportError(
+                    f"the export would undo {len(lost)} change(s) made in the public repository since its "
+                    "last export; bring them into the private source first, or pass "
+                    f"--discard-public-changes {args.public_commit} to drop them on purpose"
+                )
+            print(f"{len(lost)} public change(s) discarded on purpose" if lost
+                  else "the export keeps every change made in the public repository")
         else:
             if bool(args.repo) != bool(args.source_commit):
                 raise ExportError("--repo and --source-commit belong together")

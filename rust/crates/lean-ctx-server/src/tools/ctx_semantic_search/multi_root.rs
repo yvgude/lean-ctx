@@ -148,9 +148,13 @@ pub(crate) fn workspace_search(
     #[cfg(not(feature = "embeddings"))]
     let cov_count = 0usize;
 
+    let mut incomplete: Vec<String> = Vec::new();
     for r in &roots {
         let label = label_for_root(r);
         let index = BM25Index::load_or_build(r);
+        if index.is_incomplete() {
+            incomplete.push(label.clone());
+        }
         if index.doc_count == 0 {
             continue;
         }
@@ -258,8 +262,15 @@ pub(crate) fn workspace_search(
         rrf_merge_hybrid(per_project, top_k)
     };
 
+    let note = (!incomplete.is_empty()).then(|| {
+        format!(
+            "{} Projects: {}",
+            lean_ctx::core::bm25_index::INCOMPLETE_INDEX_NOTE,
+            incomplete.join(", ")
+        )
+    });
     if fused.is_empty() {
-        return "No code files found to index.".to_string();
+        return with_note("No code files found to index.".to_string(), note.as_deref());
     }
 
     fused.truncate(top_k);
@@ -301,7 +312,7 @@ pub(crate) fn workspace_search(
             out.push_str(&format!("- {w}\n"));
         }
     }
-    out
+    with_note(out, note.as_deref())
 }
 
 pub(crate) fn rrf_merge_hybrid(
@@ -396,7 +407,7 @@ pub(crate) fn dense_results_for_root(
     // #512: cold-start guard for the CLI/editor (`search_hits`) path — the twin of
     // the MCP `dense_search_mode` guard. Explicit dense fails fast on a cold index
     // rather than embed the whole corpus inline under the request.
-    if let Some(pending) = cold_start_embed_guard(&embed_idx, index) {
+    if let Some(pending) = cold_start_embed_guard(&mut embed_idx, root, index) {
         return Err(dense_build_hint(pending, true));
     }
     let (aligned, coverage, changed_files) =
@@ -437,7 +448,7 @@ pub(crate) fn hybrid_results_for_root(
     // #512: cold-start guard for the CLI/editor (`search_hits`) path — the twin of
     // the MCP `hybrid_search_mode` guard. Degrade to BM25 on a cold index rather
     // than embed the whole corpus inline under the request.
-    if let Some(pending) = cold_start_embed_guard(&embed_idx, index) {
+    if let Some(pending) = cold_start_embed_guard(&mut embed_idx, root, index) {
         tracing::info!(
             pending,
             "hybrid cold-start guard: dense index not built — degrading to BM25 \

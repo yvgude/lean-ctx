@@ -460,15 +460,38 @@ pub fn write_bytes_with_fallback(
     bytes: &[u8],
     permissions: Option<&std::fs::Permissions>,
 ) -> Result<(), String> {
-    match try_atomic_write(path, bytes, permissions) {
-        Ok(()) => Ok(()),
+    write_bytes_with_fallback_if(path, bytes, permissions, || true).map(|_| ())
+}
+
+/// [`write_bytes_with_fallback`] with a last word for the caller, asked right
+/// before the replace (see [`try_atomic_write_if`]) and again before the
+/// in-place fallback. `Ok(false)` means it said no and `path` is untouched.
+pub fn write_bytes_with_fallback_if(
+    path: &Path,
+    bytes: &[u8],
+    permissions: Option<&std::fs::Permissions>,
+    may_commit: impl Fn() -> bool,
+) -> Result<bool, String> {
+    let refused = std::cell::Cell::new(false);
+    let admitted = || {
+        refused.set(!may_commit());
+        !refused.get()
+    };
+    match try_atomic_write_if(path, bytes, permissions, admitted) {
+        Ok(()) => Ok(true),
+        Err(_) if refused.get() => Ok(false),
         Err(e) if is_readonly_dir_error(&e) && path.is_file() => {
-            in_place_overwrite(path, bytes, permissions).map_err(|fallback_err| {
-                format!(
-                    "atomic write failed ({e}); in-place fallback also failed: {fallback_err} ({})",
-                    path.display()
-                )
-            })
+            if !may_commit() {
+                return Ok(false);
+            }
+            in_place_overwrite(path, bytes, permissions)
+                .map(|()| true)
+                .map_err(|fallback_err| {
+                    format!(
+                        "atomic write failed ({e}); in-place fallback also failed: {fallback_err} ({})",
+                        path.display()
+                    )
+                })
         }
         Err(e) => Err(format!("atomic write failed: {e} ({})", path.display())),
     }

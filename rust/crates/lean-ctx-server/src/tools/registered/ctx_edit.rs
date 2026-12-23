@@ -227,6 +227,8 @@ pub(crate) fn observe_mcp_edit(
     before: &[u8],
     after: &[u8],
 ) {
+    // Anchors read before this edit can follow the lines it shifted (#812).
+    crate::tools::ctx_patch::versions::record_bytes(path, before, after);
     if before != after && !ctx.project_root.is_empty() {
         // Facts anchored to this file are to verify once its code moved.
         crate::tools::ctx_knowledge::freshness::mark_edited(&ctx.project_root, path);

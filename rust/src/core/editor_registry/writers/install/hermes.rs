@@ -26,7 +26,7 @@ pub(crate) fn write_hermes_yaml(
             }
             let cleaned = remove_hermes_yaml_lean_ctx_block(&content);
             let updated = upsert_hermes_yaml_mcp(&cleaned, &lean_ctx_block);
-            crate::config_io::write_atomic_with_backup(&target.config_path, &updated)?;
+            crate::config_io::write_edited(&target.config_path, Some(&content), &updated)?;
             return Ok(WriteResult {
                 action: WriteAction::Updated,
                 note: None,
@@ -34,7 +34,7 @@ pub(crate) fn write_hermes_yaml(
         }
 
         let updated = upsert_hermes_yaml_mcp(&content, &lean_ctx_block);
-        crate::config_io::write_atomic_with_backup(&target.config_path, &updated)?;
+        crate::config_io::write_edited(&target.config_path, Some(&content), &updated)?;
         return Ok(WriteResult {
             action: WriteAction::Updated,
             note: None,
@@ -42,7 +42,7 @@ pub(crate) fn write_hermes_yaml(
     }
 
     let content = format!("mcp_servers:\n{lean_ctx_block}\n");
-    crate::config_io::write_atomic_with_backup(&target.config_path, &content)?;
+    crate::config_io::write_edited(&target.config_path, None, &content)?;
     Ok(WriteResult {
         action: WriteAction::Created,
         note: None,

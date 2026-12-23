@@ -292,10 +292,10 @@ pub fn set_profile_in_config(profile_name: &str) -> Result<(), String> {
     let config_path = crate::core::config::Config::path()
         .ok_or_else(|| "Cannot determine config dir".to_string())?;
 
-    let mut doc = crate::config_io::load_toml_document(&config_path);
-    doc["tool_profile"] = toml_edit::value(profile_name);
-    crate::config_io::write_toml_document(&config_path, &doc)?;
-    Ok(())
+    crate::config_io::edit_toml_document(&config_path, |doc| {
+        doc["tool_profile"] = toml_edit::value(profile_name);
+        Ok(())
+    })
 }
 
 /// Removes the `tool_profile` key from config.toml, restoring the lean
@@ -305,16 +305,10 @@ pub fn set_profile_in_config(profile_name: &str) -> Result<(), String> {
 pub fn clear_profile_in_config() -> Result<(), String> {
     let config_path = crate::core::config::Config::path()
         .ok_or_else(|| "Cannot determine config dir".to_string())?;
-    if !config_path.exists() {
-        return Ok(());
-    }
-
-    let mut doc = crate::config_io::load_toml_document(&config_path);
-    if doc.remove("tool_profile").is_none() {
-        return Ok(());
-    }
-    crate::config_io::write_toml_document(&config_path, &doc)?;
-    Ok(())
+    crate::config_io::edit_toml_document(&config_path, |doc| {
+        doc.remove("tool_profile");
+        Ok(())
+    })
 }
 
 #[cfg(test)]
@@ -665,6 +659,23 @@ mod tests {
     fn clear_profile_on_missing_config_is_ok() {
         let _iso = crate::core::data_dir::isolated_data_dir();
         clear_profile_in_config().unwrap();
+    }
+
+    /// A typo in config.toml must not cost the user every other setting.
+    #[test]
+    fn profile_switch_leaves_an_invalid_config_untouched() {
+        let invalid = "tool_profile = \"power\"\nbroken = = =\n[telemetry]\nenabled = false\n";
+        let iso = crate::core::data_dir::isolated_data_dir_with(|dir| {
+            std::fs::write(dir.join("config.toml"), invalid).unwrap();
+        });
+        for result in [set_profile_in_config("minimal"), clear_profile_in_config()] {
+            let err = result.unwrap_err();
+            assert!(err.contains("config.toml"), "names the file: {err}");
+        }
+        assert_eq!(
+            std::fs::read_to_string(iso.path().join("config.toml")).unwrap(),
+            invalid
+        );
     }
 
     #[test]

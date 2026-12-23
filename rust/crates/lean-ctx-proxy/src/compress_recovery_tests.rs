@@ -205,7 +205,7 @@ fn pruning_under_protection_needs_a_bound_copy() {
 /// through `pre_optimize`). Under protection a host-authored turn has no
 /// lineage and stays whole with `recovery.unknown_lineage`; text the Engine
 /// delivered is cut with the stub of a copy that resolves to the original.
-/// Developer mode cuts both to the limit, as before.
+/// Developer mode has no such copy: both stay whole.
 #[test]
 fn truncation_under_protection_needs_a_bound_copy() {
     use crate::pre_optimize::pre_optimize;
@@ -239,7 +239,7 @@ fn truncation_under_protection_needs_a_bound_copy() {
 
     let mut body = request();
     let (result, kept) = observing(Reader::Model, || pre_optimize(&mut body));
-    assert!(result.is_some());
+    assert!(result.is_some_and(|result| result.tokens_pruned > 0));
     let cut = text_of(&body, 0);
     assert!(cut.len() < delivered_text.len());
     assert!(cut.starts_with(&delivered_text[..200]));
@@ -257,9 +257,8 @@ fn truncation_under_protection_needs_a_bound_copy() {
     developer_mode();
     let mut body = request();
     let (result, kept) = observing(Reader::Model, || pre_optimize(&mut body));
-    assert!(result.is_some());
-    assert_eq!(text_of(&body, 0), &delivered_text[..200]);
-    assert_eq!(text_of(&body, 1), &host_text[..200]);
+    assert!(result.is_some_and(|result| result.tokens_pruned == 0));
+    assert_eq!(body, request());
     assert!(kept.is_empty());
 }
 

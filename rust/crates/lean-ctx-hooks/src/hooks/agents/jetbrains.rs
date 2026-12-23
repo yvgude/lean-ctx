@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::super::resolve_binary_path;
+use super::super::support::upsert_named_json_server;
+use super::shared::report_unreadable_agent_config;
 
 pub(crate) fn install_jetbrains_hook() {
     // #281: the JetBrains integration is MCP-only (a copy/paste snippet), so an
@@ -21,40 +23,17 @@ pub(crate) fn install_jetbrains_hook() {
         "env": super::super::mcp_server_env_json()
     });
 
-    if config_path.exists() {
-        let content = std::fs::read_to_string(&config_path).unwrap_or_default();
-        if content.contains("lean-ctx") {
-            eprintln!("JetBrains MCP snippet already written to {display_path}");
-            print_jetbrains_manual_step(display_path);
+    match upsert_named_json_server(&config_path, "jetbrains", "mcpServers", entry) {
+        Ok(true) => {
+            eprintln!("  \x1b[32m✓\x1b[0m JetBrains MCP snippet written to {display_path}");
+        }
+        Ok(false) => eprintln!("JetBrains MCP snippet already written to {display_path}"),
+        Err(error) => {
+            report_unreadable_agent_config("JetBrains", &error);
             return;
         }
-
-        if let Ok(mut json) = lean_ctx::core::jsonc::parse_jsonc(&content)
-            && let Some(obj) = json.as_object_mut()
-        {
-            let servers = obj
-                .entry("mcpServers")
-                .or_insert_with(|| serde_json::json!({}));
-            if let Some(servers_obj) = servers.as_object_mut() {
-                servers_obj.insert("lean-ctx".to_string(), entry.clone());
-            }
-            if let Ok(formatted) = serde_json::to_string_pretty(&json) {
-                let _ = std::fs::write(&config_path, formatted);
-                eprintln!("  \x1b[32m✓\x1b[0m JetBrains MCP snippet written to {display_path}");
-                print_jetbrains_manual_step(display_path);
-                return;
-            }
-        }
     }
-
-    let config = serde_json::json!({ "mcpServers": { "lean-ctx": entry } });
-    if let Ok(json_str) = serde_json::to_string_pretty(&config) {
-        let _ = std::fs::write(&config_path, json_str);
-        eprintln!("  \x1b[32m✓\x1b[0m JetBrains MCP snippet written to {display_path}");
-        print_jetbrains_manual_step(display_path);
-    } else {
-        tracing::error!("Failed to configure JetBrains");
-    }
+    print_jetbrains_manual_step(display_path);
 }
 
 fn install_jetbrains_solution_rules() {

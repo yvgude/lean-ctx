@@ -543,6 +543,7 @@ pub(crate) mod tests {
             let resolved = proxy.as_deref().map(resolve_tee_checked);
             let shell = crate::shell::save_tee(
                 "cargo test --lib",
+                std::path::Path::new("/project"),
                 &big("shell line under an explicit state dir"),
             );
             (resolved, proxy, json, shell, tee)
@@ -828,8 +829,12 @@ pub(crate) mod tests {
         // A real shell command whose slug contains underscores: the hash is the
         // last `_`-segment (8 hex), never the first — the parsing trap. The full
         // verbatim output the shell already teed is now surgically retrievable.
-        let path = crate::shell::save_tee("gh api /repos/foo/bar", &big("api row"))
-            .expect("shell tee saved");
+        let path = crate::shell::save_tee(
+            "gh api /repos/foo/bar",
+            std::path::Path::new("/project"),
+            &big("api row"),
+        )
+        .expect("shell tee saved");
         let name = std::path::Path::new(&path)
             .file_name()
             .and_then(|n| n.to_str())

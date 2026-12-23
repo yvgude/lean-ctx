@@ -352,6 +352,7 @@ mod resolve_path_tests {
     #[cfg(not(feature = "no-jail"))]
     #[tokio::test]
     #[allow(clippy::await_holding_lock)]
+    #[cfg_attr(windows, ignore = "the temp directory lies in protected AppData")]
     async fn resolve_path_auto_reroots_from_agent_config_dir_without_opt_in() {
         // #580: the MCP server is launched from an agent/IDE config dir
         // (~/.copilot-style) and wrongly adopts it as the root. With no
@@ -399,6 +400,7 @@ mod resolve_path_tests {
     #[cfg(not(feature = "no-jail"))]
     #[tokio::test]
     #[allow(clippy::await_holding_lock)]
+    #[cfg_attr(windows, ignore = "sets HOME, which Windows ignores")]
     async fn resolve_path_still_reroots_from_agent_config_dir_when_home_is_root() {
         let _iso = lean_ctx::core::data_dir::isolated_data_dir();
         let _home = lean_ctx::test_env::VarGuard::set("HOME", "/");

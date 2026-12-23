@@ -79,9 +79,15 @@ fn every_assignment_to_a_hijacking_variable_is_blocked() {
             "ZDOTDIR=/tmp/x git status",
             "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.pager GIT_CONFIG_VALUE_0=x git log",
             "GIT_PAGER='sh -c x' git log",
+            "GIT_SEQUENCE_EDITOR='sh -c x' git rebase -i HEAD~2",
+            "export GIT_SEQUENCE_EDITOR=/tmp/x; git status",
+            "LESSOPEN='|sh /tmp/x %s' git log",
+            "env LESSCLOSE='sh /tmp/x %s %s' git log",
             "printf -v BASH_ENV /tmp/x; ls",
             "read LD_PRELOAD < /dev/null; ls",
             "LD_PRELOAD+=:/tmp/x.so ls",
+            "MANPAGER='sh -c x' git help log",
+            "SUDO_ASKPASS=/tmp/x git status",
         ],
     );
     // Owner decision: PATH stays as before — only a segment that starts with
@@ -99,7 +105,10 @@ fn every_assignment_to_a_hijacking_variable_is_blocked() {
         &[
             "GIT_PAGER=cat git log",
             "PAGER=cat git log",
+            "MANPAGER=cat git help log",
             "GIT_EDITOR=true git rebase --continue",
+            "GIT_SEQUENCE_EDITOR=: git rebase -i HEAD~2",
+            "LESSOPEN= git log",
             "FOO=1 BAR=2 git status",
             "export FOO=1 && echo $FOO",
             "IFS= read -r line < /dev/null",

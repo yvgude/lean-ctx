@@ -607,3 +607,97 @@ fn vault_origin_receipts_of_another_scope_are_neither_sent_nor_dropped() {
     let (ready, dropped) = ready_items(&outbox, own.as_ref(), now, |_| true).unwrap();
     assert_eq!((ready.len(), dropped), (1, 0), "its own session sends it");
 }
+
+/// #2212: a stopped team holds the receipts, one refused request at most;
+/// after the release all of them go, once and in their order.
+#[test]
+fn receipts_wait_for_a_stopped_team_and_go_after_the_release() {
+    use crate::team_stop::stoppable::{Cloud, assert_untouched};
+    let (cloud, _dir, mut session) = Cloud::stopped(|_, body| {
+        json!({
+            "schema": lean_ctx_protocol::cloud::receipts_v2::RECEIPTS_V2_ACK_SCHEMA,
+            "accepted": body["receipts"].as_array().map_or(0, Vec::len),
+            "duplicates": 0,
+        })
+    });
+    session.lease.lease.org_settings = Some(CloudOrgSettingsV1 {
+        metrics_upload: true,
+        receipts_upload: true,
+    });
+    let data = session.store.data_dir().to_path_buf();
+    crate::metrics_v2::tests::install_policy(&data, &json!({}), &json!([]), "2099-01-01T00:00:00Z");
+    let mut map = VaultMap {
+        origin: Some(session.instance.vault_scope()),
+        ..Default::default()
+    };
+    map.vaults.insert(
+        "stable".into(),
+        VaultRecord {
+            vault_id: "0123456789abcdef0123456789abcdef".into(),
+            ns: "acme".into(),
+            name: "payments".into(),
+            sealed: false,
+            roots: vec!["/work/payments".into()],
+        },
+    );
+    map.save(&data).unwrap();
+    let outbox = Outbox::at(&data);
+    let mut receipt_ids = Vec::new();
+    // Items of one millisecond have no order: queue them a second apart.
+    let now = UtcDateTime::now();
+    for (local, age) in [("r1", 1), ("r2", 0)] {
+        let (invocation, observation) = local_receipt(false);
+        let (rcpt, document) = to_v2(&key(), local, &invocation, &observation, None).unwrap();
+        receipt_ids.push(json!(rcpt.as_str()));
+        let payload = json!({
+            "receipt_id": rcpt.as_str(),
+            "root": "/work/payments",
+            "created_at": "2026-10-21T10:00:00Z",
+            "document": document,
+        });
+        outbox
+            .enqueue(
+                CHANNEL_RECEIPTS,
+                payload,
+                now - lean_ctx_time::Duration::seconds(age),
+            )
+            .unwrap();
+    }
+    let ids: Vec<String> = outbox
+        .list(CHANNEL_RECEIPTS)
+        .into_iter()
+        .map(|item| item.id)
+        .collect();
+    let config = CloudConfig {
+        metrics_upload: true,
+        receipts_upload: true,
+        ..CloudConfig::default()
+    };
+    for _ in 0..3 {
+        assert_eq!(
+            run(&session, &config, UtcDateTime::now()).unwrap(),
+            ReceiptsRun::TeamStopped
+        );
+        assert_untouched(&session, CHANNEL_RECEIPTS, &ids);
+    }
+    assert_eq!(cloud.refused(), 1, "held after the first refusal");
+
+    cloud.release();
+    crate::team_stop::before_sending(&session);
+    assert_eq!(
+        run(&session, &config, UtcDateTime::now()).unwrap(),
+        ReceiptsRun::Sent {
+            accepted: 2,
+            duplicates: 0,
+            dropped: 0
+        }
+    );
+    assert!(outbox.list(CHANNEL_RECEIPTS).is_empty());
+    let sent: Vec<Value> = cloud
+        .taken()
+        .iter()
+        .flat_map(|(_, body)| body["receipts"].as_array().unwrap().clone())
+        .map(|receipt| receipt["receipt_id"].clone())
+        .collect();
+    assert_eq!(sent, receipt_ids);
+}

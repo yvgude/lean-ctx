@@ -43,9 +43,18 @@ personenbezogenes Datum gelten.
   `$STATE/telemetry_notice_version`; `NOTICE_VERSION` wird erhöht, wenn die
   Liste eine Kategorie gewinnt.
 
+`enabled = false` unter `[telemetry]` genügt als Opt-out, mit oder ohne
+`preference`, und wird nie automatisch geändert. `telemetry off` schreibt
+zusätzlich `preference = "explicitly_disabled"`. Die Versionen 3.11.1 bis 3.12.26
+schalteten ein `enabled = false` ohne `preference` einmalig wieder ein, sobald
+im State-Verzeichnis die Markierung fehlte (auch auf einem neuen Rechner oder
+in einem Container); dieser Reset ist entfernt. Eine so umgestellte
+Konfiguration wird nicht zurückgesetzt: `telemetry status` zeigt den Stand.
+
 Vor 3.11.0 wurde ein abgelehntes Setup nicht gespeichert; solche Installationen
-sind nach dem Upgrade an und sehen den Hinweis. Ein „n“ im Setup von 3.11.0
-schrieb `preference = "explicitly_disabled"` und überlebt jedes Upgrade.
+ohne `enabled = false` in der Konfiguration sind nach dem Upgrade an und sehen
+den Hinweis. Ein „n“ im Setup von 3.11.0 schrieb
+`preference = "explicitly_disabled"` und überlebt jedes Upgrade.
 
 **CI sammelt und sendet nie.** `CI` (ausser `false`/`0`) und die üblichen
 Anbieter-Marker (`GITHUB_ACTIONS`, `GITLAB_CI`, `BUILDKITE`, `CIRCLECI`,
@@ -61,7 +70,8 @@ enum TelemetryPreference { DefaultOn, ExplicitlyEnabled, ExplicitlyDisabled }
 ```
 
 Es unterscheidet „standardmässig an, weil nie gewählt" von „bewusst gewählt".
-**Ein früheres `telemetry off` wird bei der Migration nie überschrieben.**
+**Ein gespeichertes Opt-out wird bei der Migration nie überschrieben**, auch nicht
+durch das alte `cloud.contribute_enabled = true`.
 
 Abschaltwege, die respektiert werden müssen: `DO_NOT_TRACK=1`,
 `LEAN_CTX_TELEMETRY=off`, `telemetry.enabled = false` sowie eine zentrale

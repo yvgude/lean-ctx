@@ -114,7 +114,7 @@ pub fn write_vscode_plan_settings_to(path: &std::path::Path) -> Result<super::Wr
         }
 
         let formatted = serde_json::to_string_pretty(&json).map_err(|e| e.to_string())?;
-        crate::config_io::write_atomic_with_backup(path, &formatted)?;
+        crate::config_io::write_edited(path, Some(&content), &formatted)?;
         return Ok(super::WriteResult {
             action: super::WriteAction::Updated,
             note: Some("plan mode tools + chat.mcp.enabled".to_string()),
@@ -129,7 +129,7 @@ pub fn write_vscode_plan_settings_to(path: &std::path::Path) -> Result<super::Wr
         "github.copilot.chat.planAgent.additionalTools": vscode_plan_tool_ids(),
     }))
     .map_err(|e| e.to_string())?;
-    crate::config_io::write_atomic_with_backup(path, &content)?;
+    crate::config_io::write_edited(path, None, &content)?;
     Ok(super::WriteResult {
         action: super::WriteAction::Created,
         note: Some("plan mode tools + chat.mcp.enabled".to_string()),
@@ -205,7 +205,7 @@ pub fn write_claude_code_plan_permissions_to(
         }
 
         let formatted = serde_json::to_string_pretty(&json).map_err(|e| e.to_string())?;
-        crate::config_io::write_atomic_with_backup(path, &formatted)?;
+        crate::config_io::write_edited(path, Some(&content), &formatted)?;
         return Ok(super::WriteResult {
             action: super::WriteAction::Updated,
             note: Some("plan mode permissions added".to_string()),
@@ -221,7 +221,7 @@ pub fn write_claude_code_plan_permissions_to(
         }
     }))
     .map_err(|e| e.to_string())?;
-    crate::config_io::write_atomic_with_backup(path, &content)?;
+    crate::config_io::write_edited(path, None, &content)?;
     Ok(super::WriteResult {
         action: super::WriteAction::Created,
         note: Some("plan mode permissions created".to_string()),

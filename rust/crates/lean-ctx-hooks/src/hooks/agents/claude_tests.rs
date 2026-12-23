@@ -526,6 +526,7 @@ fn replace_mode_adds_permissions_deny() {
 // no backup, no atomic rename, no check for a concurrent writer.
 #[test]
 fn permission_writes_keep_a_backup_of_the_previous_settings() {
+    let _iso = lean_ctx::core::data_dir::isolated_data_dir();
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path();
     std::fs::create_dir_all(home.join(".claude")).unwrap();
@@ -536,7 +537,7 @@ fn permission_writes_keep_a_backup_of_the_previous_settings() {
 
     install_claude_permissions_deny_replace(home);
 
-    let backup = home.join(".claude").join("settings.json.bak");
+    let [_, backup] = lean_ctx::config_io::config_backup_paths(&settings).unwrap();
     assert_eq!(std::fs::read_to_string(&backup).unwrap(), original);
     let json: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
@@ -553,7 +554,7 @@ fn permission_writes_keep_a_backup_of_the_previous_settings() {
 }
 
 // A settings.json that did not parse was replaced with `{}` plus the
-// lean-ctx entries: every other setting of the user was gone (a `.bak` kept
+// lean-ctx entries: every other setting of the user was gone (a backup kept
 // it). It is now refused and left byte-identical, without a backup.
 #[test]
 fn unparseable_settings_are_refused_and_left_untouched() {
@@ -570,7 +571,8 @@ fn unparseable_settings_are_refused_and_left_untouched() {
     install_claude_hook_config(home);
 
     assert_eq!(std::fs::read_to_string(&settings).unwrap(), broken);
-    assert!(!home.join(".claude").join("settings.json.bak").exists());
+    let [_, backup] = lean_ctx::config_io::config_backup_paths(&settings).unwrap();
+    assert!(!backup.exists());
     let error = read_claude_settings(&settings).unwrap_err();
     assert!(error.contains("settings.json is not valid JSON"), "{error}");
     assert!(error.contains("left unchanged"), "{error}");

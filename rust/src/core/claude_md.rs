@@ -7,7 +7,9 @@
 //! the block lives in core; the hook installers (`hooks::agents::claude`,
 //! `codebuddy`, `claude_governor`) reuse it from here.
 
-use crate::config_io::{ensure_dir_reported as ensure_state_dir, write_if_changed as write_file};
+use crate::config_io::{
+    ensure_dir_reported as ensure_state_dir, read_existing_config, remove_edited, write_edited,
+};
 
 /// Setup output is silent while the MCP server runs or `--quiet` is set
 /// (same rule as the hook installers' `mcp_server_quiet_mode`).
@@ -122,9 +124,21 @@ pub fn install_claude_global_claude_md_for_mode(
     home: &std::path::Path,
     mode: crate::core::hook_mode::HookMode,
 ) {
+    if let Err(e) = write_claude_md_block(home, mode) {
+        eprintln!("  ! Claude Code CLAUDE.md: {e}");
+    }
+}
+
+/// An unreadable `CLAUDE.md`, or one that changed during the edit, is an error
+/// and stays as it is.
+fn write_claude_md_block(
+    home: &std::path::Path,
+    mode: crate::core::hook_mode::HookMode,
+) -> Result<(), String> {
     let claude_dir = crate::core::editor_registry::claude_state_dir(home);
     if !ensure_state_dir(&claude_dir) {
-        return;
+        // Already reported.
+        return Ok(());
     }
     let claude_md_path = claude_dir.join("CLAUDE.md");
 
@@ -136,11 +150,11 @@ pub fn install_claude_global_claude_md_for_mode(
         crate::core::config::Config::load().rules_injection_effective(),
         crate::core::config::RulesInjection::Dedicated | crate::core::config::RulesInjection::Off
     ) {
-        strip_claude_md_block(&claude_md_path);
-        return;
+        return strip_managed_blocks(&claude_md_path);
     }
 
-    let existing = std::fs::read_to_string(&claude_md_path).unwrap_or_default();
+    let base = read_existing_config(&claude_md_path)?;
+    let existing = base.as_deref().unwrap_or_default();
     // The block describes the tool list Claude actually has: the Grep/Glob
     // block whenever they are hidden, which the default mode keeps.
     let hides_search = crate::core::hook_mode::claude_hides_native_search(mode);
@@ -161,20 +175,20 @@ pub fn install_claude_global_claude_md_for_mode(
     };
     let is_replace_block = existing.contains("denied by policy");
     let mode_matches = hides_search == is_replace_block;
-    if managed_md_is_current(&existing, CLAUDE_MD_BLOCK_START, &block)
+    if managed_md_is_current(existing, CLAUDE_MD_BLOCK_START, &block)
         && existing.contains(CLAUDE_MD_BLOCK_VERSION)
         && mode_matches
     {
-        return;
+        return Ok(());
     }
-    let cleaned = remove_managed_md_blocks(&existing, CLAUDE_MD_BLOCK_START, CLAUDE_MD_BLOCK_END);
+    let cleaned = remove_managed_md_blocks(existing, CLAUDE_MD_BLOCK_START, CLAUDE_MD_BLOCK_END);
     let cleaned = cleaned.trim();
     let updated = if cleaned.is_empty() {
         format!("{block}\n")
     } else {
         format!("{cleaned}\n\n{block}\n")
     };
-    write_file(&claude_md_path, &updated);
+    write_edited(&claude_md_path, base.as_deref(), &updated)
 }
 
 /// Repair Claude's compact global pointer without installing hooks or a full
@@ -188,9 +202,10 @@ pub fn sync_claude_global_rules_block(
         return Ok(false);
     }
     let path = crate::core::editor_registry::claude_state_dir(home).join("CLAUDE.md");
-    let before = std::fs::read_to_string(&path).unwrap_or_default();
+    let before = read_existing_config(&path)?.unwrap_or_default();
+    // First the block: the duplicate it replaces must not go when it fails.
+    write_claude_md_block(home, mode)?;
     let removed_legacy = remove_claude_rules_file(home);
-    install_claude_global_claude_md_for_mode(home, mode);
     let after = std::fs::read_to_string(&path)
         .map_err(|e| format!("failed to read {} after sync: {e}", path.display()))?;
     if !crate::marked_block::contains_marker_line(&after, CLAUDE_MD_BLOCK_START) {
@@ -206,17 +221,27 @@ pub fn sync_claude_global_rules_block(
 /// (dedicated/off mode). Deletes the file entirely if it becomes empty (i.e.
 /// lean-ctx was its only content).
 pub fn strip_claude_md_block(claude_md_path: &std::path::Path) {
-    let Ok(existing) = std::fs::read_to_string(claude_md_path) else {
-        return;
+    if let Err(e) = strip_managed_blocks(claude_md_path) {
+        eprintln!("  ! Claude Code CLAUDE.md: {e}");
+    }
+}
+
+fn strip_managed_blocks(claude_md_path: &std::path::Path) -> Result<(), String> {
+    let Some(existing) = read_existing_config(claude_md_path)? else {
+        return Ok(());
     };
     if !contains_managed_md_block(&existing, CLAUDE_MD_BLOCK_START) {
-        return;
+        return Ok(());
     }
     let cleaned = remove_managed_md_blocks(&existing, CLAUDE_MD_BLOCK_START, CLAUDE_MD_BLOCK_END);
     if cleaned.trim().is_empty() {
-        let _ = std::fs::remove_file(claude_md_path);
+        remove_edited(claude_md_path, &existing).map(|_| ())
     } else {
-        write_file(claude_md_path, &format!("{}\n", cleaned.trim_end()));
+        write_edited(
+            claude_md_path,
+            Some(&existing),
+            &format!("{}\n", cleaned.trim_end()),
+        )
     }
 }
 
@@ -230,7 +255,7 @@ pub fn strip_claude_md_block(claude_md_path: &std::path::Path) {
 /// skill; only files carrying our rules marker are touched.
 ///
 /// A3: a user-extended copy keeps every line outside the lean-ctx markers
-/// (`.bak` backup); only the lean-ctx region goes.
+/// (backed up first); only the lean-ctx region goes.
 pub fn remove_claude_rules_file(home: &std::path::Path) -> bool {
     let rules_path = crate::core::editor_registry::claude_rules_dir(home).join("lean-ctx.md");
     let Some(line) = crate::core::rules_dedup::retire_rules_file(&rules_path) else {
@@ -249,13 +274,8 @@ pub fn remove_claude_rules_file(home: &std::path::Path) -> bool {
 /// Markers match as whole (trimmed) lines only (GL #1158) — a prose mention of
 /// a marker must never trigger block surgery.
 pub fn remove_block(content: &str, start: &str, end: &str) -> String {
-    let s = crate::marked_block::marker_line_span(content, start);
-    let e = s.and_then(|(si, _)| {
-        crate::marked_block::marker_line_span(&content[si..], end)
-            .map(|(es, ee)| (si + es, si + ee))
-    });
-    match (s, e) {
-        (Some((si, _)), Some((_, end_after))) => {
+    match crate::marked_block::block_span(content, start, end) {
+        Some((si, end_after)) => {
             let before = content[..si].trim_end_matches('\n');
             let after = &content[end_after..];
             let mut out = before.to_string();
@@ -266,7 +286,7 @@ pub fn remove_block(content: &str, start: &str, end: &str) -> String {
             }
             out
         }
-        _ => content.to_string(),
+        None => content.to_string(),
     }
 }
 
@@ -276,15 +296,12 @@ pub fn remove_block(content: &str, start: &str, end: &str) -> String {
 /// `<!-- lean-ctx -->`, so every `setup`/`doctor --fix` appended a fresh copy).
 /// Callers then write exactly one canonical block back.
 pub fn remove_all_blocks(content: &str, start: &str, end: &str) -> String {
-    let mut out = content.to_string();
-    while crate::marked_block::contains_marker_line(&out, start) {
-        let next = remove_block(&out, start, end);
-        if next == out {
-            break; // malformed (start without end) — avoid an infinite loop
-        }
-        out = next;
-    }
-    out
+    let Some((_, to)) = crate::marked_block::block_span(content, start, end) else {
+        return content.to_string();
+    };
+    // The rest on its own, see `marked_block::remove_all_content`.
+    let rest = remove_all_blocks(&content[to..], start, end);
+    remove_block(&format!("{}{rest}", &content[..to]), start, end)
 }
 
 /// Whole-line occurrences of `marker` — the only form the writers emit, so a

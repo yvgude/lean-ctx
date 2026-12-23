@@ -32,16 +32,19 @@ impl<'a> RulesFile<'a> {
     ///
     /// Markers count only as whole lines (GL #1158), the form the writers
     /// emit: a prose mention of `<!-- lean-ctx-rules -->` is user text. The
-    /// end marker is the first marker line after the start marker.
+    /// block is the first complete one ([`crate::marked_block::block_span`]);
+    /// without one, a start marker alone counts as unterminated.
     pub fn parse(content: &'a str) -> Self {
-        let start_line = crate::marked_block::marker_line_span(content, START_MARK);
-        let start = start_line.map(|(s, _)| s);
+        let block = crate::marked_block::block_span(content, START_MARK, END_MARK);
+        let start = block
+            .or_else(|| crate::marked_block::marker_line_span(content, START_MARK))
+            .map(|(s, _)| s);
         let version = start
             .and_then(|s| parse_version_number(&content[s + START_MARK.len()..]))
             .unwrap_or(0);
-        let end = start_line.and_then(|(_, after)| {
-            crate::marked_block::marker_line_span(&content[after..], END_MARK)
-                .map(|(e, _)| after + e)
+        let end = block.and_then(|(from, to)| {
+            crate::marked_block::marker_line_span(&content[from..to], END_MARK)
+                .map(|(e, _)| from + e)
         });
         RulesFile {
             content,

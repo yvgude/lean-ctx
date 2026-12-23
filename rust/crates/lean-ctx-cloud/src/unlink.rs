@@ -11,9 +11,9 @@
 //!    resolves a vault for it again (another checkout of the repository, its
 //!    main checkout, a kept link file, a session that ends) until
 //!    `cloud link` in the folder;
-//! 2. knowledge drafts queued for that folder are dropped, and the capture
-//!    watermark of the project is reset, so a later share captures their
-//!    facts again;
+//! 2. knowledge drafts of that folder, queued or failed, are dropped, and
+//!    the capture watermark of the project is reset, so a later share captures
+//!    their facts again;
 //! 3. the folder leaves its record in `projects.json`, and the record goes
 //!    when no folder remains (background sync only syncs recorded vaults);
 //! 4. `.lean-ctx-cloud.json` in the folder is removed, only when it is a
@@ -278,7 +278,9 @@ fn remove_link_file(root: &Path) -> Result<(), CloudError> {
 }
 
 /// Drop the knowledge drafts queued from `root`: sending one resolves its
-/// folder again. Returns how many were dropped.
+/// folder again. Those under `failed/` too: some are queued again later
+/// ([`Outbox::requeue_team_stopped`]), and would go to the vault the folder
+/// is linked to by then. Returns how many were dropped.
 fn drop_queued_drafts(
     data_dir: &Path,
     root: &str,
@@ -286,12 +288,22 @@ fn drop_queued_drafts(
 ) -> Result<usize, CloudError> {
     let outbox = Outbox::at(data_dir);
     let mut dropped = 0;
-    for item in outbox.list(CHANNEL_KNOWLEDGE) {
+    // Failed ones first: one that is queued again meanwhile is then found in
+    // the queue, which is read after them.
+    let failed = outbox.failed(CHANNEL_KNOWLEDGE).into_iter();
+    let failed = failed.map(|item| (item, true));
+    let queued = std::iter::once_with(|| outbox.list(CHANNEL_KNOWLEDGE)).flatten();
+    for (item, failed) in failed.chain(queued.map(|item| (item, false))) {
         let from_root = item.payload["root"]
             .as_str()
             .is_some_and(|queued| same_project(queued, root));
         if from_root {
-            outbox.remove(&item).inspect_err(|_| {
+            let removed = if failed {
+                outbox.remove_failed(&item)
+            } else {
+                outbox.remove(&item)
+            };
+            removed.inspect_err(|_| {
                 if dropped > 0 {
                     done.push(format!("{dropped} queued draft(s) dropped"));
                 }
@@ -510,6 +522,43 @@ mod tests {
         let mark: serde_json::Value =
             serde_json::from_slice(&std::fs::read(mark).unwrap()).unwrap();
         assert!(mark["since"].is_null() && mark["last_draft_at"].is_null());
+    }
+
+    /// A failed draft can be queued again (#2212), so it must not outlive
+    /// the link: it would go to the vault the folder is linked to next.
+    #[test]
+    fn unlink_drops_the_failed_drafts_of_the_folder_only() {
+        let data = tempfile::tempdir().unwrap();
+        let repo = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        shared(data.path(), &[repo.path()]);
+        let outbox = Outbox::at(data.path());
+        let tasks = crate::outbox::CHANNEL_TASKS;
+        for (channel, root) in [
+            (CHANNEL_KNOWLEDGE, repo.path()),
+            (CHANNEL_KNOWLEDGE, other.path()),
+            (tasks, repo.path()),
+        ] {
+            let payload = serde_json::json!({"root": root.to_string_lossy()});
+            outbox
+                .enqueue(channel, payload, lean_ctx_time::UtcDateTime::now())
+                .unwrap();
+            let mut item = outbox.list(channel).remove(0);
+            outbox
+                .fail(&mut item, "The Cloud answered 423 (unknown)")
+                .unwrap();
+        }
+
+        let outcome = unlink(data.path(), repo.path(), None).unwrap();
+        assert_eq!(outcome.drafts_dropped, 1);
+        assert_eq!(outbox.failed(tasks).len(), 1, "not a draft: kept");
+        assert_eq!(outbox.requeue_team_stopped(), 2);
+        let left = outbox.list(CHANNEL_KNOWLEDGE);
+        assert_eq!(left.len(), 1);
+        assert_eq!(
+            left[0].payload["root"],
+            other.path().to_string_lossy().as_ref()
+        );
     }
 
     #[test]

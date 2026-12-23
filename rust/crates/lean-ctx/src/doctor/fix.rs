@@ -235,7 +235,7 @@ fn build_and_persist_fix_report(
     // Rules dedup (#578): a duplicated rules block bills every session twice.
     // Auto-heal here so `doctor --fix` (and the dashboard fix route) leave
     // exactly one canonical carrier per client — same guarantees as the CLI
-    // command: only owned files/marked blocks, `.bak` backups for edits.
+    // command: only owned files/marked blocks, backups for edits.
     {
         let mut dedup_step = SetupStepReport {
             name: "rules_dedup".to_string(),

@@ -4,10 +4,10 @@
 //! "Edit by reference, not by reproduction": the model edits lines by their
 //! `(line, hash)` anchor (from `ctx_read(mode="anchored")`) instead of quoting
 //! the old text byte-for-byte. Each anchor is verified against the *current*
-//! file; on drift the edit is rejected with fresh anchors — except a
-//! single-line anchor (`set_line`/`insert_after`) whose content moved intact
-//! to exactly one other line (e.g. an earlier, separate edit shifted it):
-//! that's resolved automatically rather than failing (#812). Multiple edits
+//! file; on drift the edit is rejected with fresh anchors — except when the
+//! edits recorded for the file (`versions`) show that the anchored line or
+//! span was shifted intact by an earlier edit: then the edit follows it, and the
+//! receipt says so (#812). Multiple edits
 //! in one call are **batch-atomic** — all validated against the same
 //! preimage and applied all-or-nothing, bottom-up.
 //!
@@ -22,6 +22,7 @@ mod output;
 mod symbol;
 #[cfg(test)]
 mod tests;
+pub(crate) mod versions;
 
 pub use anchors::AnchorOp;
 pub(crate) use symbol::{build_refactor_args, is_replace_symbol};
@@ -59,6 +60,9 @@ pub struct PatchParams {
     /// parsing file into a broken one. Default `true`; set `false` to override
     /// (e.g. intentionally writing an incomplete snippet).
     pub validate_syntax: bool,
+    /// Who edits, as named when the anchors were shown (`claims_gate::editing_agent`):
+    /// tells an anchor this reader just saw from one an edit has outdated.
+    pub reader: String,
 }
 
 /// Parse the raw tool arguments into [`AnchorOp`]s (single op or `ops[]`).
@@ -155,14 +159,21 @@ pub fn run_io(params: &PatchParams, _last_mode: &str) -> (String, CacheEffect) {
         Some(rest) => ("\u{feff}", rest),
         None => ("", pre.text.as_str()),
     };
-    let (lines, sep, trailing) = apply::split_lines(body);
+    let (lines, ends) = apply::split_lines(body);
+    let before = versions::fingerprints(&lines);
+    let trail = versions::trail(file_path)
+        .up_to(&before)
+        .seen_by(&params.reader);
 
-    let edits = match apply::resolve_ops(&lines, &params.ops) {
+    let edits = match apply::resolve_ops(&lines, &trail, &params.ops) {
         Ok(e) => e,
         Err(apply::ResolveError::Conflict(misses)) => {
             // Edit-efficiency channel (#1008): a stale-anchor CONFLICT is one
             // extra self-heal round-trip — count it, never print it (#498).
             lean_ctx::core::edit_metering::record_anchored_conflict();
+            // The report shows fresh anchors: a retry with them must hold.
+            let shown = output::merged_windows(&misses, lines.len());
+            versions::serve(file_path, &before, &params.reader, &shown);
             return (
                 output::render_conflict(file_path, &lines, &misses),
                 CacheEffect::None,
@@ -175,7 +186,8 @@ pub fn run_io(params: &PatchParams, _last_mode: &str) -> (String, CacheEffect) {
 
     // Preimage math for the edit-efficiency channel — must run before the
     // splice consumes the old span text.
-    let avoided_tokens = metering::avoided_output_tokens(&lines, &params.ops);
+    let spans: Vec<(usize, usize)> = edits.iter().map(apply::ResolvedEdit::span).collect();
+    let avoided_tokens = metering::avoided_output_tokens(&lines, &params.ops, &spans);
 
     let n_edits = edits.len();
     let net_change = edits.iter().fold((0u64, 0u64), |(added, removed), edit| {
@@ -188,8 +200,10 @@ pub fn run_io(params: &PatchParams, _last_mode: &str) -> (String, CacheEffect) {
     let lines_removed = edits.iter().fold(0u64, |total, edit| {
         total.saturating_add(u64::try_from(edit.remove_count).unwrap_or(u64::MAX))
     });
-    let new_lines = apply::apply_edits(lines.clone(), edits);
-    let new_content = format!("{bom}{}", apply::join_lines(&new_lines, sep, trailing));
+    let hunks = apply::hunks(&lines, &edits);
+    let new_ends = apply::apply_ends(&lines, &ends, &edits);
+    let new_lines = apply::apply_edits(lines, edits);
+    let new_content = format!("{bom}{}", apply::join_lines(&new_lines, &new_ends));
 
     if new_content == pre.text {
         return (
@@ -248,6 +262,13 @@ pub fn run_io(params: &PatchParams, _last_mode: &str) -> (String, CacheEffect) {
         return (e, CacheEffect::None);
     }
 
+    versions::record(
+        file_path,
+        &before,
+        &versions::fingerprints(&new_lines),
+        Some(hunks),
+    );
+
     lean_ctx::core::edit_metering::record_loc_change(Some(file_path), lines_added, lines_removed);
 
     if let Ok(mut bt) = lean_ctx::core::bounce_tracker::global().lock() {
@@ -263,7 +284,7 @@ pub fn run_io(params: &PatchParams, _last_mode: &str) -> (String, CacheEffect) {
         &new_content,
         new_lines.len(),
         net_change,
-        n_edits,
+        &spans,
         backup_path,
     );
     if let Some(notice) = health_notice {
@@ -395,7 +416,8 @@ fn make_backup(
 }
 
 /// The success receipt: one line (`patched <file>: N lines (+a -b)[, k edits]`)
-/// by default. With `evidence` the pre/postimage digests, the per-op ledger of
+/// by default, plus one line naming the edits that followed a shifted anchor
+/// (#812), if any. With `evidence` the pre/postimage digests, the per-op ledger of
 /// a batch and the bounded diff follow.
 fn render_success(
     params: &PatchParams,
@@ -403,9 +425,10 @@ fn render_success(
     new_content: &str,
     lines_after: usize,
     (lines_added, lines_removed): (u64, u64),
-    n_edits: usize,
+    spans: &[(usize, usize)],
     backup_path: Option<String>,
 ) -> String {
+    let n_edits = spans.len();
     let short = output::short_name(&params.path);
     let detail = (n_edits > 1).then(|| format!("{n_edits} edits"));
     let mut out = crate::tools::ctx_edit::edit_summary_line(
@@ -415,6 +438,7 @@ fn render_success(
         lines_removed,
         detail.as_deref(),
     );
+    out.push_str(&render_redirects(&params.ops, spans));
     if let Some(bp) = backup_path {
         out.push_str(&format!("\nbackup: {bp}"));
     }
@@ -434,7 +458,7 @@ postimage: bytes={}, mtime_ms={post_mtime_ms}, blake3={}",
         ));
         if params.ops.len() > 1 {
             out.push('\n');
-            out.push_str(&render_op_ledger(&params.ops));
+            out.push_str(&render_op_ledger(&params.ops, spans));
         }
         let old_content = pre.text.as_str();
         let diff = build_diff_evidence(old_content, new_content, &short, params.diff_max_lines);
@@ -479,40 +503,66 @@ postimage: bytes={}, mtime_ms={post_mtime_ms}, blake3={}",
 /// `applied` is always `n/n`: a batch is atomic, so a receipt exists only when
 /// every op landed. Stating it is the point — the reader should not have to
 /// infer completeness from the absence of an error.
-fn render_op_ledger(ops: &[AnchorOp]) -> String {
+///
+/// The span is where the op landed; an op that followed a shifted anchor (#812)
+/// also names the line it asked for.
+fn render_op_ledger(ops: &[AnchorOp], spans: &[(usize, usize)]) -> String {
     let mut out = format!("ops: {n}/{n} applied", n = ops.len());
-    for (index, op) in ops.iter().enumerate() {
-        let (kind, span, produced) = match op {
-            AnchorOp::SetLine { line, new_text, .. } => {
-                ("set_line", line.to_string(), produced_lines(new_text))
-            }
-            AnchorOp::ReplaceLines {
-                start_line,
-                end_line,
-                new_text,
-                ..
-            } => (
-                "replace_lines",
-                format!("{start_line}-{end_line}"),
-                produced_lines(new_text),
-            ),
-            AnchorOp::InsertAfter { line, new_text, .. } => {
-                ("insert_after", line.to_string(), produced_lines(new_text))
-            }
-            AnchorOp::Delete {
-                start_line,
-                end_line,
-                ..
-            } => ("delete", format!("{start_line}-{end_line}"), 0),
-            AnchorOp::Create { new_text } => ("create", "-".to_string(), produced_lines(new_text)),
+    for (index, (op, landed)) in ops.iter().zip(spans).enumerate() {
+        let (kind, asked) = op.target();
+        let produced = match op {
+            AnchorOp::SetLine { new_text, .. }
+            | AnchorOp::ReplaceLines { new_text, .. }
+            | AnchorOp::InsertAfter { new_text, .. }
+            | AnchorOp::Create { new_text } => produced_lines(new_text),
+            AnchorOp::Delete { .. } => 0,
+        };
+        let span = render_span(op, *landed);
+        let note = if asked == *landed {
+            String::new()
+        } else {
+            format!(" (redirected from {})", render_span(op, asked))
         };
         let line_word = if produced == 1 { "line" } else { "lines" };
         out.push_str(&format!(
-            "\n  {}. {kind} {span} → {produced} {line_word}",
+            "\n  {}. {kind} {span}{note} → {produced} {line_word}",
             index + 1
         ));
     }
     out
+}
+
+/// One receipt line for the ops that landed elsewhere than asked (#812), with
+/// the real line; empty when there are none.
+fn render_redirects(ops: &[AnchorOp], spans: &[(usize, usize)]) -> String {
+    let moved: Vec<String> = ops
+        .iter()
+        .zip(spans)
+        .filter_map(|(op, landed)| {
+            let (kind, asked) = op.target();
+            (asked != *landed).then(|| {
+                format!(
+                    "{kind} {} → {}",
+                    render_span(op, asked),
+                    render_span(op, *landed)
+                )
+            })
+        })
+        .collect();
+    if moved.is_empty() {
+        return String::new();
+    }
+    format!(
+        "\nredirected (shifted by an earlier edit): {}",
+        moved.join(", ")
+    )
+}
+
+fn render_span(op: &AnchorOp, (lo, hi): (usize, usize)) -> String {
+    match op {
+        AnchorOp::ReplaceLines { .. } | AnchorOp::Delete { .. } => format!("{lo}-{hi}"),
+        _ => lo.to_string(),
+    }
 }
 
 /// Lines a `new_text` payload contributes. Empty text deletes (the readseek

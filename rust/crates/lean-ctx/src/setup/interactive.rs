@@ -5,7 +5,8 @@ use lean_ctx_hooks::hooks::{HookMode, recommend_hook_mode};
 
 use super::first_run::{first_run_setup_level, persist_setup_choice};
 use super::helpers::{
-    configure_plan_mode_settings, configure_premium_features, configure_tool_profile, shorten_path,
+    configure_plan_mode_settings, configure_premium_features, configure_tool_profile,
+    save_default_project_root, shorten_path,
 };
 use super::index_build::spawn_index_build_background;
 use super::options::SetupOptions;
@@ -495,8 +496,12 @@ pub fn run_setup_with_agents(agents: Option<std::collections::BTreeSet<String>>)
         let hours = cfg.updates.check_interval_hours;
         match lean_ctx::core::update_scheduler::install_schedule(hours) {
             Ok(info) => {
-                lean_ctx::core::update_scheduler::set_auto_update(true, false, hours);
-                terminal_ui::print_status_ok(&format!("Enabled — {info}"));
+                match lean_ctx::core::update_scheduler::set_auto_update(true, false, hours) {
+                    Ok(()) => terminal_ui::print_status_ok(&format!("Enabled — {info}")),
+                    Err(e) => terminal_ui::print_status_warn(&format!(
+                        "The update schedule was installed, but its setting could not be saved: {e}"
+                    )),
+                }
             }
             Err(e) => {
                 terminal_ui::print_status_warn(&format!("Scheduler setup failed: {e}"));
@@ -504,7 +509,9 @@ pub fn run_setup_with_agents(agents: Option<std::collections::BTreeSet<String>>)
             }
         }
     } else {
-        lean_ctx::core::update_scheduler::set_auto_update(false, false, 6);
+        if let Err(e) = lean_ctx::core::update_scheduler::set_auto_update(false, false, 6) {
+            terminal_ui::print_status_warn(&format!("Could not save this choice: {e}"));
+        }
         terminal_ui::print_status_skip("Skipped — enable later: lean-ctx update --schedule");
     }
 
@@ -541,24 +548,19 @@ pub fn run_setup_with_agents(agents: Option<std::collections::BTreeSet<String>>)
                 if root_path.exists() && root_path.is_dir() {
                     let config_path = lean_ctx::core::config::Config::path()
                         .unwrap_or_else(|| home.join(".config/lean-ctx").join("config.toml"));
-                    let mut content = std::fs::read_to_string(&config_path).unwrap_or_default();
-                    if content.contains("project_root") {
-                        if let Ok(re) = regex::Regex::new(r#"(?m)^project_root\s*=\s*"[^"]*""#) {
-                            content = re
-                                .replace(&content, &format!("project_root = \"{root_trimmed}\""))
-                                .to_string();
+                    match save_default_project_root(&config_path, root_trimmed) {
+                        Ok(()) => {
+                            terminal_ui::print_status_ok(&format!(
+                                "Project root set: {root_trimmed}"
+                            ));
+                            if lean_ctx::core::pathutil::has_project_marker(root_path) {
+                                spawn_index_build_background(root_path);
+                                terminal_ui::print_status_ok("Graph build started (background)");
+                            }
                         }
-                    } else {
-                        if !content.is_empty() && !content.ends_with('\n') {
-                            content.push('\n');
-                        }
-                        content.push_str(&format!("project_root = \"{root_trimmed}\"\n"));
-                    }
-                    let _ = lean_ctx::config_io::write_atomic_with_backup(&config_path, &content);
-                    terminal_ui::print_status_ok(&format!("Project root set: {root_trimmed}"));
-                    if lean_ctx::core::pathutil::has_project_marker(root_path) {
-                        spawn_index_build_background(root_path);
-                        terminal_ui::print_status_ok("Graph build started (background)");
+                        Err(e) => terminal_ui::print_status_warn(&format!(
+                            "Project root was not saved: {e}"
+                        )),
                     }
                 } else {
                     terminal_ui::print_status_warn(&format!(

@@ -1224,6 +1224,7 @@ fn sync(config: &CloudConfig) -> Result<(), CloudError> {
     let instance = store.instance()?.ok_or(CloudError::NotConnected)?;
     let root = lean_ctx_cloud::root_cert::trust_root(&store, config, &instance.url)?;
     let session = Session::load(store, root)?;
+    lean_ctx_cloud::team_stop::before_sending(&session);
     let cwd = std::env::current_dir().map_err(|e| CloudError::Local(e.to_string()))?;
     let root = lean_ctx::core::protocol::detect_project_root_or_cwd(&cwd.to_string_lossy());
     let mut screen = lean_ctx_cloud::knowledge::screening::Screen::for_installation();
@@ -1395,7 +1396,13 @@ fn sync(config: &CloudConfig) -> Result<(), CloudError> {
         Ok(MetricsV2Run::Waiting) => {
             println!("Instance metrics wait for the Cloud (rate limit or outage); retried later.");
         }
-        Ok(MetricsV2Run::NotReleased | MetricsV2Run::Empty | MetricsV2Run::NotDue) => {}
+        // A stop is said once for everything queued, below.
+        Ok(
+            MetricsV2Run::NotReleased
+            | MetricsV2Run::Empty
+            | MetricsV2Run::NotDue
+            | MetricsV2Run::TeamStopped,
+        ) => {}
         Err(error) => say.refusal(&format!("cloud: instance metrics not sent: {error}")),
     }
     use lean_ctx_cloud::receipts::{self, ReceiptsRun};
@@ -1414,10 +1421,15 @@ fn sync(config: &CloudConfig) -> Result<(), CloudError> {
     for problem in &report.problems {
         say.refusal(&format!("cloud: {problem}"));
     }
+    let stopped = lean_ctx_cloud::throttle::stop_hold(&session.store, UtcDateTime::now());
+    if let Some(stop) = &stopped {
+        println!("Queued work stays queued: {stop}.");
+    }
     if report.drafts_sent.is_empty()
         && report.pulled.is_empty()
         && proposals.sent.is_empty()
         && report.problems.is_empty()
+        && stopped.is_none()
     {
         println!("Nothing new.");
     }

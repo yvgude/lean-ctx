@@ -17,7 +17,7 @@ use serde::Deserialize;
 /// The policy file could not be read or parsed; nothing is allowed.
 const POLICY_INVALID: &str = "destination.model_policy_invalid";
 /// The outgoing model is denylisted, not allowlisted, or missing.
-const MODEL_NOT_ALLOWED: &str = "destination.model_not_allowed";
+pub(crate) const MODEL_NOT_ALLOWED: &str = "destination.model_not_allowed";
 /// A `max_cost_micros` ceiling is set, but no verified cost estimate exists.
 const COST_CEILING_UNVERIFIABLE: &str = "destination.cost_ceiling_unverifiable";
 /// `require_reasoning_budget` is set and the body carries no positive budget.

@@ -33,6 +33,7 @@ pub(crate) use checks::{
 #[allow(clippy::wildcard_imports)]
 use common::*;
 
+pub(crate) use common::has_lean_ctx_mcp_entry;
 pub use report::{HealthCheck, HealthLevel, HealthReport, health_report};
 
 /// Run `doctor --fix` and return the structured `SetupReport` without printing

@@ -28,9 +28,12 @@ pub(super) fn remove_project_agent_files(dry_run: bool) -> bool {
         && content.contains(START)
     {
         let cleaned = remove_marked_block(&content, START, END);
+        if lean_ctx::marked_block::contains_marker_line(&cleaned, START) {
+            leftover!("Project AGENTS.md has `{START}` without `{END}`; remove that block by hand");
+        }
         if cleaned != content {
             backup_before_modify(&agents, dry_run);
-            if let Err(e) = safe_write(&agents, &cleaned, dry_run) {
+            if let Err(e) = safe_write(&agents, &content, &cleaned, dry_run) {
                 leftover!("Failed to update project AGENTS.md: {e}");
             } else {
                 let verb = if dry_run { "Would remove" } else { "✓" };
@@ -95,14 +98,29 @@ pub(super) fn remove_project_agent_files(dry_run: bool) -> bool {
         }
 
         let cleaned = remove_lean_ctx_section_from_rules(&content);
+        if cleaned
+            .lines()
+            .any(|line| line.trim_start().starts_with("<!-- lean-ctx-rules"))
+        {
+            leftover!("A lean-ctx block in {rel} has no end line; remove it by hand");
+        }
+        if cleaned.trim() == content.trim() {
+            continue;
+        }
         if cleaned.trim().is_empty() {
             backup_before_modify(&path, dry_run);
-            let _ = safe_remove(&path, dry_run);
+            if let Err(e) = safe_remove(&path, dry_run) {
+                leftover!("Failed to remove project {rel}: {e}");
+                continue;
+            }
             let verb = if dry_run { "Would remove" } else { "✓" };
             println!("  {verb} Project: removed {rel}");
         } else {
             backup_before_modify(&path, dry_run);
-            let _ = safe_write(&path, &cleaned, dry_run);
+            if let Err(e) = safe_write(&path, &content, &cleaned, dry_run) {
+                leftover!("Failed to update project {rel}: {e}");
+                continue;
+            }
             let verb = if dry_run { "Would clean" } else { "✓" };
             println!("  {verb} Project: removed lean-ctx content from {rel}");
         }
@@ -174,13 +192,19 @@ pub(super) fn remove_lean_ctx_section_from_rules(content: &str) -> String {
     // If the file has the HTML comment markers, use marker-based removal.
     // Check both new (`START_MARK`) and old (`<!-- lean-ctx-rules-`) formats.
     const MARKER_END: &str = lean_ctx::core::rules_canonical::END_MARK;
-    for marker_start in [
-        lean_ctx::core::rules_canonical::START_MARK,
-        "<!-- lean-ctx-rules-",
-    ] {
-        if content.contains(marker_start) {
-            return remove_marked_block(content, marker_start, MARKER_END);
-        }
+    if content.contains(lean_ctx::core::rules_canonical::START_MARK) {
+        return remove_marked_block(
+            content,
+            lean_ctx::core::rules_canonical::START_MARK,
+            MARKER_END,
+        );
+    }
+    if content.contains("<!-- lean-ctx-rules-") {
+        return lean_ctx::marked_block::remove_blocks_where(
+            content,
+            |line| line.starts_with("<!-- lean-ctx-rules-"),
+            |line| line == MARKER_END || line == lean_ctx::core::rules_canonical::AGENTS_BLOCK_END,
+        );
     }
 
     // Otherwise, remove from `# Context Engineering Layer` heading to end of file
@@ -243,8 +267,15 @@ pub(super) fn remove_shell_hook(home: &Path, dry_run: bool) -> bool {
         if !rc.exists() {
             continue;
         }
-        let Ok(content) = fs::read_to_string(rc) else {
-            continue;
+        let content = match lean_ctx::config_io::read_existing_config(rc) {
+            Ok(content) => content.unwrap_or_default(),
+            Err(e) => {
+                // Only a file that can hold the hook is worth a report.
+                if fs::read(rc).map_or(true, |b| String::from_utf8_lossy(&b).contains("lean-ctx")) {
+                    leftover!("Shell hook not removed: {e}");
+                }
+                continue;
+            }
         };
         if !content.contains("lean-ctx") {
             continue;
@@ -252,26 +283,39 @@ pub(super) fn remove_shell_hook(home: &Path, dry_run: bool) -> bool {
 
         let is_legacy = !content.contains("# lean-ctx shell hook — end");
         let mut cleaned = remove_lean_ctx_block(&content);
-        cleaned = remove_source_lines(&cleaned);
         cleaned = remove_lean_ctx_login_block(&cleaned);
+        if cleaned.lines().any(|line| {
+            let line = line.trim_start();
+            line.starts_with(super::parsers::LOGIN_BLOCK_BEGIN)
+                || crate::cli::is_hook_header(line.trim_end())
+        }) {
+            leftover!(
+                "A lean-ctx block in {} has no end line; remove it by hand",
+                shorten(rc, home)
+            );
+        }
         if cleaned.trim() != content.trim() {
-            let bak = rc.with_extension("lean-ctx.bak");
-            if !dry_run {
-                let _ = fs::copy(rc, &bak);
-            }
-            if let Err(e) = safe_write(rc, &cleaned, dry_run) {
-                leftover!("Failed to update {}: {}", rc.display(), e);
+            let written = if dry_run {
+                Ok(None)
             } else {
-                let short = shorten(rc, home);
-                let verb = if dry_run { "Would remove" } else { "✓" };
-                println!("  {verb} Shell hook removed from {short}");
-                if !dry_run {
-                    println!("    Backup: {}", shorten(&bak, home));
+                lean_ctx::config_io::write_edited_keep_mode(rc, Some(&content), &cleaned)
+            };
+            match written {
+                Err(e) => leftover!("Failed to update {}: {}", rc.display(), e),
+                Ok(backup) => {
+                    let short = shorten(rc, home);
+                    let verb = if dry_run { "Would remove" } else { "✓" };
+                    println!("  {verb} Shell hook removed from {short}");
+                    if let Some(backup) = backup {
+                        println!("    Backup: {}", shorten(&backup, home));
+                    }
+                    if is_legacy {
+                        println!(
+                            "    ⚠ Legacy hook (no end marker) — please review {short} manually"
+                        );
+                    }
+                    removed = true;
                 }
-                if is_legacy {
-                    println!("    ⚠ Legacy hook (no end marker) — please review {short} manually");
-                }
-                removed = true;
             }
         }
     }
@@ -301,17 +345,6 @@ pub(super) fn remove_shell_hook(home: &Path, dry_run: bool) -> bool {
     }
 
     removed
-}
-
-fn remove_source_lines(content: &str) -> String {
-    content
-        .lines()
-        .filter(|line| {
-            !line.contains("lean-ctx/shell-hook.") && !line.contains("lean-ctx\\shell-hook.")
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-        + "\n"
 }
 
 // ---------------------------------------------------------------------------
@@ -466,7 +499,7 @@ pub(super) fn remove_mcp_configs(home: &Path, dry_run: bool) -> bool {
 
         if let Some(cleaned) = cleaned {
             backup_before_modify(path, dry_run);
-            if let Err(e) = safe_write(path, &cleaned, dry_run) {
+            if let Err(e) = safe_write(path, &content, &cleaned, dry_run) {
                 leftover!("Failed to update {} config: {}", name, e);
             } else {
                 let verb = if dry_run { "Would update" } else { "✓" };
@@ -484,7 +517,7 @@ pub(super) fn remove_mcp_configs(home: &Path, dry_run: bool) -> bool {
     {
         backup_before_modify(&zed_path, dry_run);
         if let Some(cleaned) = remove_lean_ctx_from_json(&content) {
-            if let Err(e) = safe_write(&zed_path, &cleaned, dry_run) {
+            if let Err(e) = safe_write(&zed_path, &content, &cleaned, dry_run) {
                 leftover!("Failed to update Zed config: {e}");
             } else {
                 let verb = if dry_run { "Would update" } else { "✓" };
@@ -510,7 +543,7 @@ pub(super) fn remove_mcp_configs(home: &Path, dry_run: bool) -> bool {
             && let Some(cleaned) = remove_lean_ctx_from_json(&content)
         {
             backup_before_modify(&vscode_path, dry_run);
-            if let Err(e) = safe_write(&vscode_path, &cleaned, dry_run) {
+            if let Err(e) = safe_write(&vscode_path, &content, &cleaned, dry_run) {
                 leftover!("Failed to update {label} config: {e}");
             } else {
                 let verb = if dry_run { "Would update" } else { "✓" };
@@ -550,10 +583,13 @@ pub(super) fn remove_plan_mode_settings(_home: &Path, dry_run: bool) -> bool {
         if modified {
             backup_before_modify(&vscode_settings, dry_run);
             if let Ok(cleaned) = serde_json::to_string_pretty(&parsed) {
-                let _ = safe_write(&vscode_settings, &(cleaned + "\n"), dry_run);
-                let verb = if dry_run { "Would clean" } else { "✓" };
-                println!("  {verb} VS Code plan mode tools cleaned (other tools preserved)");
-                removed = true;
+                if let Err(e) = safe_write(&vscode_settings, &content, &(cleaned + "\n"), dry_run) {
+                    leftover!("Failed to update VS Code plan mode settings: {e}");
+                } else {
+                    let verb = if dry_run { "Would clean" } else { "✓" };
+                    println!("  {verb} VS Code plan mode tools cleaned (other tools preserved)");
+                    removed = true;
+                }
             }
         }
     }
@@ -746,7 +782,7 @@ pub(super) fn remove_rules_files(home: &Path, dry_run: bool) -> bool {
                     &content,
                     format!("{}\n", rest.trim_end()),
                 );
-                match safe_write_rules(path, &rest, dry_run) {
+                match safe_write_rules(path, &content, &rest, dry_run) {
                     Ok(()) => {
                         let verb = if dry_run { "Would clean" } else { "✓" };
                         println!("  {verb} Rules removed from {name} (user content preserved)");
@@ -817,7 +853,7 @@ pub(super) fn remove_rules_files(home: &Path, dry_run: bool) -> bool {
         } else if lf_trimmed(&cleaned) != lf_trimmed(&content) {
             backup_before_modify(path, dry_run);
             let cleaned = lean_ctx::marked_block::with_line_endings_of(&content, cleaned);
-            if let Err(e) = safe_write_rules(path, &cleaned, dry_run) {
+            if let Err(e) = safe_write_rules(path, &content, &cleaned, dry_run) {
                 leftover!("Failed to clean {name} rules: {e}");
                 continue;
             }
@@ -879,7 +915,7 @@ fn clean_hermes_rules(path: &Path, label: &str, dry_run: bool) -> bool {
         safe_remove(path, dry_run).map_err(|e| e.to_string())
     } else {
         let cleaned = lean_ctx::marked_block::with_line_endings_of(&content, cleaned);
-        safe_write_rules(path, &cleaned, dry_run)
+        safe_write_rules(path, &content, &cleaned, dry_run)
     };
     match written {
         Ok(()) => {
@@ -949,7 +985,7 @@ fn apply_hook_cleanup(path: &Path, label: &str, content: &str, dry_run: bool) ->
     let verb = if dry_run { "Would" } else { "✓" };
     match remove_lean_ctx_from_hooks_json(content) {
         HookCleanupResult::Cleaned(cleaned) => {
-            if let Err(e) = safe_write(path, &cleaned, dry_run) {
+            if let Err(e) = safe_write(path, content, &cleaned, dry_run) {
                 leftover!("Failed to update {label}: {e}");
                 return false;
             }

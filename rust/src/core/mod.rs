@@ -222,6 +222,7 @@ pub mod binary_detect;
 pub mod bounce_tracker;
 pub mod budget;
 pub mod budgets;
+pub(crate) mod build_backoff;
 pub mod cache;
 pub mod capabilities;
 pub mod capsule_transport;

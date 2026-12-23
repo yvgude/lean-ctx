@@ -48,7 +48,8 @@ name = "lean-ctx-fs"
 path = "crates/lean-ctx-fs"
 may_depend_on = []
 # Foundation, first half: atomic_fs, error, file_lock, hasher, home, jsonc,
-# process liveness, the shared test env lock (test-support feature).
+# process liveness, the read-only git command, the per-scan memo, the shared
+# test env lock (test-support feature).
 # Engine keeps one-line re-export facades at the old core:: paths.
 
 [[crate]]

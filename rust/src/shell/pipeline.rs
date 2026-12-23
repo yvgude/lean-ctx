@@ -190,7 +190,12 @@ pub(super) fn exec_buffered(
     );
     if storage_allowed
         && should_tee
-        && let Some(path) = super::redact::save_tee(command_for_store, output_for_store)
+        && let Some(path) = super::redact::save_tee(
+            command_for_store,
+            // The child ran in this process's directory.
+            &std::env::current_dir().unwrap_or_default(),
+            output_for_store,
+        )
         && !matches!(std::env::var("LEAN_CTX_QUIET"), Ok(v) if v.trim() == "1")
     {
         eprintln!("[lean-ctx: full output -> {path} (redacted, 24h TTL)]");

@@ -1260,3 +1260,209 @@ fn hook_command_line_reads_exec_form() {
         None
     );
 }
+
+/// `install_agent_hook_with_mode` for the MCP-only agents, the hook installer
+/// without project files for the others.
+fn install_for_test(agent: &str) {
+    if matches!(agent, "crush" | "grok" | "opencode" | "qwen") {
+        install_agent_hook_with_mode(agent, true, HookMode::Hybrid);
+    } else {
+        install_agent_runtime_hook_with_mode(agent, true, HookMode::Hybrid);
+    }
+}
+
+fn put_file(path: &std::path::Path, content: &[u8]) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, content).unwrap();
+}
+
+/// A config lean-ctx cannot read or parse was replaced by one that holds only
+/// the lean-ctx entry. It must stay byte-identical for every agent.
+#[test]
+fn invalid_agent_config_stays_byte_identical() {
+    use super::agents::governor_hosts::test_support::{TestEnv, read_json};
+
+    let broken_json: [&[u8]; 3] = [
+        b"{\"mine\": {\"key\": 1}, \"hooks\": {\n",
+        b"{\"mine\": \"\xff\xfe\"}\n",
+        b"[\"mine\"]\n",
+    ];
+    let broken_toml: [&[u8]; 2] = [b"mine = \n[[hooks\n", b"mine = \"\xff\xfe\"\n"];
+
+    for (agent, file) in [
+        ("claude", ".claude/settings.json"),
+        ("codebuddy", ".codebuddy/settings.json"),
+        ("cursor", ".cursor/hooks.json"),
+        ("gemini", ".gemini/settings.json"),
+        ("antigravity", ".gemini/settings.json"),
+        ("antigravity", ".gemini/antigravity/mcp_config.json"),
+        ("antigravity-cli", ".gemini/antigravity-cli/mcp_config.json"),
+        ("antigravity-cli", ".gemini/config/import_manifest.json"),
+        ("codex", ".codex/hooks.json"),
+        ("codex", ".codex/config.toml"),
+        ("windsurf", ".codeium/windsurf/hooks.json"),
+        ("copilot", ".copilot/hooks/hooks.json"),
+        ("qoder", ".qoder/settings.json"),
+        ("jetbrains", ".jb-mcp.json"),
+        ("crush", ".config/crush/crush.json"),
+        ("opencode", ".config/opencode/opencode.json"),
+        ("qwen", ".qwen/settings.json"),
+        ("vibe", ".vibe/hooks.toml"),
+        ("grok", ".grok/config.toml"),
+    ] {
+        let env = TestEnv::new();
+        lean_ctx::test_env::remove_var("GROK_HOME");
+        let path = env.path().join(file);
+        let is_toml = path.extension().is_some_and(|ext| ext == "toml");
+        let cases: &[&[u8]] = if is_toml { &broken_toml } else { &broken_json };
+        for case in cases {
+            put_file(&path, case);
+            install_for_test(agent);
+            assert_eq!(
+                std::fs::read(&path).unwrap(),
+                *case,
+                "{agent} changed {file} holding {:?}",
+                String::from_utf8_lossy(case)
+            );
+        }
+        if is_toml {
+            continue;
+        }
+        // Valid JSON, but the values lean-ctx merges into are not objects.
+        put_file(
+            &path,
+            br#"{"hooks": "mine", "mcpServers": "mine", "mcp": "mine", "imports": "mine"}"#,
+        );
+        install_for_test(agent);
+        let config = read_json(&path);
+        for key in ["hooks", "mcpServers", "mcp", "imports"] {
+            assert_eq!(config[key], "mine", "{agent} replaced `{key}` in {file}");
+        }
+    }
+}
+
+/// The user's hooks (also one on the matcher lean-ctx uses, and one on an event
+/// it uses) and other keys survive; a stale lean-ctx entry does not, and a
+/// second run writes nothing.
+#[test]
+fn user_hooks_survive_and_second_install_changes_nothing() {
+    use super::agents::governor_hosts::test_support::TestEnv;
+
+    type Entry<'a> = &'a dyn Fn(&str, &str) -> serde_json::Value;
+    const USER: &str = "/usr/local/bin/my-guard --strict";
+    let grouped = |matcher: &str, command: &str| {
+        serde_json::json!({
+            "matcher": matcher,
+            "hooks": [{ "type": "command", "command": command }]
+        })
+    };
+    let with_matcher = |matcher: &str, command: &str| serde_json::json!({ "matcher": matcher, "command": command });
+    let command_only = |_: &str, command: &str| serde_json::json!({ "command": command });
+    let bash = |_: &str, command: &str| serde_json::json!({ "type": "command", "bash": command });
+
+    let gemini_shell = "shell|execute_command|run_shell_command";
+    let antigravity_shell = "shell|execute_command|run_shell_command|run_command";
+    #[rustfmt::skip]
+    let table: [(&str, &str, &str, &str, &str, &str, Entry<'_>); 9] = [
+        ("claude", ".claude/settings.json", "PreToolUse", "PostToolUse", "Bash", "rewrite", &grouped),
+        ("codebuddy", ".codebuddy/settings.json", "PreToolUse", "PostToolUse", "Bash|bash", "rewrite", &grouped),
+        ("qoder", ".qoder/settings.json", "PreToolUse", "PostToolUse", "Bash", "rewrite", &grouped),
+        ("codex", ".codex/hooks.json", "PreToolUse", "PostToolUse", "Bash|Read|Grep|Glob", "codex-pretooluse", &grouped),
+        ("gemini", ".gemini/settings.json", "BeforeTool", "AfterTool", gemini_shell, "rewrite", &grouped),
+        ("antigravity", ".gemini/settings.json", "BeforeTool", "AfterTool", antigravity_shell, "rewrite", &grouped),
+        ("cursor", ".cursor/hooks.json", "preToolUse", "postToolUse", "Shell", "rewrite", &with_matcher),
+        ("copilot", ".copilot/hooks/hooks.json", "preToolUse", "postToolUse", "", "rewrite", &bash),
+        // Windsurf keeps an entry with another binary path, so none is seeded.
+        ("windsurf", ".codeium/windsurf/hooks.json", "pre_mcp_tool_use", "post_mcp_tool_use", "", "", &command_only),
+    ];
+
+    for (agent, file, before_tool, after_tool, matcher, stale_action, entry) in table {
+        let env = TestEnv::new();
+        let path = env.path().join(file);
+        let mut first = vec![entry(matcher, USER)];
+        if !stale_action.is_empty() {
+            let stale = format!("/old/bin/lean-ctx hook {stale_action}");
+            first.push(entry(matcher, &stale));
+        }
+        let seed = serde_json::json!({
+            "mine": { "keep": [1, 2] },
+            "hooks": {
+                before_tool: first,
+                after_tool: [entry(".*", USER)],
+                "MyOwnEvent": [entry("*", USER)]
+            }
+        });
+        put_file(&path, seed.to_string().as_bytes());
+
+        install_for_test(agent);
+        let installed = std::fs::read_to_string(&path).unwrap();
+        let config: serde_json::Value = serde_json::from_str(&installed).unwrap();
+        assert_eq!(config["mine"], seed["mine"], "{agent}: {installed}");
+        for event in [before_tool, after_tool, "MyOwnEvent"] {
+            let count = config["hooks"][event].to_string().matches(USER).count();
+            assert_eq!(count, 1, "{agent} {event}: {installed}");
+        }
+        assert!(!installed.contains("/old/bin/"), "{agent}: {installed}");
+        assert!(
+            config["hooks"][before_tool]
+                .to_string()
+                .contains("lean-ctx"),
+            "{agent}: {installed}"
+        );
+
+        install_for_test(agent);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            installed,
+            "{agent}: the second run changed {file}"
+        );
+    }
+}
+
+/// Antigravity overwrote any file that held `"mcpServers": {}`; the other keys
+/// and servers survive for every named-server writer.
+#[test]
+fn user_mcp_config_survives_and_second_install_changes_nothing() {
+    use super::agents::governor_hosts::test_support::{TestEnv, read_json};
+
+    for (agent, file, root_key) in [
+        (
+            "antigravity",
+            ".gemini/antigravity/mcp_config.json",
+            "mcpServers",
+        ),
+        (
+            "antigravity-cli",
+            ".gemini/antigravity-cli/mcp_config.json",
+            "mcpServers",
+        ),
+        ("jetbrains", ".jb-mcp.json", "mcpServers"),
+        ("crush", ".config/crush/crush.json", "mcp"),
+        ("qwen", ".qwen/settings.json", "mcpServers"),
+    ] {
+        for servers in [
+            serde_json::json!({}),
+            // A path that names lean-ctx is not its entry.
+            serde_json::json!({ "other": { "command": "/src/lean-ctx/other-server" } }),
+        ] {
+            let env = TestEnv::new();
+            let path = env.path().join(file);
+            let seed = serde_json::json!({ "mine": { "keep": true }, root_key: servers });
+            // Pretty, so an empty list reads exactly `"mcpServers": {}`.
+            put_file(
+                &path,
+                serde_json::to_string_pretty(&seed).unwrap().as_bytes(),
+            );
+
+            install_for_test(agent);
+            let installed = std::fs::read(&path).unwrap();
+            let mut config = read_json(&path);
+            let lean_ctx = config[root_key].as_object_mut().unwrap().remove("lean-ctx");
+            assert!(lean_ctx.is_some(), "{agent}: lean-ctx not registered");
+            assert_eq!(config, seed, "{agent} changed the user's part of {file}");
+
+            install_for_test(agent);
+            assert_eq!(std::fs::read(&path).unwrap(), installed, "{agent}");
+        }
+    }
+}

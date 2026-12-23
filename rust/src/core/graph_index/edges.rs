@@ -5,11 +5,15 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
 
+/// Builds every edge layer. `false` when memory pressure or the deadline ended
+/// it early, so that edges are missing. `heartbeat` runs between the steps and
+/// keeps the scan's lock from passing as abandoned.
 pub(crate) fn build_edges_cached(
     index: &mut ProjectIndex,
     content_cache: &HashMap<String, String>,
     deadline: std::time::Instant,
-) {
+    heartbeat: &dyn Fn(),
+) -> bool {
     // Co-change history is a single `git log` subprocess that is I/O bound on the
     // git object store, whereas the import/deep-analysis pass below is CPU bound.
     // Spawn git up front so its ~1s overlaps that CPU work, then consume its
@@ -17,28 +21,34 @@ pub(crate) fn build_edges_cached(
     // repo state, so overlapping it does not change the result (#934).
     let cochange_git = spawn_cochange_git(&index.project_root);
 
-    let rust_mapped = build_edges_with_cache(index, content_cache, deadline);
+    let (rust_mapped, finished) = build_edges_with_cache(index, content_cache, deadline, heartbeat);
     if std::time::Instant::now() > deadline {
         tracing::warn!("[graph_index: edge-building deadline exceeded — skipping implicit edges]");
-        return;
+        return false;
     }
+    heartbeat();
     build_implicit_edges_with_cache(index, content_cache, &rust_mapped);
+    heartbeat();
     build_cochange_edges(index, cochange_git);
     build_sibling_edges(index);
+    heartbeat();
+    finished
 }
 
 /// Builds the import layer; returns the `.rs` files whose imports and `mod`
-/// declarations were resolved structurally (see [`rust_modules`]).
+/// declarations were resolved structurally (see [`rust_modules`]), and whether
+/// every file was resolved.
 fn build_edges_with_cache(
     index: &mut ProjectIndex,
     content_cache: &HashMap<String, String>,
     deadline: std::time::Instant,
-) -> std::collections::HashSet<String> {
+    heartbeat: &dyn Fn(),
+) -> (std::collections::HashSet<String>, bool) {
     index.edges.clear();
 
     if crate::core::memory_guard::abort_requested() {
         tracing::warn!("[graph_index: skipping edge-building due to memory pressure]");
-        return std::collections::HashSet::new();
+        return (std::collections::HashSet::new(), false);
     }
 
     let root = normalize_project_root(&index.project_root);
@@ -82,17 +92,21 @@ fn build_edges_with_cache(
         };
 
     let mut files_done = 0;
+    let mut finished = true;
     while files_done < file_paths.len() {
+        heartbeat();
         if crate::core::memory_guard::abort_requested() {
             tracing::warn!(
                 "[graph_index: aborting edge-building after {files_done} files due to critical memory pressure]"
             );
+            finished = false;
             break;
         }
         if crate::core::memory_guard::is_under_pressure() {
             tracing::warn!(
                 "[graph_index: stopping edge-building after {files_done} files due to memory pressure]"
             );
+            finished = false;
             break;
         }
         // #1494: enforce scan-wide deadline so edge-building cannot spin
@@ -102,6 +116,7 @@ fn build_edges_with_cache(
                 "[graph_index: edge-building deadline exceeded after {files_done}/{} files —                  saving partial edges]",
                 file_paths.len()
             );
+            finished = false;
             break;
         }
         let batch_size = crate::core::memory_guard::adaptive_batch_size(
@@ -115,6 +130,8 @@ fn build_edges_with_cache(
             .filter(|rel_path| !rust_mapped.contains(rel_path.as_str()))
             .map(|rel_path| resolve_file_edges(rel_path, content_cache, &resolver_ctx, root_path))
             .collect();
+        // An abort during the batch left files of it without edges.
+        finished &= !crate::core::memory_guard::abort_requested();
         flush_batch(batch_results, index, &mut type_inputs);
         files_done = batch_end;
         crate::core::memory_guard::jemalloc_purge();
@@ -152,7 +169,7 @@ fn build_edges_with_cache(
     index
         .edges
         .dedup_by(|a, b| a.from == b.from && a.to == b.to && a.kind == b.kind);
-    rust_mapped
+    (rust_mapped, finished)
 }
 
 /// One file's edge contribution from the import pass, plus the full analysis kept

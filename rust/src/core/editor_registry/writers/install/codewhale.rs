@@ -95,7 +95,7 @@ pub(crate) fn write_codewhale_config(
         servers_obj.insert("lean-ctx".to_string(), desired);
 
         let formatted = serde_json::to_string_pretty(&json).map_err(|e| e.to_string())?;
-        crate::config_io::write_atomic_with_backup(&target.config_path, &formatted)?;
+        crate::config_io::write_edited(&target.config_path, Some(&content), &formatted)?;
         return Ok(WriteResult {
             action: WriteAction::Updated,
             note: (root_key == CODEWHALE_SERVERS_KEY)
@@ -109,7 +109,7 @@ pub(crate) fn write_codewhale_config(
         "mcpServers": { "lean-ctx": desired }
     }))
     .map_err(|e| e.to_string())?;
-    crate::config_io::write_atomic_with_backup(&target.config_path, &content)?;
+    crate::config_io::write_edited(&target.config_path, None, &content)?;
     Ok(WriteResult {
         action: WriteAction::Created,
         note: None,

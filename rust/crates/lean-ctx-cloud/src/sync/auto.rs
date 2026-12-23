@@ -442,6 +442,7 @@ pub(crate) fn code_of(error: &CloudError) -> &'static str {
         CloudError::Offline(_) => "offline",
         CloudError::Unauthorized => NEEDS_LOGIN,
         CloudError::UpgradeRequired { .. } => "upgrade_required",
+        CloudError::TeamStopped { .. } => crate::error::TEAM_STOPPED,
         _ => "error",
     }
 }
@@ -1039,6 +1040,7 @@ fn pass(
             return Ok(());
         }
     };
+    crate::team_stop::before_sending(&session);
     for (record, root, trigger) in due {
         let Ok(lock) = lock_vault(&data, &record.vault_id, false) else {
             continue;

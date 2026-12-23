@@ -702,7 +702,7 @@ fn team_local_no_stays_off_even_when_cloud_default_on() {
     }
 }
 
-pub(super) fn install_policy(
+pub(crate) fn install_policy(
     cloud: &Path,
     sharing: &serde_json::Value,
     vaults: &serde_json::Value,
@@ -1381,6 +1381,71 @@ fn a_cloud_with_instance_metrics_switched_off_keeps_the_hours_and_stays_quiet() 
         held_back(&limited, soon, false),
         Some(MetricsV2Run::Waiting)
     );
+}
+
+/// #2212: a stopped team keeps the hours buffered: no attempt is counted, no
+/// back-off set, one refused request at most; after the release they go.
+#[test]
+fn hours_wait_for_a_stopped_team_and_go_after_the_release() {
+    use super::upload::{Allowed, MetricsV2Run, send_hours};
+    let (cloud, _dir, session) = crate::team_stop::stoppable::Cloud::stopped(|_, body| {
+        serde_json::json!({
+            "schema": lean_ctx_protocol::cloud::metrics_v2::ENGINE_METRICS_ACK_SCHEMA,
+            "accepted": body["buckets"].as_array().map_or(0, Vec::len),
+            "unchanged": 0,
+            "refused": [],
+            "sharing": gate::plan_state(CloudPlan::Team),
+        })
+    });
+    let data = session.store.data_dir();
+    let buffer = Buffer::at(data);
+    for hour in ["2026-10-26T15:00:00Z", "2026-10-26T16:00:00Z"] {
+        buffer
+            .put(&Item {
+                hour: HourStamp::new(hour),
+                sampled: BTreeMap::new(),
+                bucket: Some(bucket(hour, 1)),
+                acked_rev: 0,
+            })
+            .unwrap();
+    }
+    let vaults_off = BTreeSet::new();
+    let allowed = Allowed {
+        vaults_off: &vaults_off,
+        unattributed: false,
+    };
+    let config = CloudConfig::default();
+    let pass = || {
+        let mut state = State::load(data);
+        let now = UtcDateTime::now();
+        send_hours(&session, &config, &mut state, &buffer, &allowed, 3, now)
+    };
+    for _ in 0..3 {
+        assert_eq!(pass().unwrap(), MetricsV2Run::TeamStopped);
+    }
+    assert_eq!(cloud.refused(), 1, "held after the first refusal");
+    assert_eq!(buffer.pending(), 2, "the hours stay buffered");
+    let state = State::load(data);
+    assert_eq!((state.attempts, state.retry_at), (0, None));
+    assert_eq!(state.dropped_buckets, 0);
+
+    cloud.release();
+    crate::team_stop::before_sending(&session);
+    assert_eq!(
+        pass().unwrap(),
+        MetricsV2Run::Sent {
+            buckets: 2,
+            refused: 0
+        }
+    );
+    assert_eq!(buffer.pending(), 0);
+    let hours: Vec<serde_json::Value> = cloud
+        .taken()
+        .iter()
+        .flat_map(|(_, body)| body["buckets"].as_array().unwrap().clone())
+        .map(|bucket| bucket["hour"].clone())
+        .collect();
+    assert_eq!(hours, ["2026-10-26T15:00:00Z", "2026-10-26T16:00:00Z"]);
 }
 
 /// p37 !251: a confirmation the plan does not need is `409 invalid_state`

@@ -411,6 +411,10 @@ impl From<lean_ctx_cloud::CloudError> for Failure {
             E::Forbidden | E::PlanRequired(_) => Code::Forbidden,
             E::RateLimited { .. } => Code::RateLimited,
             E::Offline(_) => Code::Unavailable,
+            E::TeamStopped { .. } => {
+                return Self::new(Code::Conflict, error.to_string())
+                    .with_reason(lean_ctx_cloud::error::TEAM_STOPPED);
+            }
             E::PolicyDenied(denial) => {
                 return decisions_part::policy_refusal::denied(
                     decisions_part::policy_refusal::POLICY_DENIED,

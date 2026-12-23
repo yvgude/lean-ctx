@@ -386,6 +386,11 @@ fn codex_chatgpt_set(on: bool, port: u16) {
             println!("  \x1b[33m⚠ Codex config NOT written\x1b[0m — no Codex config directory.");
             println!("    Run `codex login` once to create it, then run this command again.");
         }
+        crate::proxy_setup::CodexEnvOutcome::Failed => {
+            println!();
+            println!("  \x1b[33m⚠ Codex config NOT written\x1b[0m — see the error above.");
+            println!("    The opt-in is saved; Codex routing did not change.");
+        }
     }
 }
 

@@ -26,10 +26,6 @@ pub struct ShellDispatchObservation {
 /// Prepare a shell command, applying wrapper unwrapping, nested-command
 /// collapsing, and the allowlist gate exactly once.
 pub fn prepare_exec(command: &str) -> Result<PreparedShellExecution, i32> {
-    if let Some(code) = reject_if_exec_depth_exceeded() {
-        return Err(code);
-    }
-
     // #1834 (Path C): the host's OS-sandbox launcher (`env … sandbox-exec …
     // /bin/zsh -c '<Path B>'`, Claude Code `sandbox.enabled`). Unwrapping it
     // would run the real command outside the sandbox, and gating the launcher
@@ -59,10 +55,6 @@ pub fn prepare_exec(command: &str) -> Result<PreparedShellExecution, i32> {
 pub fn prepare_exec_argv(args: &[String]) -> Result<PreparedShellExecution, i32> {
     if args.is_empty() {
         return Err(127);
-    }
-
-    if let Some(code) = reject_if_exec_depth_exceeded() {
-        return Err(code);
     }
 
     // Quote-safe join used only for the allowlist/policy *checks*; execution
@@ -102,6 +94,9 @@ pub fn prepare_exec_argv(args: &[String]) -> Result<PreparedShellExecution, i32>
 /// spawn failure with exit `127` is still an attempted dispatch.
 pub fn execute_prepared(prepared: PreparedShellExecution) -> ShellDispatchObservation {
     let exit_code = match prepared {
+        prepared if super::super::reentry::exec_depth_exceeded() => {
+            execute_at_depth_ceiling(&prepared)
+        }
         PreparedShellExecution::Shell {
             command,
             collapsed_nested,
@@ -146,20 +141,16 @@ fn execute_argv_post_gate(args: &[String]) -> i32 {
     code
 }
 
-/// Refuses to spawn another shell once nesting has gone past
+/// Runs an admitted command raw once nesting has gone past
 /// [`super::super::reentry::MAX_EXEC_DEPTH`] — the last line of defense
 /// against a runaway self-recursion loop (a shell hook re-firing inside a
 /// shell lean-ctx itself spawned, see `reentry::stamp_exec_depth`) that would
 /// otherwise fork-bomb the host.
 ///
-/// Returns exit code 126, the same "not allowed" signal the shell-hook
-/// wrappers already treat as "fall back to `command "$@"`" — so exceeding the
-/// ceiling doesn't just stop lean-ctx, it makes the surrounding shell function
-/// run the real command directly, which is what actually breaks the loop.
-fn reject_if_exec_depth_exceeded() -> Option<i32> {
-    if !super::super::reentry::exec_depth_exceeded() {
-        return None;
-    }
+/// lean-ctx runs the command itself instead of returning 126 for the shell
+/// wrapper to run it: a wrapper cannot tell that 126 from a blocked command.
+/// The allowlist gate has already passed when this runs.
+fn execute_at_depth_ceiling(prepared: &PreparedShellExecution) -> i32 {
     eprintln!(
         "lean-ctx: refusing to nest further (depth >= {}) — a shell hook is re-firing inside a \
          command lean-ctx already spawned. Running the command raw instead of risking a \
@@ -167,10 +158,35 @@ fn reject_if_exec_depth_exceeded() -> Option<i32> {
          integration that also wraps commands through lean-ctx.",
         super::super::reentry::MAX_EXEC_DEPTH
     );
-    Some(126)
+    match depth_ceiling_command(prepared).status() {
+        Ok(s) => crate::shell::exit_status::exit_code(s),
+        Err(e) => {
+            tracing::error!("lean-ctx: failed to execute: {e}");
+            127
+        }
+    }
 }
 
-fn exec_direct(args: &[String]) -> i32 {
+/// The raw child of [`execute_at_depth_ceiling`]. Every route sets all markers,
+/// also the ones that normally clear them: `LEAN_CTX_ACTIVE` keeps the hook
+/// from loading and `LEAN_CTX_DISABLED` makes hooks and wrappers that are
+/// loaded anyway pass through, which is what ends the loop.
+fn depth_ceiling_command(prepared: &PreparedShellExecution) -> Command {
+    let mut cmd = match prepared {
+        PreparedShellExecution::Shell { command, .. } => {
+            let (shell, shell_flag) = super::super::platform::shell_and_flag();
+            let command = crate::shell::command_text::normalize_command_for_shell(command);
+            inherit_command(&command, &shell, &shell_flag)
+        }
+        PreparedShellExecution::DirectArgv(args) => direct_command(args),
+        PreparedShellExecution::SandboxLauncher(argv) => sandbox_launcher_command(argv),
+    };
+    super::super::reentry::mark_child(&mut cmd);
+    cmd.env("LEAN_CTX_DISABLED", "1");
+    cmd
+}
+
+fn direct_command(args: &[String]) -> Command {
     let mut cmd = Command::new(&args[0]);
     cmd.args(&args[1..])
         .stdin(Stdio::inherit())
@@ -178,7 +194,11 @@ fn exec_direct(args: &[String]) -> i32 {
         .stderr(Stdio::inherit());
     super::super::reentry::mark_child(&mut cmd);
     super::super::platform::apply_utf8_locale(&mut cmd);
-    let status = cmd.status();
+    cmd
+}
+
+fn exec_direct(args: &[String]) -> i32 {
+    let status = direct_command(args).status();
 
     match status {
         Ok(s) => crate::shell::exit_status::exit_code(s),
@@ -868,6 +888,63 @@ mod exec_tests {
         crate::test_env::remove_var("LEAN_CTX_SHELL_ALLOWLIST_OVERRIDE");
 
         assert!(matches!(prepared, Err(126)));
+    }
+
+    /// At the nesting ceiling lean-ctx runs an admitted command itself, raw,
+    /// and still refuses a blocked one: the shell wrappers no longer run a
+    /// command after a 126.
+    #[cfg(unix)]
+    #[test]
+    fn the_depth_ceiling_runs_admitted_commands_and_still_blocks() {
+        let _lock = crate::core::data_dir::test_env_lock();
+        crate::core::shell_allowlist::install_test_gate();
+        crate::test_env::remove_var("LEAN_CTX_ACTIVE");
+        crate::test_env::remove_var("LEAN_CTX_DISABLED");
+        crate::test_env::set_var("LEAN_CTX_HOOK_CHILD", "1");
+        crate::test_env::set_var("LEAN_CTX_NO_HOOK", "1");
+        crate::test_env::set_var(
+            "LEAN_CTX_EXEC_DEPTH",
+            crate::shell::reentry::MAX_EXEC_DEPTH.to_string(),
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let file = |name: &str| dir.path().join(name).to_string_lossy().into_owned();
+        let touch = |name: &str| vec!["touch".to_string(), file(name)];
+
+        crate::test_env::set_var("LEAN_CTX_SHELL_ALLOWLIST_OVERRIDE", "touch");
+        let admitted = [
+            super::exec_argv(&touch("argv")),
+            super::exec(&format!("touch '{}'", file("shell"))),
+        ];
+        crate::test_env::set_var("LEAN_CTX_SHELL_ALLOWLIST_OVERRIDE", "git");
+        let blocked = [
+            super::exec_argv(&touch("blocked")),
+            super::exec(&format!("touch '{}'", file("blocked"))),
+        ];
+        // The launcher route normally clears the markers; here it must not.
+        let launcher = super::depth_ceiling_command(
+            &super::PreparedShellExecution::SandboxLauncher(touch("launcher")),
+        );
+        let marked = ["LEAN_CTX_ACTIVE", "LEAN_CTX_WRAPPED", "LEAN_CTX_DISABLED"].map(|name| {
+            launcher
+                .get_envs()
+                .any(|(key, value)| key == name && value.is_some_and(|v| v == "1"))
+        });
+
+        for name in [
+            "LEAN_CTX_HOOK_CHILD",
+            "LEAN_CTX_NO_HOOK",
+            "LEAN_CTX_EXEC_DEPTH",
+            "LEAN_CTX_SHELL_ALLOWLIST_OVERRIDE",
+        ] {
+            crate::test_env::remove_var(name);
+        }
+
+        assert_eq!(admitted, [0, 0]);
+        assert!(dir.path().join("argv").exists());
+        assert!(dir.path().join("shell").exists());
+        assert_eq!(blocked, [126, 126]);
+        assert!(!dir.path().join("blocked").exists());
+        assert_eq!(marked, [true; 3]);
     }
 
     #[test]

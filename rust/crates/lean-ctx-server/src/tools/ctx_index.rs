@@ -14,9 +14,11 @@ pub fn handle(action: &str, project_root: &Path) -> String {
             "started".to_string()
         }
         "build-full" => {
-            // Force rebuild by deleting existing on-disk indexes first.
-            let bm25 = lean_ctx::core::bm25_index::BM25Index::index_file_path(project_root);
-            let _ = std::fs::remove_file(&bm25);
+            // Force the rebuild. The stored search index stays until the new
+            // one replaces it: it holds the imported provider items.
+            if let Err(e) = lean_ctx::core::bm25_index::BM25Index::request_rebuild(project_root) {
+                return format!("ERR: cannot rebuild the search index: {e}");
+            }
             // #696 C4: purge the property graph (graph.db + wal/shm + meta) and
             // any retired JSON/call-graph artifacts so the rebuild starts clean.
             lean_ctx::core::graph_index::purge_index(project_root.to_string_lossy().as_ref());
