@@ -352,11 +352,11 @@
    "size": 1033
   },
   {
-   "blob": "3e90e64134ff33dc1e6076e1de3b8437d93721dc",
+   "blob": "7da85f759a726f44223286bbc71f4e1c35b9c469",
    "mode": "100644",
    "path": "CHANGELOG.md",
-   "sha256": "7f1aa0cc367a46b2b22200e1e5a334ac6e0556f2c3ff2ea8aa17e0ca5ebc9350",
-   "size": 1415866
+   "sha256": "b1d48a5cede479f6cbaa0db63b7b15a80221c7e9828a058c9c05b1fe377ee455",
+   "size": 1416052
   },
   {
    "blob": "77a7c7a520af8fc8b4df372eb5bd5fddcefbfecf",
@@ -23830,11 +23830,11 @@
    "size": 5939
   },
   {
-   "blob": "828538b0252a6890131f3c801de7d6d242ad7ad3",
+   "blob": "f441ebaaa2f29d1c3ed6a473a4e49900ea6693f6",
    "mode": "100644",
    "path": "rust/crates/lean-ctx/src/cli/shell_init.rs",
-   "sha256": "deadfd296bbb34982f744e8af8971e94eb28d0656707f36714b083b2c5f735fa",
-   "size": 62812
+   "sha256": "ce1bbe43c0750d4f24d0b0856b65f6d7b2b4b1694453d86369784f42e9bb480f",
+   "size": 62920
   },
   {
    "blob": "1ae62d9561c42b3509cc555d08edbf230fb3ddc6",
@@ -40026,7 +40026,7 @@
  ],
  "manifest_sha256": "cedaf1c6e0f21e657920cddeadca9dfd0676134588e6dc958ef9238eea9dc745",
  "schema": 1,
- "source_commit": "925e5f6a5c6984b44297b38b14d825beeaf0468d",
+ "source_commit": "e337b52fd882aae0c107d56bdf217a5e9fb8cd64",
  "tool_sha256": "29603b240d892e177d53eb2d3d04fcb962b4793344532ae9083936c05f3ae6a5",
- "tree_sha256": "ccb1a7407add714e27f4418c34e8ea7be88e3f17cb3e5b30f605651f5024875b"
+ "tree_sha256": "49791e9bd729069531eb19ae03b61adaa528ae819e30d2cc050bbb4bb3726105"
 }

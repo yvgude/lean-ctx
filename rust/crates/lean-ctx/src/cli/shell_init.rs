@@ -218,7 +218,8 @@ if (-not $env:LEAN_CTX_ACTIVE -and -not $env:LEAN_CTX_DISABLED -and -not $env:LE
 if ($_leanCtxShouldActivate) {{
   $LeanCtxBin = "{binary_escaped}"
   function _lc {{
-    $nativeCmd = Get-Command $args[0] -CommandType Application -ErrorAction SilentlyContinue
+    # A program found in several PATH folders comes back as a list; run the first.
+    $nativeCmd = Get-Command $args[0] -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($env:LEAN_CTX_DISABLED -or $env:LEAN_CTX_NO_HOOK -or [Console]::IsOutputRedirected) {{
       if ($nativeCmd) {{ & $nativeCmd.Source $args[1..$args.Length] }} else {{ Write-Error "Command not found: $($args[0])" }}
       return

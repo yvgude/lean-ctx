@@ -111,6 +111,9 @@ Current positioning: [LeanCTX Engine — Context Gateway for AI Systems](docs/PO
   time limit (#2350, reported by @tr3lane).** With a warm index, large files
   that sort after the stopping point were missing from the note. Without an
   index the note now says "at least".
+- **PowerShell runs a program that is on the PATH twice.** When PowerShell's
+  own output was captured, for example by an agent, `git` with two PATH entries
+  ended in "not recognized".
 - **`lean-ctx-raw` works in PowerShell.** It failed on every command and left
   `LEAN_CTX_RAW` set for the session.
 - **A command is no longer lost in PowerShell on macOS and Linux** when the
