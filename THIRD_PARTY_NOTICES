@@ -2,16 +2,16 @@
 Schema: leanctx.third-party-notices/v1
 Status: GENERATED AND APPROVED
 Content-Digest-Scope: SHA-256 of this file with the Content-Digest value zeroed
-Content-Digest: sha256:cca88c0148a1eaa3b8213d9b5c919494a3c7fa58b405d0bc97d8c30e70688536
+Content-Digest: sha256:dfb29abd8db7cdc36ee59e493c3bde503a1a8cf40c6f213b948d93daa8e07d97
 Source inventory: rust/Cargo.lock + cargo metadata --locked --offline --all-features + SBOM.cdx.json + legal/third-party-assets.toml + packages/pi-lean-ctx/package-lock.json
 Generation command: cargo metadata --locked --offline --all-features --manifest-path rust/Cargo.toml --format-version 1
 Approval contract: legal/third-party-notices-approval.toml binds approved_content_sha256 to this file's exact SHA-256
-Cargo.lock SHA-256: 981536e69563bb0ae93dfd8028d4ca7a2f23133494286c812d86c7cf4fdcc7ee
+Cargo.lock SHA-256: 254c0e29ce9e5c956472bf7a40646bfe67c9a6a6f4086b037a8a8489a4aedfd4
 Cargo metadata inventory SHA-256: 261992e61db006b3b4665f4dcf76ebc3d7dc7b38e16b85422b9dfdcb9b9ab18d
-SBOM.cdx.json SHA-256: 056f3cc9f56afb4026387ae812b081ba8094b17da6852775cae2909c4d42fb17
+SBOM.cdx.json SHA-256: 332332567db9c10aeb5fb14d081043680f81fa2d8eac11c514ab2234a5182a53
 SBOM components: 561
-Asset manifest SHA-256: 7394c30c08c39b8381d0b49427b19eb2e1622f8e5286b47002b05aec2a0a94dd
-npm package-lock.json SHA-256: 598615e47e23c8e9678812ca07bc965e4dad5893b3979472ba2ee79856259a39
+Asset manifest SHA-256: ce65e1b905cd16f6528d91e90b682fce424e75ee9bba6dd59e44ba36743a8409
+npm package-lock.json SHA-256: ac07fcc92f2805cc3c13a000807416654a351e4d6961c2012fe3cb9e01d2c330
 Bundled MCP SDK: @modelcontextprotocol/sdk 1.32.1 (sha512-2DdE+SJDtzLEEWzY1ZjY7Q+VcPhcV1KisD3zI4u0XZyktsjHum1mwbMI+JaulUBi2OZk+KJAi2uPXzxichPkdw==)
 Cargo graph packages: 628
 Third-party Cargo packages: 601

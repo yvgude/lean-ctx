@@ -28,7 +28,7 @@ mod openclaw;
 mod opencode;
 mod pi;
 mod qoder;
-mod shared;
+pub(super) mod shared;
 mod vibe;
 mod windsurf;
 

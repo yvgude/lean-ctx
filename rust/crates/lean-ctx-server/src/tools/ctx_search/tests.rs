@@ -1011,6 +1011,35 @@ fn search_text(pattern: &str, root: &str, include: Option<&str>) -> String {
 }
 
 #[test]
+fn a_search_stopped_by_the_deadline_still_names_every_large_file() {
+    let _no_policy = no_policy();
+    // #2350: `z_big.txt` sorts after the stopping point and was left out.
+    let _lock = lean_ctx::core::data_dir::test_env_lock();
+    lean_ctx::test_env::remove_var("LEAN_CTX_DISABLE_SEARCH_INDEX");
+    lean_ctx::test_env::remove_var("LEAN_CTX_SEARCH_INDEX_COALESCE_MS");
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["a_big.txt", "z_big.txt"] {
+        std::fs::write(dir.path().join(name), large_log("FINDME_2350")).unwrap();
+    }
+    for i in 0..40 {
+        let file = dir.path().join(format!("m{i:02}.txt"));
+        std::fs::write(file, "hello world\n".repeat(30_000)).unwrap();
+    }
+    let root = dir.path().to_string_lossy().to_string();
+    assert!(lean_ctx::core::search_index::warm_blocking(
+        &root, true, false
+    ));
+
+    lean_ctx::test_env::set_var("LEAN_CTX_SEARCH_DEADLINE_MS", "1");
+    // Not a literal, so the index cannot rule the small files out.
+    let out = search_text("F[A-Z]+_23.0", &root, None);
+    lean_ctx::test_env::remove_var("LEAN_CTX_SEARCH_DEADLINE_MS");
+    assert!(out.contains("stopped at the time budget"), "{out}");
+    assert!(out.contains("(2 large files skipped"), "{out}");
+    assert!(out.contains("z_big.txt"), "{out}");
+}
+
+#[test]
 fn warm_index_names_the_large_files_it_skipped() {
     let _no_policy = no_policy();
     // #2347: with a warm trigram index the file list comes from the index,

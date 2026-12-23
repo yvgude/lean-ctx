@@ -159,6 +159,24 @@ fn proxy_test_context() -> TaskContext {
     )
 }
 
+/// Records an earlier turn that forwarded other bytes for the messages of
+/// `body` than any rewrite of it can produce: the determinism guard reverts
+/// the next request that carries them.
+fn record_conflicting_turn(body: &serde_json::Value) {
+    crate::prefix_replay::record_forwarded(
+        crate::prefix_replay::request_conversation_id(body).expect("conversation"),
+        Vec::new(),
+        &[],
+        0,
+        crate::prefix_replay::SentPrefix {
+            client: crate::determinism_guard::message_hashes(
+                &crate::determinism_guard::cache_relevant_messages(body),
+            ),
+            forwarded: vec![0],
+        },
+    );
+}
+
 type TestCompressor = fn(serde_json::Value, usize) -> (Vec<u8>, usize, usize);
 
 fn proxy_test_driver<'a>(
@@ -727,33 +745,119 @@ async fn invalid_org_policy_refuses_forwarding_without_upstream_connection() {
     );
 }
 
+/// `security.allowed_models` of a team policy on the shared forward path: a
+/// model that is not listed, a fallback that is not listed, a model named in
+/// a Gemini, Azure or Bedrock path, in a batch or in the override header, and
+/// a body without a readable model never reach the upstream. Listed models
+/// do, and a rule that allows `*` restricts nothing.
+#[tokio::test(flavor = "current_thread")]
+async fn cloud_allowed_models_refuses_before_the_upstream_is_opened() {
+    use crate::outbound_model_policy::MODEL_NOT_ALLOWED;
+    let data = lean_ctx::core::data_dir::isolated_data_dir();
+    let _community = lean_ctx::core::policy::runtime::TestPolicyOverride::set(None);
+    model_rule::install_cloud_floor(
+        data.path(),
+        &serde_json::json!({"allowed_models": [["good-*"]]}),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream = format!("http://{}", listener.local_addr().unwrap());
+    let send = |path: &'static str, body: &'static str, header: Option<(&str, &str)>| {
+        let mut request = Request::builder()
+            .method("POST")
+            .uri(path)
+            .header(CONTENT_TYPE, "application/json");
+        if let Some((name, value)) = header {
+            request = request.header(name, value);
+        }
+        let request = request.body(Body::from(body)).unwrap();
+        forward_request(
+            State(proxy_test_state(&upstream)),
+            request,
+            &upstream,
+            path,
+            add_test_marker,
+            "OpenAI",
+            &[],
+        )
+    };
+    let chat = "/v1/chat/completions";
+    let batches = "/v1/messages/batches";
+    let gemini = "/v1beta/models/bad-1:generateContent";
+    let good_gemini = "/v1beta/models/good-1:generateContent";
+    let deployment = "/openai/deployments/bad-1/chat/completions";
+    let good = r#"{"model":"good-1","messages":[]}"#;
+    for (path, body, header) in [
+        (chat, r#"{"model":"bad-1","messages":[]}"#, None),
+        (
+            chat,
+            r#"{"model":"good-1","models":["bad-1"],"messages":[]}"#,
+            None,
+        ),
+        (chat, r#"{"messages":[]}"#, None),
+        (chat, "not json", None),
+        (chat, good, Some(("x-grok-model-override", "bad-1"))),
+        // An allowed override does not make an unreadable model readable.
+        (
+            chat,
+            r#"{"messages":[]}"#,
+            Some(("x-grok-model-override", "good-1")),
+        ),
+        (gemini, r#"{"model":"good-1","contents":[]}"#, None),
+        (good_gemini, r#"{"model":"bad-1","contents":[]}"#, None),
+        (good_gemini, "opaque", Some(("content-encoding", "br"))),
+        (deployment, good, None),
+        (
+            batches,
+            r#"{"requests":[{"params":{"model":"good-1"}},{"params":{"model":"bad-1"}}]}"#,
+            None,
+        ),
+    ] {
+        let result =
+            tokio::time::timeout(std::time::Duration::from_secs(2), send(path, body, header))
+                .await
+                .expect("a model refusal must not wait on upstream");
+        assert_typed_refusal(result, MODEL_NOT_ALLOWED).await;
+    }
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(50), listener.accept())
+            .await
+            .is_err(),
+        "a refused model must not open an upstream connection"
+    );
+    let any = r#"{"allowed_models": [["*"]]}"#;
+    for (path, body, floor) in [
+        (chat, good, None),
+        (chat, r#"{"model":"models/good-1","messages":[]}"#, None),
+        (
+            batches,
+            r#"{"requests":[{"params":{"model":"good-1"}}]}"#,
+            None,
+        ),
+        (chat, r#"{"messages":[]}"#, Some(any)),
+    ] {
+        if let Some(floor) = floor {
+            model_rule::install_cloud_floor(data.path(), &serde_json::from_str(floor).unwrap());
+        }
+        tokio::select! {
+            accepted = listener.accept() => { accepted.unwrap(); }
+            result = send(path, body, None) => panic!("{body} reaches the upstream: {:?}", result.map(|r| r.status())),
+            () = tokio::time::sleep(std::time::Duration::from_secs(5)) => panic!("{body}: no upstream connection"),
+        }
+    }
+}
+
 /// ent2-4 at the enforcement point: with a Cloud floor allowing only
 /// `openai`, a request labelled "OpenAI" whose configured upstream is
 /// another host (`proxy.openai_upstream` override) is refused by host,
 /// typed, and never opens the upstream connection.
 #[tokio::test(flavor = "current_thread")]
 async fn cloud_allowed_providers_refuses_by_upstream_host_not_by_label() {
-    use lean_ctx::core::policy::cloud_floor;
     let data = lean_ctx::core::data_dir::isolated_data_dir();
     let _community = lean_ctx::core::policy::runtime::TestPolicyOverride::set(None);
-    let floor_dir = data.path().join("cloud").join("policy").join("effective");
-    std::fs::create_dir_all(&floor_dir).unwrap();
-    let floor = serde_json::json!({
-        "schema": cloud_floor::FLOOR_SCHEMA, "version": 3,
-        "digest": format!("sha256:{}", "a".repeat(64)),
-        "not_after": "2099-01-01T00:00:00Z",
-        "policy": {"effective": {
-            "schema": "leanctx.cloud.policy/v1",
-            "security": {"allowed_providers": ["openai"]},
-            "context": {}, "sharing": {}
-        }, "vaults": []}
-    });
-    std::fs::write(floor_dir.join(cloud_floor::FLOOR_FILE), floor.to_string()).unwrap();
-    std::fs::write(
-        floor_dir.join(cloud_floor::REQUIRED_FILE),
-        r#"{"version":3}"#,
-    )
-    .unwrap();
+    model_rule::install_cloud_floor(
+        data.path(),
+        &serde_json::json!({"allowed_providers": ["openai"]}),
+    );
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let upstream = format!("http://{}", listener.local_addr().unwrap());
@@ -948,93 +1052,6 @@ async fn destination_allowlist_denial_never_connects_to_direct_registry_upstream
             .await
             .is_err(),
         "caller-selected account scope must not reach an upstream under the configured account label"
-    );
-}
-
-#[tokio::test]
-#[ignore = "determinism guard reverts unstable modifications"]
-async fn forward_request_applies_pre_optimization_and_reports_its_result() {
-    let _data = lean_ctx::core::data_dir::isolated_data_dir();
-    let _community = lean_ctx::core::policy::runtime::TestPolicyOverride::set(None);
-    let (upstream, server) = upstream_response().await;
-    let old_message = "a".repeat(400);
-    let mut messages = (0..11)
-        .map(|_| serde_json::json!({"role": "assistant", "content": old_message}))
-        .collect::<Vec<_>>();
-    messages.push(serde_json::json!({
-        "role": "user",
-        "content": "Please fix this broken endpoint"
-    }));
-    let body = serde_json::json!({"model": "gpt-5", "messages": messages});
-    let original_tokens = body["messages"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|message| message["content"].as_str().unwrap().chars().count())
-        .sum::<usize>()
-        .div_ceil(4);
-    let expected_pruned = (2 * (400_usize - 200)).div_ceil(4);
-    let request = Request::builder()
-        .method("POST")
-        .uri("/v1/chat/completions")
-        .header(CONTENT_TYPE, "application/json")
-        .body(Body::from(serde_json::to_vec(&body).unwrap()))
-        .unwrap();
-    let (upstreams, state_upstreams) =
-        tokio::sync::watch::channel(Arc::new(lean_ctx::core::config::Upstreams {
-            anthropic: "https://api.anthropic.com".into(),
-            openai: upstream.clone(),
-            chatgpt: "https://chatgpt.com".into(),
-            gemini: "https://generativelanguage.googleapis.com".into(),
-            providers: Vec::new(),
-        }));
-    let _upstreams = upstreams;
-    let state = ProxyState {
-        client: reqwest::Client::new(),
-        port: 0,
-        stats: Arc::new(crate::ProxyStats::default()),
-        break_even: Arc::new(crate::break_even::BreakEvenCalculator::new(1500)),
-        introspect: Arc::new(crate::introspect::IntrospectState::default()),
-        ocla_cache: None,
-        upstreams: state_upstreams,
-        chatgpt_cookies: crate::chatgpt_cookies::shared_chatgpt_cloudflare_cookie_store(),
-        mcp_servers: Arc::new(Vec::new()),
-    };
-
-    let response = forward_request(
-        State(state),
-        request,
-        &upstream,
-        "/v1/chat/completions",
-        add_test_marker,
-        "OpenAI",
-        &[],
-    )
-    .await
-    .unwrap();
-
-    assert_eq!(
-        response.headers()["x-leanctx-tokens-pruned"],
-        expected_pruned.to_string()
-    );
-    assert_eq!(response.headers()["x-leanctx-task-class"], "coding_fix");
-    assert_eq!(
-        to_bytes(response.into_body(), usize::MAX).await.unwrap(),
-        "{}"
-    );
-    let forwarded = server.await.unwrap();
-    assert_eq!(
-        forwarded["messages"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|message| message["content"].as_str().unwrap().chars().count() == 200)
-            .count(),
-        2
-    );
-    assert_eq!(
-        lean_ctx::core::proxy_value_metrics::session_metrics().total_original_tokens,
-        u64::try_from(original_tokens).unwrap()
     );
 }
 

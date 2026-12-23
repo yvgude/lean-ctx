@@ -2,20 +2,26 @@
 //!
 //! Stores pre-computed chunk embeddings alongside file content hashes.
 //! On re-index, only files whose hash has changed get re-embedded,
-//! avoiding expensive model inference for unchanged code.
+//! avoiding expensive model inference for unchanged code. The vectors are
+//! those of the full chunk texts (`full_text`), not of the stored snippets.
 //!
 //! Storage format: `~/.lean-ctx/vectors/<project_hash>/embeddings.bin` (postcard)
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use md5::{Digest, Md5};
 use serde::{Deserialize, Serialize};
 
-use super::bm25_index::CodeChunk;
+use super::bm25_index::{BM25Index, CodeChunk, IndexedFileState};
 use super::embedding_quant::{self, QuantizedVector};
 use super::hnsw::FlatEmbeddings;
+
+#[cfg(feature = "embeddings")]
+mod full_text;
+#[cfg(feature = "embeddings")]
+pub use full_text::{EmbedPass, PassOutcome, settle_touched_files};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EmbeddingIndex {
@@ -27,6 +33,39 @@ pub struct EmbeddingIndex {
     pub model_id: Option<String>,
     pub entries: Vec<EmbeddingEntry>,
     pub file_hashes: HashMap<String, String>,
+    /// The file text behind the vectors of each project file: `file_hashes`
+    /// covers the stored snippets only and misses an edit below them.
+    pub file_texts: HashMap<String, FileText>,
+    /// Files changed in this copy since it was loaded: all a save writes, so
+    /// what other writers stored for other files meanwhile stays.
+    #[serde(skip)]
+    changed_here: HashSet<String>,
+}
+
+/// The file state and text the vectors of one file were computed from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileText {
+    mtime_ms: u64,
+    size_bytes: u64,
+    /// Hash of the admitted file text; `None` when the vectors came from the
+    /// stored snippets because the full text could not be used.
+    text_hash: Option<String>,
+}
+
+impl FileText {
+    #[cfg(feature = "embeddings")]
+    fn new(state: &IndexedFileState, text_hash: Option<String>) -> Self {
+        Self {
+            mtime_ms: state.mtime_ms,
+            size_bytes: state.size_bytes,
+            text_hash,
+        }
+    }
+
+    /// Whether this record was taken from the file in `state`.
+    fn is_of(&self, state: &IndexedFileState) -> bool {
+        self.mtime_ms == state.mtime_ms && self.size_bytes == state.size_bytes
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -100,7 +139,7 @@ impl EmbeddingBuildOutcome {
 ///
 /// Feature-gated: when `embeddings` is not compiled in, this is a no-op that
 /// returns `Skipped`.
-pub fn build_or_update(root: &Path, bm25: &super::bm25_index::BM25Index) -> EmbeddingBuildOutcome {
+pub fn build_or_update(root: &Path, bm25: &BM25Index) -> EmbeddingBuildOutcome {
     #[cfg(feature = "embeddings")]
     {
         // Respect the config gates so the orchestrator does not force-embed when
@@ -177,7 +216,10 @@ pub fn build_or_update(root: &Path, bm25: &super::bm25_index::BM25Index) -> Embe
             idx = EmbeddingIndex::new_with_model(engine.dimensions(), model_name);
         }
 
-        let mut changed_files = idx.files_needing_update(&bm25.chunks);
+        // An explicit build also retries the files a search could only embed
+        // from their stored snippets.
+        let mut changed_files = idx.stale_files(bm25);
+        changed_files.extend(idx.snippet_files(bm25));
         changed_files.sort();
         changed_files.dedup();
 
@@ -190,109 +232,70 @@ pub fn build_or_update(root: &Path, bm25: &super::bm25_index::BM25Index) -> Embe
             return EmbeddingBuildOutcome::Ready;
         }
 
-        let changed_set: std::collections::HashSet<&str> =
-            changed_files.iter().map(String::as_str).collect();
-        let changed_indices: Vec<usize> = bm25
-            .chunks
-            .iter()
-            .enumerate()
-            .filter(|(_, c)| changed_set.contains(c.file_path.as_str()))
-            .map(|(i, _)| i)
-            .collect();
-
-        let count = changed_files.len();
-        let chunk_total = changed_indices.len() as u64;
+        let chunk_total = {
+            let changed_set: std::collections::HashSet<&str> =
+                changed_files.iter().map(String::as_str).collect();
+            bm25.chunks
+                .iter()
+                .filter(|c| changed_set.contains(c.file_path.as_str()))
+                .count() as u64
+        };
         tracing::info!(
-            "[embedding_index] embedding {count} changed files ({total} chunks in index)",
+            "[embedding_index] checking {count} changed files ({total} chunks in index)",
+            count = changed_files.len(),
             total = bm25.chunks.len()
         );
 
-        crate::core::index_progress::report(
-            &root_key,
-            crate::core::index_progress::IndexComponent::Semantic,
-            0,
-            chunk_total,
-        );
+        let report = |done: usize| {
+            crate::core::index_progress::report(
+                &root_key,
+                crate::core::index_progress::IndexComponent::Semantic,
+                done as u64,
+                chunk_total,
+            );
+        };
+        report(0);
 
-        // A file is committed to the index once all of its chunks are embedded.
-        // Files without chunks (deleted since the last build) are ready at once.
-        let file_hashes = compute_file_hashes(&bm25.chunks);
-        let mut remaining: HashMap<&str, usize> = HashMap::new();
-        for &i in &changed_indices {
-            *remaining
-                .entry(bm25.chunks[i].file_path.as_str())
-                .or_default() += 1;
+        // Periodic checkpoint: an interrupted build (CLI exit, editor
+        // restart, memory abort) must not throw away hours of CPU work.
+        let checkpoint = |idx: &EmbeddingIndex| {
+            if let Err(e) = save_progress(idx, root, &bm25.chunks) {
+                tracing::warn!("[embedding_index] checkpoint save failed: {e}");
+            }
+        };
+        let pass = EmbedPass {
+            root,
+            bm25,
+            force: false,
         }
-        let mut checkpoint = EmbedCheckpoint {
-            pending: Vec::new(),
-            ready_files: changed_files
-                .iter()
-                .filter(|f| !remaining.contains_key(f.as_str()))
-                .cloned()
-                .collect(),
+        .run(
+            &mut idx,
+            &changed_files,
+            &mut |texts| engine.embed_documents(texts),
+            &mut |done| report(done),
+            &mut |idx| checkpoint(idx),
+        );
+        let outcome = match pass {
+            Ok(outcome) => outcome,
+            Err(e) => {
+                tracing::error!("[embedding_index] batch embed failed: {e}");
+                // Keep what is done: the next build resumes from here.
+                checkpoint(&idx);
+                return EmbeddingBuildOutcome::Failed;
+            }
         };
 
-        // Micro-batch so CLI can show determinate % (single giant embed_batch
-        // would only report 0% → 100%).
-        const EMBED_PROGRESS_BATCH: usize = 32;
-        let mut embedded = 0usize;
-        let mut last_save = std::time::Instant::now();
-        for batch in changed_indices.chunks(EMBED_PROGRESS_BATCH) {
-            let texts: Vec<&str> = batch
-                .iter()
-                .map(|&i| bm25.chunks[i].content.as_str())
-                .collect();
-            match engine.embed_batch(&texts) {
-                Ok(vectors) => {
-                    embedded += batch.len();
-                    for (&i, vector) in batch.iter().zip(vectors) {
-                        let file = bm25.chunks[i].file_path.as_str();
-                        checkpoint.pending.push((i, vector));
-                        if let Some(left) = remaining.get_mut(file) {
-                            *left -= 1;
-                            if *left == 0 {
-                                checkpoint.ready_files.push(file.to_string());
-                            }
-                        }
-                    }
-                    crate::core::index_progress::report(
-                        &root_key,
-                        crate::core::index_progress::IndexComponent::Semantic,
-                        embedded as u64,
-                        chunk_total,
-                    );
-                }
-                Err(e) => {
-                    tracing::error!("[embedding_index] batch embed failed: {e}");
-                    // Keep what is done: the next build resumes from here.
-                    checkpoint.commit(&mut idx, &bm25.chunks, &file_hashes);
-                    if let Err(e) = save_progress(&idx, root, bm25.chunks.len()) {
-                        tracing::warn!("[embedding_index] checkpoint save failed: {e}");
-                    }
-                    return EmbeddingBuildOutcome::Failed;
-                }
-            }
-            // Periodic checkpoint: an interrupted build (CLI exit, editor
-            // restart, memory abort) must not throw away hours of CPU work.
-            if last_save.elapsed() >= EMBED_CHECKPOINT_INTERVAL
-                && checkpoint.commit(&mut idx, &bm25.chunks, &file_hashes)
-            {
-                if let Err(e) = save_progress(&idx, root, bm25.chunks.len()) {
-                    tracing::warn!("[embedding_index] checkpoint save failed: {e}");
-                }
-                last_save = std::time::Instant::now();
-            }
-        }
-
-        checkpoint.commit(&mut idx, &bm25.chunks, &file_hashes);
-
-        if let Err(e) = save_progress(&idx, root, bm25.chunks.len()) {
+        if outcome.changed()
+            && let Err(e) = save_progress(&idx, root, &bm25.chunks)
+        {
             tracing::error!("[embedding_index] save failed: {e}");
             return EmbeddingBuildOutcome::Failed;
         }
 
         tracing::info!(
-            "[embedding_index] successfully persisted {count} file embeddings ({total} chunks)",
+            "[embedding_index] {embedded} files embedded, {settled} unchanged ({total} chunks)",
+            embedded = outcome.embedded.len(),
+            settled = outcome.settled,
             total = bm25.chunks.len()
         );
         EmbeddingBuildOutcome::Ready
@@ -344,7 +347,9 @@ impl EmbedCheckpoint {
 }
 
 /// Current on-disk format version. Used for forward-compatibility checks.
-const CURRENT_VERSION: u32 = 3;
+/// v4: vectors of full chunk texts and `file_texts`; v3 held vectors of the
+/// first ten lines and is dropped once.
+const CURRENT_VERSION: u32 = 4;
 
 impl EmbeddingIndex {
     pub fn new(dimensions: usize) -> Self {
@@ -354,6 +359,8 @@ impl EmbeddingIndex {
             model_id: None,
             entries: Vec::new(),
             file_hashes: HashMap::new(),
+            file_texts: HashMap::new(),
+            changed_here: HashSet::new(),
         }
     }
 
@@ -365,6 +372,8 @@ impl EmbeddingIndex {
             model_id: Some(model_id.to_string()),
             entries: Vec::new(),
             file_hashes: HashMap::new(),
+            file_texts: HashMap::new(),
+            changed_here: HashSet::new(),
         }
     }
 
@@ -401,7 +410,12 @@ impl EmbeddingIndex {
             .iter()
             .map(|(k, v)| k.len() + v.len() + 32)
             .sum();
-        entries_size + hashes_size
+        let texts_size: usize = self
+            .file_texts
+            .iter()
+            .map(|(k, v)| k.len() + v.text_hash.as_ref().map_or(0, String::len) + 48)
+            .sum();
+        entries_size + hashes_size + texts_size
     }
 
     /// Drops all in-memory data to free heap. Index can be re-loaded from disk.
@@ -409,6 +423,8 @@ impl EmbeddingIndex {
         let usage = self.memory_usage_bytes();
         self.entries = Vec::new();
         self.file_hashes = HashMap::new();
+        self.file_texts = HashMap::new();
+        self.changed_here = HashSet::new();
         tracing::info!(
             "[embeddings] unloaded index, freed ~{:.1}MB",
             usage as f64 / 1_048_576.0
@@ -472,6 +488,55 @@ impl EmbeddingIndex {
             .count()
     }
 
+    /// Files whose vectors are not those of `bm25`: the ones
+    /// [`Self::files_needing_update`] names by their stored chunks, and those
+    /// whose file state moved on since they were embedded — an edit below the
+    /// stored snippet changes no chunk. Sorted.
+    ///
+    /// A file an incomplete `bm25` has no chunk of may just not have been
+    /// reached by its build: it is not among them and keeps its vectors.
+    pub fn stale_files(&self, bm25: &BM25Index) -> Vec<String> {
+        let mut files = self.files_needing_update(&bm25.chunks);
+        files.extend(self.indexed_files(bm25, |state, record| {
+            record.is_none_or(|record| !record.is_of(state))
+        }));
+        if bm25.is_incomplete() {
+            let reached: HashSet<&str> = bm25.chunks.iter().map(|c| c.file_path.as_str()).collect();
+            files.retain(|file| reached.contains(file.as_str()));
+        }
+        files.sort();
+        files.dedup();
+        files
+    }
+
+    /// Files embedded from their stored snippets because the full text could
+    /// not be used then.
+    pub fn snippet_files(&self, bm25: &BM25Index) -> Vec<String> {
+        self.indexed_files(bm25, |_, record| {
+            record.is_some_and(|record| record.text_hash.is_none())
+        })
+    }
+
+    /// Project files with chunks in `bm25` that `wanted` picks. Provider and
+    /// vault sources have no file state and are not among them.
+    fn indexed_files(
+        &self,
+        bm25: &BM25Index,
+        wanted: impl Fn(&IndexedFileState, Option<&FileText>) -> bool,
+    ) -> Vec<String> {
+        let with_chunks: std::collections::HashSet<&str> =
+            bm25.chunks.iter().map(|c| c.file_path.as_str()).collect();
+        with_chunks
+            .into_iter()
+            .filter(|file| {
+                bm25.files
+                    .get(*file)
+                    .is_some_and(|state| wanted(state, self.file_texts.get(*file)))
+            })
+            .map(str::to_owned)
+            .collect()
+    }
+
     /// Update the index with new embeddings for changed files.
     /// Preserves existing embeddings for unchanged files.
     ///
@@ -492,6 +557,8 @@ impl EmbeddingIndex {
 
         for file in changed_files {
             self.file_hashes.remove(file);
+            self.file_texts.remove(file);
+            self.changed_here.insert(file.clone());
         }
 
         let computed;
@@ -537,6 +604,7 @@ impl EmbeddingIndex {
         let before = self.entries.len();
         self.entries.retain(|e| !gone(&e.file_path));
         self.file_hashes.retain(|path, _| !gone(path));
+        self.file_texts.retain(|path, _| !gone(path));
         before - self.entries.len()
     }
 
@@ -544,6 +612,11 @@ impl EmbeddingIndex {
     /// [`Self::get_aligned_flat`] by `(path, start, end)` but without building
     /// the vector matrix.
     pub fn covers(&self, chunks: &[CodeChunk]) -> bool {
+        self.covered(chunks) == chunks.len()
+    }
+
+    /// How many of `chunks` have an embedding.
+    fn covered(&self, chunks: &[CodeChunk]) -> usize {
         let keys: std::collections::HashSet<(&str, usize, usize)> = self
             .entries
             .iter()
@@ -551,7 +624,8 @@ impl EmbeddingIndex {
             .collect();
         chunks
             .iter()
-            .all(|c| keys.contains(&(c.file_path.as_str(), c.start_line, c.end_line)))
+            .filter(|c| keys.contains(&(c.file_path.as_str(), c.start_line, c.end_line)))
+            .count()
     }
 
     /// Get all embeddings in chunk order (aligned with BM25Index.chunks) as a
@@ -585,10 +659,57 @@ impl EmbeddingIndex {
         if total_chunks == 0 {
             return 0.0;
         }
-        self.entries.len() as f64 / total_chunks as f64
+        // Vectors of files an incomplete index did not reach come on top.
+        (self.entries.len() as f64 / total_chunks as f64).min(1.0)
     }
 
+    /// Store the files changed in this copy. Whatever another writer stored
+    /// for other files since this copy was loaded stays; for the same file
+    /// the last save wins.
     pub fn save(&self, root: &Path) -> std::io::Result<()> {
+        self.save_merged(root).map(drop)
+    }
+
+    /// [`Self::save`], returning what was stored when it is not this copy.
+    fn save_merged(&self, root: &Path) -> std::io::Result<Option<Self>> {
+        let _write = super::bm25_index::persist_lock(root)?;
+        let merged = Self::load(root)
+            .filter(|stored| {
+                // Vectors of another model or size are replaced as a whole.
+                stored.dimensions == self.dimensions
+                    && (stored.model_id == self.model_id || stored.model_id.is_none())
+            })
+            .map(|stored| self.merged_into(stored));
+        merged.as_ref().unwrap_or(self).write(root)?;
+        Ok(merged)
+    }
+
+    /// `stored` with the files changed here as they are here.
+    fn merged_into(&self, mut stored: Self) -> Self {
+        let changed = |file: &String| self.changed_here.contains(file);
+        stored.model_id.clone_from(&self.model_id);
+        stored.entries.retain(|e| !changed(&e.file_path));
+        stored.file_hashes.retain(|file, _| !changed(file));
+        stored.file_texts.retain(|file, _| !changed(file));
+        stored.entries.extend(
+            self.entries
+                .iter()
+                .filter(|e| changed(&e.file_path))
+                .cloned(),
+        );
+        for file in &self.changed_here {
+            if let Some(hash) = self.file_hashes.get(file) {
+                stored.file_hashes.insert(file.clone(), hash.clone());
+            }
+            if let Some(text) = self.file_texts.get(file) {
+                stored.file_texts.insert(file.clone(), text.clone());
+            }
+        }
+        stored
+    }
+
+    /// Replace the stored index by this one; call under `persist_lock`.
+    fn write(&self, root: &Path) -> std::io::Result<()> {
         let dir = index_dir(root);
         std::fs::create_dir_all(&dir)?;
         // Binary (postcard) — compact, fast, deterministic.
@@ -602,29 +723,30 @@ impl EmbeddingIndex {
     pub fn load(root: &Path) -> Option<Self> {
         let bin_path = index_dir(root).join("embeddings.bin");
         let data = std::fs::read(&bin_path).ok()?;
-        match postcard::from_bytes::<Self>(&data) {
-            // Only accept an index whose on-disk schema matches the current one.
-            Ok(idx) if idx.version == CURRENT_VERSION => Some(idx),
-            // A structurally-valid but stale schema (older/newer bin layout) must
-            // not be trusted — postcard can silently mis-decode a changed struct.
-            // Drop it and rebuild rather than serving garbage vectors.
-            Ok(idx) => {
-                tracing::warn!(
-                    "[embeddings] index format v{} != current v{CURRENT_VERSION} — \
-                     removing and rebuilding from scratch",
-                    idx.version
-                );
-                let _ = std::fs::remove_file(&bin_path);
-                None
-            }
-            Err(_) => {
-                tracing::warn!(
-                    "[embeddings] corrupt embeddings.bin — removing and will rebuild from scratch"
-                );
-                let _ = std::fs::remove_file(&bin_path);
-                None
-            }
+        // The version is the first field of every layout: read it alone, an
+        // older layout does not decode as the current struct.
+        let version = postcard::take_from_bytes::<u32>(&data).map(|(version, _)| version);
+        if let Ok(version) = version
+            && version != CURRENT_VERSION
+        {
+            // A stale schema (older/newer bin layout) must not be trusted —
+            // postcard can silently mis-decode a changed struct. Drop it and
+            // rebuild rather than serving garbage vectors.
+            tracing::warn!(
+                "[embeddings] index format v{version} != current v{CURRENT_VERSION} — \
+                 removing and rebuilding from scratch"
+            );
+            let _ = std::fs::remove_file(&bin_path);
+            return None;
         }
+        if let Ok(index) = postcard::from_bytes::<Self>(&data) {
+            return Some(index);
+        }
+        tracing::warn!(
+            "[embeddings] corrupt embeddings.bin — removing and will rebuild from scratch"
+        );
+        let _ = std::fs::remove_file(&bin_path);
+        None
     }
 }
 
@@ -672,12 +794,19 @@ pub fn prune_persisted(
         tracing::info!("[embeddings] vector prune deferred: memory pressure");
         return 0;
     }
+    let _write = match super::bm25_index::persist_lock(root) {
+        Ok(write) => write,
+        Err(e) => {
+            tracing::warn!("[embeddings] vector prune skipped: {e}");
+            return 0;
+        }
+    };
     let Some(mut idx) = EmbeddingIndex::load(root) else {
         return 0;
     };
     let hashes = idx.file_hashes.len();
     let removed = idx.remove_sources(prefixes, sources);
-    if (removed > 0 || idx.file_hashes.len() != hashes) && idx.save(root).is_err() {
+    if (removed > 0 || idx.file_hashes.len() != hashes) && idx.write(root).is_err() {
         tracing::warn!("[embeddings] save after vector prune failed");
     }
     removed
@@ -689,13 +818,17 @@ pub fn clear_partial_marker(root: &Path) {
 }
 
 /// Persist `idx` as a resumable checkpoint (`done < total`) or as the finished
-/// index, keeping the partial marker in step with what is on disk.
+/// index, keeping the partial marker in step with what is on disk: `done`
+/// counts the chunks of `chunks` that have a stored vector.
 #[cfg(feature = "embeddings")]
-fn save_progress(idx: &EmbeddingIndex, root: &Path, total_chunks: usize) -> std::io::Result<()> {
-    idx.save(root)?;
+fn save_progress(idx: &EmbeddingIndex, root: &Path, chunks: &[CodeChunk]) -> std::io::Result<()> {
+    // Held across both files, so the marker describes the index beside it.
+    let _write = super::bm25_index::persist_lock(root)?;
+    let merged = idx.save_merged(root)?;
+    let done = merged.as_ref().unwrap_or(idx).covered(chunks);
     let marker = partial_marker_path(root);
-    if idx.entries.len() < total_chunks {
-        let body = format!("{} {total_chunks}\n", idx.entries.len());
+    if done < chunks.len() {
+        let body = format!("{done} {}\n", chunks.len());
         crate::core::atomic_fs::try_atomic_write(&marker, body.as_bytes(), None)?;
     } else {
         match std::fs::remove_file(&marker) {
@@ -884,7 +1017,7 @@ pub mod tests {
         ];
         let mut idx = EmbeddingIndex::new(3);
         idx.update(&chunks, &[(0, vec![1.0, 0.0, 0.0])], &["a.rs".into()], None);
-        save_progress(&idx, root, chunks.len()).unwrap();
+        save_progress(&idx, root, &chunks).unwrap();
         assert_eq!(partial_progress(root), Some((1, 2)));
         // The checkpoint itself is a loadable index that resumes at b.rs.
         let resumed = EmbeddingIndex::load(root).unwrap();
@@ -894,7 +1027,7 @@ pub mod tests {
         );
 
         idx.update(&chunks, &[(1, vec![0.0, 1.0, 0.0])], &["b.rs".into()], None);
-        save_progress(&idx, root, chunks.len()).unwrap();
+        save_progress(&idx, root, &chunks).unwrap();
         assert_eq!(partial_progress(root), None);
 
         crate::test_env::remove_var("LEAN_CTX_DATA_DIR");
@@ -1147,6 +1280,86 @@ pub mod tests {
         assert!((recon[2] - 3.0).abs() < 0.02);
 
         crate::test_env::remove_var("LEAN_CTX_DATA_DIR");
+    }
+
+    /// Two loaded copies and a prune in between: each save adds its own files
+    /// and brings nothing back.
+    #[test]
+    fn a_save_keeps_what_others_stored_meanwhile() {
+        let _data = crate::core::data_dir::isolated_data_dir();
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        let chunks: Vec<_> = ["a.rs", "b.rs", "c.rs", "issue://1"]
+            .map(|file| make_chunk(file, "f", "fn f() {}", 1, 3))
+            .into();
+        let add = |idx: &mut EmbeddingIndex, nth: usize, value: f32| {
+            let file = chunks[nth].file_path.clone();
+            idx.update(&chunks, &[(nth, vec![value; 3])], &[file], None);
+        };
+        let mut first = EmbeddingIndex::new_with_model(3, "m");
+        add(&mut first, 0, 1.0);
+        add(&mut first, 3, 1.0);
+        first.save(root).unwrap();
+
+        let mut slow = EmbeddingIndex::load(root).unwrap();
+        let mut fast = EmbeddingIndex::load(root).unwrap();
+        add(&mut fast, 0, 2.0);
+        add(&mut fast, 1, 2.0);
+        fast.save(root).unwrap();
+        assert_eq!(prune_persisted(root, &["issue://"], &HashSet::new()), 1);
+        add(&mut slow, 2, 3.0);
+        slow.save(root).unwrap();
+
+        let stored = EmbeddingIndex::load(root).unwrap();
+        assert!(stored.covers(&chunks[..3]));
+        assert_eq!(stored.entries.len(), 3, "the pruned source stays gone");
+        let vector = &stored.get_aligned_flat(&chunks[..1]).unwrap().data;
+        assert!((vector[0] - 2.0).abs() < 0.05, "the newer vector stays");
+
+        let mut other = EmbeddingIndex::new_with_model(3, "other");
+        add(&mut other, 1, 1.0);
+        other.save(root).unwrap();
+        assert_eq!(EmbeddingIndex::load(root).unwrap().entries.len(), 1);
+    }
+
+    /// An index of the previous format (vectors of the first ten lines) is
+    /// dropped by its version, and the rebuilt one is kept.
+    #[test]
+    fn an_index_of_the_previous_format_is_dropped_once() {
+        /// The v3 layout, field by field.
+        #[derive(Serialize)]
+        struct V3 {
+            version: u32,
+            dimensions: usize,
+            model_id: Option<String>,
+            entries: Vec<EmbeddingEntry>,
+            file_hashes: HashMap<String, String>,
+        }
+        let _data = crate::core::data_dir::isolated_data_dir();
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        let chunks = vec![make_chunk("a.rs", "fn_a", "fn a() {}", 1, 3)];
+        let mut idx = EmbeddingIndex::new(3);
+        idx.update(&chunks, &[(0, vec![1.0, 2.0, 3.0])], &["a.rs".into()], None);
+
+        let v3 = V3 {
+            version: 3,
+            dimensions: 3,
+            model_id: None,
+            entries: idx.entries.clone(),
+            file_hashes: idx.file_hashes.clone(),
+        };
+        let bin = index_dir(root).join("embeddings.bin");
+        std::fs::create_dir_all(index_dir(root)).unwrap();
+        std::fs::write(&bin, postcard::to_allocvec(&v3).unwrap()).unwrap();
+        assert!(EmbeddingIndex::load(root).is_none());
+        assert!(!bin.exists());
+
+        idx.save(root).unwrap();
+        for _ in 0..2 {
+            let loaded = EmbeddingIndex::load(root).expect("current format");
+            assert!(loaded.covers(&chunks));
+        }
     }
 
     #[test]

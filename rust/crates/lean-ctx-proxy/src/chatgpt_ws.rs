@@ -254,6 +254,11 @@ async fn admit_frame(
     let binding = TrustedDestinationBinding::default();
     match msg {
         AxumMessage::Text(text) if !text.is_empty() => {
+            if let Some(refusal) =
+                super::forward::model_rule::passthrough_refusal(upstream_base, text.as_bytes())
+            {
+                return Err(refusal);
+            }
             let TextAdmission {
                 admission,
                 rewritten,

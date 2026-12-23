@@ -241,8 +241,9 @@ max_references = 5
 | Autostart | `~/Library/LaunchAgents/com.leanctx.{proxy,daemon,autoupdate}.plist`; systemd user units on Linux | setup steps 5/9 |
 | Binary | `~/.local/bin/lean-ctx` | installer / `dev-install` |
 
-Every edit to an existing file goes through `config_io::write_atomic`, which
-writes a `*.lean-ctx.bak` backup first. Rules injection only rewrites content
+Before lean-ctx edits an existing config or rules file, it copies it to
+`config-backups/` in its data directory: `….original.bak` (before the first edit)
+and `….latest.bak` (before the most recent one). Rules injection only rewrites content
 between `<!-- lean-ctx -->` markers — your own content is preserved.
 `lean-ctx uninstall` reverses all of the above.
 

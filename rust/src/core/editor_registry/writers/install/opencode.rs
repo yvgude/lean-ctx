@@ -73,7 +73,7 @@ pub(crate) fn write_opencode_config_with(
             // MCP entry unchanged — but stale deny permissions may linger (#1451).
             if strip_shadow_denies_if_disabled(obj) {
                 let formatted = serde_json::to_string_pretty(&json).map_err(|e| e.to_string())?;
-                crate::config_io::write_atomic_with_backup(&target.config_path, &formatted)?;
+                crate::config_io::write_edited(&target.config_path, Some(&content), &formatted)?;
                 return Ok(WriteResult {
                     action: WriteAction::Updated,
                     note: Some("removed stale shadow-mode deny permissions".into()),
@@ -92,7 +92,7 @@ pub(crate) fn write_opencode_config_with(
         let _ = strip_shadow_denies_if_disabled(obj);
 
         let formatted = serde_json::to_string_pretty(&json).map_err(|e| e.to_string())?;
-        crate::config_io::write_atomic_with_backup(&target.config_path, &formatted)?;
+        crate::config_io::write_edited(&target.config_path, Some(&content), &formatted)?;
         return Ok(WriteResult {
             action: WriteAction::Updated,
             note: None,
@@ -113,7 +113,7 @@ pub(crate) fn write_opencode_fresh(
         "mcp": { "lean-ctx": opencode_server_entry(binary, None, code_mode_key) }
     }))
     .map_err(|e| e.to_string())?;
-    crate::config_io::write_atomic_with_backup(path, &content)?;
+    crate::config_io::write_edited(path, None, &content)?;
     Ok(WriteResult {
         action: if note.is_some() {
             WriteAction::Updated

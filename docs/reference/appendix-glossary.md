@@ -115,8 +115,9 @@ shareable between agents.
 (Linux). The proxy has `KeepAlive=true`, which is why plain `kill` doesn't stop
 it — use `lean-ctx stop`.
 
-**`.bak` backup** — every edit lean-ctx makes to an existing file writes a
-`*.lean-ctx.bak` first, so changes are reversible.
+**Config backup** — before lean-ctx edits an existing config or rules file, it
+copies it to `config-backups/` in its data directory (the original and the latest
+state), so changes are reversible.
 
 **Rewire** — re-applying MCP/rules config after an update (`update --rewire`,
 internal `post_update_rewire`), so a new version's tool list reaches your editors.

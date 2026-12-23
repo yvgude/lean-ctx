@@ -96,6 +96,18 @@ impl GatewayRefusal {
         }
         let mut message = refusal_text(&codes);
         message.push_str(" — this is not a login problem; logging in again does not help");
+        if self
+            .codes
+            .iter()
+            .any(|c| c == crate::forward::ROUTE_UNAVAILABLE)
+        {
+            message.push_str(
+                ". The model is a [proxy.routing] alias that cannot be applied to this request: \
+                 its target must exist and take this request format, and batches and \
+                 Responses WebSocket turns take no alias; correct the alias, send a single \
+                 HTTP request or name another model",
+            );
+        }
         match self.blocks.first() {
             Some(first) => {
                 message.push_str(&format!(

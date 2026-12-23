@@ -128,7 +128,8 @@ lean-ctx doctor --fix             # re-runs the safe, merge-based wiring
 lean-ctx proxy status             # is a *_BASE_URL export pointing at the proxy?
 ```
 
-Every RC edit is preserved as a `*.lean-ctx.bak` sibling. If a base URL
+The RC file is copied before every edit: to `config-backups/` in the lean-ctx
+data directory. If a base URL
 "defaults to the wrong provider," check the exported `*_BASE_URL` values in your
 RC and `lean-ctx proxy disable` to remove them. The emergency, no-binary fallback
 is in [Journey 6 → Emergency](06-lifecycle.md).

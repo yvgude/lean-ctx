@@ -267,23 +267,34 @@ else
   skip "Windows cross-compile ($WIN_TARGET)" "no Rust/Cargo files changed (docs-only)"
 fi
 
+# Every feature except no-jail, which compiles PathJail and its tests out; the
+# same list CI tests with. An empty list fails here instead of testing less.
+if [[ "$RUN_RUST" -eq 1 || "$LEVEL" = "full" ]]; then
+  if ! TEST_FEATURES="$("$COUPLING_PY" "$REPO_ROOT/.github/scripts/test_features.py")" \
+    || [[ -z "$TEST_FEATURES" ]]; then
+    printf "\n${RED}▶ Test features: .github/scripts/test_features.py gave no list${RESET}\n"
+    exit 1
+  fi
+fi
+
 # CCR robustness gate (#983) — change-aware: `full` already runs every lib test,
 # so only `fast` needs this focused build, and only when the recovery surface
 # changed. A test build is otherwise kept out of `fast` by design.
 if [[ "$LEVEL" != "full" && "$RUN_RUST" -eq 1 && "$CCR_CHANGED" -eq 1 ]]; then
   step "CCR robustness regression (cargo test --lib ccr_robustness)" \
-    env RUSTFLAGS=-Dwarnings cargo test --lib --all-features ccr_robustness
+    env RUSTFLAGS=-Dwarnings "$COUPLING_PY" "$REPO_ROOT/.github/scripts/filtered_tests.py" \
+      cargo test --lib --features "$TEST_FEATURES" ccr_robustness
 elif [[ "$LEVEL" != "full" ]]; then
   skip "CCR robustness regression" "no CCR recovery files changed"
 fi
 
 if [[ "$LEVEL" = "full" ]]; then
   step "Unit tests (cargo test --lib)" \
-    env RUSTFLAGS=-Dwarnings cargo test --lib --all-features
+    env RUSTFLAGS=-Dwarnings cargo test --lib --features "$TEST_FEATURES"
 
   # Entrypoint + rules-drift smoke gates (#902/#903). Integration tests, so they
   # build the bin — kept out of `fast` (which deliberately avoids test builds);
-  # CI runs them unconditionally via `cargo test --all-features`.
+  # CI runs them unconditionally in its full `cargo test`.
   #
   # Both became modules of the merged harness (`tests/main.rs` → `suite/`) in
   # #1146 and stopped being standalone `--test` targets. This step kept naming
@@ -292,10 +303,12 @@ if [[ "$LEVEL" = "full" ]]; then
   # never actually ran. Filter by module path against the merged binary instead
   # — one `step` each, because `cargo test` accepts a single filter argument.
   step "Entrypoint wiring (#902)" \
-    env RUSTFLAGS=-Dwarnings cargo test --all-features --test main suite::entrypoints_wired
+    env RUSTFLAGS=-Dwarnings "$COUPLING_PY" "$REPO_ROOT/.github/scripts/filtered_tests.py" \
+      cargo test --features "$TEST_FEATURES" --test main suite::entrypoints_wired
 
   step "Rules drift (#903)" \
-    env RUSTFLAGS=-Dwarnings cargo test --all-features --test main suite::rules_drift
+    env RUSTFLAGS=-Dwarnings "$COUPLING_PY" "$REPO_ROOT/.github/scripts/filtered_tests.py" \
+      cargo test --features "$TEST_FEATURES" --test main suite::rules_drift
 fi
 
 # ── No-test policy (#849) ─────────────────────────────────────────────

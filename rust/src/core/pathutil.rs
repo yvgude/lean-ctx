@@ -94,7 +94,7 @@ fn canonicalize_bounded_in(
     // syscalls (walk, `openat`, read) right after this check, so a hanging
     // mount would stall the scan there in any case. The pool hand-off only
     // added a thread round trip per source, about a third of a scan's time.
-    if super::scan_memo::active() {
+    if lean_ctx_fs::scan_memo::active() {
         return resolve(path);
     }
 

@@ -136,7 +136,9 @@ impl McpTool for CtxSearchTool {
     ) -> Result<ToolOutput, ErrorData> {
         let action = SearchAction::resolve(args);
         let result = match action {
-            SearchAction::Regex => handle_regex(args, ctx),
+            SearchAction::Regex => {
+                handle_regex(args, ctx).inspect(|output| note_served_anchors(args, ctx, output))
+            }
             SearchAction::Semantic => handle_semantic(args, ctx),
             SearchAction::Symbol => handle_symbol(args, ctx),
             SearchAction::MovedReindex => Err(moved_reindex_error()),
@@ -250,6 +252,44 @@ const KNOWN_KEYS: &[&str] = &[
     "artifacts",
     "ignore_gitignore",
 ];
+
+/// Tell the edit side which anchors an `anchored=true` search showed, and to
+/// whom (see the `ctx_read` counterpart). Rows name files relative to their
+/// root; a row that fits no searched root is not noted, which costs its reader
+/// at most one conflict with fresh anchors.
+fn note_served_anchors(args: &Map<String, Value>, ctx: &ToolContext, output: &ToolOutput) {
+    use crate::tools::ctx_patch::versions;
+    if !output.text.contains("[anchored: path:line:hh") {
+        return;
+    }
+    let Ok(resolved) = crate::server::multi_path::resolve_tool_paths(args, ctx) else {
+        return;
+    };
+    let mut files: std::collections::BTreeMap<&str, Vec<(usize, &str)>> =
+        std::collections::BTreeMap::new();
+    for row in output.text.lines() {
+        let anchor = row.match_indices(':').find_map(|(at, _)| {
+            versions::parse_anchor(&row[at + 1..])
+                .filter(|(_, _, rest)| rest.starts_with(' '))
+                .map(|(line, hash, _)| (&row[..at], line, hash))
+        });
+        if let Some((file, line, hash)) = anchor {
+            files.entry(file).or_default().push((line, hash));
+        }
+    }
+    let reader = crate::tools::claims_gate::editing_agent(ctx);
+    for (file, rows) in files {
+        for root in &resolved.roots {
+            let root = std::path::Path::new(root);
+            let path = if root.is_file() {
+                root.to_path_buf()
+            } else {
+                root.join(file)
+            };
+            versions::serve_rows(&path.to_string_lossy(), &reader, &rows);
+        }
+    }
+}
 
 /// `action=regex` (default) — exact-pattern search over one or more roots.
 fn handle_regex(args: &Map<String, Value>, ctx: &ToolContext) -> Result<ToolOutput, ErrorData> {

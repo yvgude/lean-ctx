@@ -395,7 +395,8 @@ fn revocation_in(frame: &Inbound) -> bool {
 
 /// The refusal a publish `error` frame of this code means when it is no
 /// refusal for good: a used-up quota (`quota_exceeded`; the bus counts
-/// `bus_messages`) or a policy hold (`policy_denied`). A quota frame's own
+/// `bus_messages`), a policy hold (`policy_denied`) or a stopped team
+/// (`team_stopped`, the code of the HTTP refusal). A quota frame's own
 /// `resource, limit, used, reset_at, retry_after_s` are kept, so the bus
 /// throttle waits `retry_after_s`, else until `reset_at`; a frame with
 /// only the code waits for the calendar month's reset (API §8.1).
@@ -410,7 +411,9 @@ fn publish_hold(code: &str, quota: Option<&Value>) -> Option<CloudError> {
             }
             json!({ "error": error })
         }
-        "policy_denied" => json!({"error": {"code": code, "message": ""}}),
+        "policy_denied" | crate::error::TEAM_STOPPED => {
+            json!({"error": {"code": code, "message": ""}})
+        }
         _ => return None,
     };
     let status = if code == "policy_denied" { 403 } else { 429 };
@@ -768,7 +771,7 @@ pub(super) async fn session_once(
                     }
                     Inbound::Error { client_msg_id: Some(id), code, quota, .. } => {
                         if let Some(refusal) = publish_hold(&code, quota.as_deref()) {
-                            // A used-up bus quota or a policy hold: the post
+                            // A used-up bus quota, a policy hold or a stop: the post
                             // is not refused, it stays queued and goes again
                             // once the throttle ends (nothing is published
                             // meanwhile).
@@ -1639,6 +1642,13 @@ mod tests {
             publish_hold("policy_denied", None),
             Some(CloudError::PolicyDenied(_))
         ));
+        // A stopped team holds the posts too (#2212).
+        let stop = publish_hold("team_stopped", None).unwrap();
+        assert!(matches!(stop, CloudError::TeamStopped { .. }));
+        let (key, held) =
+            crate::throttle::of_error(Some(crate::throttle::Scope::Bus), &stop, now).unwrap();
+        assert_eq!(key, "stop:bus");
+        assert_eq!(held.until, "2026-10-26T12:15:00Z", "asked again later");
         assert!(publish_hold("screen_blocked", None).is_none());
         assert!(publish_hold("invalid_state", None).is_none());
     }

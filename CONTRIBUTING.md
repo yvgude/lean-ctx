@@ -77,8 +77,12 @@ machine-wide build slot. Measure those separately before claiming a speedup.
 ```bash
 cargo fmt --check
 cargo clippy --all-targets --all-features -- -D warnings
-cargo test --all-features
+cargo test --features "$(python3 ../.github/scripts/test_features.py)"
 ```
+
+The test list is every feature except `no-jail`. That one compiles the path
+jail and its tests out, so never run tests with `--all-features`; clippy only
+type-checks and may use it. Run the commands from `rust/`.
 
 Run these gates on the final diff. During editing, use `cargo check` and the
 affected tests. Release validation also runs `cargo test --release`; it belongs

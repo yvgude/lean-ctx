@@ -66,8 +66,12 @@ pub(crate) fn cmd_index(args: &[String]) {
                 true
             }));
             lean_ctx::core::interrupt::install_ctrlc_handler();
-            let bm25_path = lean_ctx::core::bm25_index::BM25Index::index_file_path(root);
-            let _ = std::fs::remove_file(&bm25_path);
+            // The stored search index stays until the new one replaces it: it
+            // holds the imported provider items.
+            if let Err(e) = lean_ctx::core::bm25_index::BM25Index::request_rebuild(root) {
+                eprintln!("cannot rebuild the search index: {e}");
+                std::process::exit(1);
+            }
             // #696 C4: purge the property graph (graph.db + wal/shm + meta) and
             // any retired JSON/call-graph artifacts so the rebuild starts clean.
             lean_ctx::core::graph_index::purge_index(&project_root);
@@ -92,6 +96,7 @@ pub(crate) fn cmd_index(args: &[String]) {
             if let Some(note) = summary.note {
                 eprintln!("  BM25: {note}");
             }
+            let bm25_failed = summary.last_error.is_some();
             if let Some(err) = summary.last_error {
                 eprintln!("  BM25 error: {err}");
             }
@@ -123,6 +128,9 @@ pub(crate) fn cmd_index(args: &[String]) {
             lean_ctx::core::graph_cache::invalidate(Some(&project_root));
             if lean_ctx::daemon_client::notify_cache_clear() {
                 eprintln!("  Daemon read cache flushed — ctx_read re-derives on next read.");
+            }
+            if bm25_failed {
+                std::process::exit(1);
             }
         }
         Some("build-graph") => {

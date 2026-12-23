@@ -57,6 +57,7 @@ the MCP/shell path only; existing custom endpoints remain untouched. See
 [Advanced usage](05-advanced.md).
 
 **Undo:** `lean-ctx unwrap cursor` restores all modified files from the snapshot.
+A file that changed since keeps those changes and loses only the lean-ctx parts.
 
 ---
 
@@ -301,9 +302,13 @@ because MCP-only agents receive guidance via MCP instructions — see the
 | Proxy env (opt-in) | RC exports + LaunchAgent/systemd | setup step 5 |
 | Update scheduler (opt-in) | LaunchAgent/systemd | setup step 10 |
 
-Every modification of an existing file goes through `config_io::write_atomic`,
-which writes a `.lean-ctx.bak` backup first. Rules injection only ever rewrites
-the content **between** `<!-- lean-ctx -->` markers, preserving everything else.
+Before lean-ctx edits an existing config or rules file, it copies the file to
+`config-backups/` in its data directory (`~/.local/share/lean-ctx`), never beside
+the file or into your project. It keeps two copies per file: `….original.bak`,
+the state before the first lean-ctx edit, and `….latest.bak`, the state before
+the most recent one. If another program saves the file during the edit, lean-ctx
+keeps that change: it repeats the edit or stops with a message. Rules injection
+only ever rewrites the content **between** `<!-- lean-ctx -->` markers, preserving everything else.
 
 ### One rules channel per host
 
@@ -353,7 +358,7 @@ estimated tokens), and so does `lean-ctx doctor overhead`.
 `lean-ctx rules dedup --apply` repairs them, and `lean-ctx setup` and
 `lean-ctx doctor --fix` run the same repair. The repair deletes a copy that
 lean-ctx wrote in full. In a copy that someone extended, it removes only the
-lean-ctx region and keeps a `.bak` backup. Text outside the lean-ctx markers is
+lean-ctx region and keeps a backup in `config-backups/`. Text outside the lean-ctx markers is
 never touched.
 
 ---

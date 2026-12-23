@@ -264,22 +264,7 @@ pub fn inject_rules_where(home: &std::path::Path, allows: &dyn Fn(&str) -> bool)
         }
 
         remove_legacy_rules_file(target.name, home);
-        let bak_path = target.path.with_extension(format!(
-            "{}.bak",
-            target
-                .path
-                .extension()
-                .and_then(|e| e.to_str())
-                .unwrap_or("")
-        ));
-        let bak_existed_before = bak_path.exists();
-        let bak_mtime_before = bak_existed_before
-            .then(|| {
-                std::fs::metadata(&bak_path)
-                    .ok()
-                    .and_then(|m| m.modified().ok())
-            })
-            .flatten();
+        let replaces_file = target.path.exists();
 
         let injected = inject_rules(target);
         // Retire the old shared block only once the dedicated file holds the
@@ -292,18 +277,10 @@ pub fn inject_rules_where(home: &std::path::Path, allows: &dyn Fn(&str) -> bool)
         match injected {
             Ok(RulesResult::Updated) => {
                 result.updated.push(target.name.to_string());
-                let bak_is_new = if bak_existed_before {
-                    std::fs::metadata(&bak_path)
-                        .ok()
-                        .and_then(|m| m.modified().ok())
-                        != bak_mtime_before
-                } else {
-                    bak_path.exists()
-                };
-                if bak_is_new {
-                    result
-                        .backed_up
-                        .push(bak_path.to_string_lossy().to_string());
+                if replaces_file
+                    && let Ok([_, latest]) = crate::config_io::config_backup_paths(&target.path)
+                {
+                    result.backed_up.push(latest.to_string_lossy().to_string());
                 }
             }
             Ok(RulesResult::AlreadyPresent) => result.already.push(target.name.to_string()),
@@ -344,15 +321,7 @@ pub fn inject_rules_for_agent(home: &std::path::Path, agent_key: &str) -> Inject
         }
 
         remove_legacy_rules_file(target.name, home);
-        let bak_path = target.path.with_extension(format!(
-            "{}.bak",
-            target
-                .path
-                .extension()
-                .and_then(|e| e.to_str())
-                .unwrap_or("")
-        ));
-        let bak_existed_before = bak_path.exists();
+        let replaces_file = target.path.exists();
 
         let injected = inject_rules(target);
         // Retire the old shared block only once the dedicated file holds the
@@ -365,10 +334,10 @@ pub fn inject_rules_for_agent(home: &std::path::Path, agent_key: &str) -> Inject
         match injected {
             Ok(RulesResult::Updated) => {
                 result.updated.push(target.name.to_string());
-                if !bak_existed_before && bak_path.exists() {
-                    result
-                        .backed_up
-                        .push(bak_path.to_string_lossy().to_string());
+                if replaces_file
+                    && let Ok([_, latest]) = crate::config_io::config_backup_paths(&target.path)
+                {
+                    result.backed_up.push(latest.to_string_lossy().to_string());
                 }
             }
             Ok(RulesResult::AlreadyPresent) => result.already.push(target.name.to_string()),
@@ -435,7 +404,7 @@ fn retire_shared_block(target: &RulesTarget, home: &std::path::Path) {
             &content,
             format!("{}\n", cleaned.trim_end()),
         );
-        crate::config_io::write_atomic_with_backup(&path, &cleaned)
+        crate::config_io::write_edited(&path, Some(&content), &cleaned)
     };
     if let Err(e) = outcome {
         tracing::warn!(

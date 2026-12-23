@@ -1,4 +1,4 @@
-use crate::core::config;
+use crate::core::{config, shell_allowlist};
 
 const DEFAULT_MAX_BYTES: usize = 8 * 1024 * 1024; // 8 MB
 const DEFAULT_TIMEOUT: std::time::Duration = std::time::Duration::from_mins(2);
@@ -161,6 +161,38 @@ fn program_by_name(cmd: &str) -> String {
     }
 }
 
+/// The simple commands of a compound command line: every segment between
+/// `&&`, `||`, `;`, `|`, `&` and newlines, looking into `( … )` and `{ … }`
+/// groups and behind the shell keywords a command can follow. Operators in
+/// quotes and heredoc bodies separate nothing.
+fn command_segments(command: &str) -> Vec<String> {
+    const KEYWORDS: &[&str] = &["if", "elif", "then", "else", "do", "time", "!"];
+    let mut pending = vec![shell_allowlist::strip_all_heredoc_bodies(command)];
+    let mut segments = Vec::new();
+    while let Some(part) = pending.pop() {
+        for segment in shell_allowlist::split_on_operators(&part) {
+            let segment = segment.trim();
+            let mut inner = segment;
+            while let Some(rest) = inner.strip_prefix(['{', '(']).or_else(|| {
+                KEYWORDS.iter().find_map(|keyword| {
+                    inner
+                        .strip_prefix(keyword)
+                        .filter(|rest| rest.starts_with(char::is_whitespace))
+                })
+            }) {
+                inner = rest.trim_start();
+            }
+            if inner.len() < segment.len() {
+                // An opened group shields its operators no longer: split again.
+                pending.push(inner.to_string());
+            } else if !segment.is_empty() {
+                segments.push(segment.to_string());
+            }
+        }
+    }
+    segments
+}
+
 fn is_heavy_command(command: &str) -> bool {
     let cmd = classification_view(command).trim();
     let lower = cmd.to_lowercase();
@@ -268,11 +300,15 @@ fn is_heavy_command(command: &str) -> bool {
         .or_else(|| lower.rsplit_once(';'))
         .map_or("", |(_, rhs)| rhs.trim());
 
-    if final_cmd.is_empty() {
-        return false;
+    if matches_heavy(final_cmd) || matches_heavy(strip_env_prefix(final_cmd)) {
+        return true;
     }
-    let final_stripped = strip_env_prefix(final_cmd);
-    matches_heavy(final_cmd) || matches_heavy(final_stripped)
+
+    // The heavy part can be any segment: `cd rust && cargo test && echo ok`
+    // was killed at the 2-minute default because it is neither first nor last.
+    command_segments(&lower)
+        .iter()
+        .any(|segment| matches_heavy(segment) || matches_heavy(strip_env_prefix(segment)))
 }
 
 #[cfg(test)]
@@ -298,6 +334,7 @@ mod tests {
             "cd /some/path && cargo test --lib",
             "cd /foo/bar && cargo build --release",
             "cd /workspace; npm ci",
+            "cd rust && cargo test && echo ok",
         ] {
             let (bytes, _) = super::exec_limits(cmd);
             assert_eq!(bytes, super::HEAVY_MAX_BYTES, "heavy byte limit for {cmd}");
@@ -595,6 +632,15 @@ mod tests {
             "{ cargo test --lib\n} && pwd",
             "cd /repo && while true; do sleep 1; done",
             "true; while :; do sleep 1; done",
+            // Neither the first nor the last segment.
+            "cd rust && cargo test && echo ok",
+            "cd rust; RUST_LOG=debug cargo test; echo done",
+            "cd rust && cargo test --lib 2>&1 | tail -20",
+            "cd rust\ncargo build\necho ok",
+            "cd web && npm ci || echo failed",
+            "echo start && (cd rust && cargo test && echo ok) && echo end",
+            "{ cd rust && cargo test && echo ok\n} && pwd -P >| /tmp/claude-1-cwd",
+            "if cd rust; then cargo test; fi; echo ok",
         ] {
             assert!(super::is_heavy_command(cmd), "expected heavy: {cmd:?}");
         }
@@ -603,6 +649,10 @@ mod tests {
             "{ git status\n} && pwd",
             "echo while true",
             "grep -n 'for x in' src/lib.rs",
+            // Quoted text and heredoc bodies are data, not segments.
+            "echo 'a; cargo test; b' | wc -l",
+            "cat <<'EOF' | wc -l\ncd rust\ncargo test\nEOF",
+            "cd rust && git status && echo ok",
             "{ echo before\n} && pwd -P >| /tmp/claude-1-cwd",
         ] {
             assert!(!super::is_heavy_command(cmd), "expected default: {cmd:?}");

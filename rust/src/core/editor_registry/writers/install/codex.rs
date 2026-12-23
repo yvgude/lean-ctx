@@ -16,7 +16,7 @@ pub(crate) fn write_codex_config(
                 note: None,
             });
         }
-        crate::config_io::write_atomic_with_backup(&target.config_path, &updated)?;
+        crate::config_io::write_edited(&target.config_path, Some(&content), &updated)?;
         return Ok(WriteResult {
             action: WriteAction::Updated,
             note: None,
@@ -27,7 +27,7 @@ pub(crate) fn write_codex_config(
         "[mcp_servers.lean-ctx]\ncommand = {}\nargs = [\"mcp\"]\n",
         toml_quote(binary)
     );
-    crate::config_io::write_atomic_with_backup(&target.config_path, &content)?;
+    crate::config_io::write_edited(&target.config_path, None, &content)?;
     Ok(WriteResult {
         action: WriteAction::Created,
         note: None,

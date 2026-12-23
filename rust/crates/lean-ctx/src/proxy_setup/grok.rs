@@ -3,7 +3,10 @@
 
 use std::path::Path;
 
-use super::util::{GROK_OMITTED_NOTE, is_local_lean_ctx_url, is_proxy_reachable};
+use super::util::{
+    GROK_OMITTED_NOTE, is_local_lean_ctx_url, is_proxy_reachable, read_agent_config,
+    report_not_updated, write_agent_toml,
+};
 
 /// Grok (xAI Build CLI) dual-rail proxy wiring.
 ///
@@ -307,7 +310,9 @@ pub(crate) fn install_grok_env_at(
         return;
     };
     let config_path = grok_dir.join("config.toml");
-    let existing = std::fs::read_to_string(&config_path).unwrap_or_default();
+    let Some(existing) = read_agent_config("Grok", &config_path) else {
+        return;
+    };
 
     match mode {
         GrokAuthMode::Subscription => {
@@ -316,7 +321,9 @@ pub(crate) fn install_grok_env_at(
             if grok_config_has_local_proxy_entry(&existing) {
                 let cleaned = strip_grok_proxy_entries(&existing);
                 if cleaned != existing {
-                    let _ = std::fs::write(&config_path, cleaned);
+                    if !write_agent_toml("Grok", &config_path, &existing, &cleaned) {
+                        return;
+                    }
                     if !quiet {
                         println!(
                             "  \x1b[32m✓\x1b[0m Grok subscription: removed [endpoints].models_base_url \
@@ -359,15 +366,23 @@ pub(crate) fn install_grok_env_at(
                 }
             }
 
+            let refused = match existing.parse::<toml_edit::DocumentMut>() {
+                Err(e) => Some(format!("not valid TOML ({})", e.message())),
+                Ok(doc) => doc
+                    .get("endpoints")
+                    .is_some_and(|item| !item.is_table_like())
+                    .then(|| "`endpoints` is not a table".to_string()),
+            };
+            if let Some(why) = refused {
+                report_not_updated("Grok", &config_path, &why);
+                return;
+            }
             let updated = upsert_grok_models_base_url(&existing, &proxy_url);
-            if updated != existing {
-                if let Some(parent) = config_path.parent() {
-                    let _ = std::fs::create_dir_all(parent);
-                }
-                let _ = std::fs::write(&config_path, updated);
-                if !quiet {
-                    println!("  Configured Grok [endpoints].models_base_url → proxy ({proxy_url})");
-                }
+            if updated != existing
+                && write_agent_toml("Grok", &config_path, &existing, &updated)
+                && !quiet
+            {
+                println!("  Configured Grok [endpoints].models_base_url → proxy ({proxy_url})");
             }
         }
         GrokAuthMode::None => {}
@@ -376,16 +391,14 @@ pub(crate) fn install_grok_env_at(
 
 pub(crate) fn uninstall_grok_env_at(grok_dir: &Path, quiet: bool) {
     let config_path = grok_dir.join("config.toml");
-    let existing = match std::fs::read_to_string(&config_path) {
-        Ok(s) if !s.trim().is_empty() => s,
-        _ => return,
+    let Some(existing) = read_agent_config("Grok", &config_path) else {
+        return;
     };
     if !grok_config_has_local_proxy_entry(&existing) {
         return;
     }
     let cleaned = strip_grok_proxy_entries(&existing);
-    let _ = std::fs::write(&config_path, cleaned);
-    if !quiet {
+    if write_agent_toml("Grok", &config_path, &existing, &cleaned) && !quiet {
         println!("  \x1b[32m✓\x1b[0m Removed Grok proxy models_base_url from ~/.grok/config.toml");
     }
 }

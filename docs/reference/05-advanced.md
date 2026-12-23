@@ -98,7 +98,7 @@ on the smaller history. Tune via `[proxy].history_mode` (or
 > **Heads-up (community-reported):** `proxy enable` modifies your shell RC. If a
 > base URL "defaults to the wrong provider," check the exported `*_BASE_URL`
 > values in your RC and `lean-ctx proxy status`. The unmodified RC is preserved
-> as a `*.lean-ctx.bak` backup.
+> in `config-backups/` in the lean-ctx data directory.
 
 > **Claude Pro/Max subscriptions need an API key for the proxy.** The proxy
 > forwards your credential upstream but never *injects* one. Anthropic reserves
@@ -310,14 +310,41 @@ enabled = true
 "acme/local" = "ollama:llama3.3"              # keep this traffic on a local model
 ```
 
-- **Fail-open by construction:** an unknown alias, unknown provider or shape
-  mismatch forwards the request unchanged.
+- **Only aliases are routed:** a model name that is no alias is forwarded
+  unchanged. So is a body that LeanCTX cannot decode (for example
+  `content-encoding: br`): its alias is not seen.
+- **An alias is binding:** the request goes to its target, also when
+  LeanCTX undoes its own rewrites to protect the provider's prompt cache. A
+  request that has no valid form for the target, or an alias that names an unknown
+  provider, a malformed target or a wire shape LeanCTX cannot translate this
+  request to (`count_tokens` is never translated), is refused
+  (HTTP 400 `destination.route_unavailable`), never sent to the default provider.
+  A Responses WebSocket turn or an Anthropic batch that names any alias is refused
+  the same way, because aliases apply to single HTTP requests only. Exception:
+  requests on a ChatGPT login (Codex) always go to ChatGPT; aliases are not read there.
+- **A key LeanCTX holds stays with its provider:** when an alias leads from a
+  provider with `api_key_env`, or from the Cloud models, to a provider without its
+  own key, the request goes there without credentials.
 - Rewritten usage events carry `routed_from` (the originally requested model)
   and the serving provider, so you can see every rewrite.
 - A leftover `[proxy.routing.tiers]` table is ignored; `lean-ctx doctor` reports it.
 - Which models a request may reach at all is enforced separately, on the final
   outgoing body, by `router-policy.toml` (`model_allowlist` / `model_denylist`)
-  and by signed policy packs (`[routing].allowed_models`).
+  and by signed policy packs (`[routing].allowed_models`). A team policy's
+  `security.allowed_models` is enforced there too. Every model the request names
+  must be allowed: in the body, in an Anthropic batch, in a Gemini, Bedrock or
+  Azure deployment URL path, and in `x-grok-model-override`. Upper and lower case
+  must match; a leading `models/` is ignored. While the rule is set, a request
+  whose model cannot be read is refused. This includes a body that cannot be
+  decoded and calls that name no model, such as file uploads, conversations,
+  vector stores and Gemini `cachedContents`. A rule that allows `*` in every group
+  restricts nothing. On the ChatGPT backend, only messages that name a model and
+  bodies that cannot be decoded are checked; binary WebSocket frames are not
+  checked against this rule. The policies of all vaults on the machine apply to
+  every request through the proxy, whatever project it comes from.
+  The proxy checks only traffic that goes through it. The team
+  limits per person and per project (cost, requests per minute) are not
+  enforced by an instance; `lean-ctx cloud status` lists them as `Unenforced`.
 - Gemini (model in URL path) and the ChatGPT/Codex OAuth route stay passthrough.
 
 **Loopback-open mode** (`proxy_loopback_open`). When enabled, the proxy skips
@@ -848,7 +875,7 @@ gateway at an arbitrary command or endpoint. It is a complete no-op until you se
 - The proxy is the most powerful and the most invasive feature (it edits RC files
   and redirects API base URLs). The community-reported "defaults to wrong
   provider" issue is called out inline with the recovery path (check `*_BASE_URL`,
-  `proxy status`, `.bak` backup).
+  `proxy status`, `config-backups/`).
 - "profile" is overloaded: tool profile (Journey 2) vs. context profile (here).
   Both journeys cross-reference each other to defuse the confusion.
 

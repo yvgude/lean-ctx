@@ -153,7 +153,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macOS runners are ~2x slower (the all-features suite takes ~95 min
+        # macOS runners are ~2x slower (the full-feature suite takes ~95 min
         # there vs ~25 on ubuntu/windows) and bill ~10x the minutes, so they
         # stay off both the PR and the merge path: macOS runs in the nightly
         # schedule, on workflow_dispatch, and in release.yml — platform
@@ -270,7 +270,7 @@ jobs:
             /usr/local/share/boost /usr/lib/jvm /usr/local/julia* || true
           sudo docker system prune -af --volumes >/dev/null 2>&1 || true
           df -h /
-      # The all-features test build peaks above the runner's 16 GB RAM + 4 GB
+      # The full-feature test build peaks above the runner's 16 GB RAM + 4 GB
       # swap. On 2026-10-07 three ubuntu runs in a row lost the runner itself
       # ("received a shutdown signal", exit 143) 4-5 min into compiling the
       # crate, on code that had passed an hour earlier. Extra swap turns the
@@ -310,6 +310,17 @@ jobs:
                      /etc/apt/sources.list.d/*microsoft*
           sudo apt-get update
           sudo apt-get install -y mold
+      # Every feature except no-jail, derived from the Cargo manifests: no-jail
+      # compiles PathJail and its tests out, so a run with --all-features
+      # never tests the jail. scripts/tests/test_test_features.py refuses
+      # --all-features in a test command.
+      - name: Select test features
+        shell: bash
+        run: |
+          if [[ "${{ runner.os }}" == "Windows" ]]; then PY=python; else PY=python3; fi
+          features=$("$PY" .github/scripts/test_features.py)
+          [[ -n "$features" ]]
+          echo "TEST_FEATURES=$features" >> "$GITHUB_ENV"
       - name: Run tests
         working-directory: rust
         shell: bash
@@ -341,18 +352,21 @@ jobs:
             fi
             JEMALLOC_OVERRIDE="${{ steps.jemalloc.outputs.jemalloc-override }}" \
             CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS="-L ${{ steps.jemalloc.outputs.dummy-dir }}" \
-            "$CARGO" test --no-fail-fast --target x86_64-pc-windows-gnu --all-features "${SELECT[@]}"
+            "$CARGO" test --no-fail-fast --target x86_64-pc-windows-gnu --features "$TEST_FEATURES" "${SELECT[@]}"
           elif [[ "${{ runner.os }}" == "Linux" ]]; then
             # `mold -run` redirects child linker invocations to mold without
             # touching RUSTFLAGS (which is pinned to `-Dwarnings` job-wide and
             # would override any .cargo/config.toml rustflags).
-            mold -run "$CARGO" test --no-fail-fast --all-features
+            mold -run "$CARGO" test --no-fail-fast --features "$TEST_FEATURES"
           else
-            "$CARGO" test --no-fail-fast --all-features
+            "$CARGO" test --no-fail-fast --features "$TEST_FEATURES"
           fi
 
-      # Wall-clock gates: #581's parallel BM25 rebuild win, the context-kernel
-      # micro-benchmarks and the performance-stress suite. Timing is only
+      # Wall-clock gates: #581's parallel BM25 rebuild win, the
+      # performance-stress suite and the timing halves of a few correctness
+      # tests. filtered_tests.py fails a filter that matches no test (the
+      # context-kernel filter here ran nothing after its module was removed).
+      # Timing is only
       # meaningful on a quiet, single-threaded runner, so every one of them is
       # env-opt-in (no-op in the matrix above, which runs multi-threaded) and
       # they run serialized here instead.
@@ -384,14 +398,13 @@ jobs:
             (( idle * 10 >= (busy + idle) * 9 )) && break
           done
           ps -eo pid,pcpu,etime,args --sort=-pcpu | head -4
-          cargo test --all-features --lib -- --test-threads=1 parallel_incremental_rebuild_perf_gate --nocapture
-          cargo test --all-features --lib -- --test-threads=1 context_kernel::perf_benchmark
-          cargo test --all-features --test main -- --test-threads=1 performance_stress
+          python3 ../.github/scripts/filtered_tests.py cargo test --features "$TEST_FEATURES" --lib -- --test-threads=1 parallel_incremental_rebuild_perf_gate --nocapture
+          python3 ../.github/scripts/filtered_tests.py cargo test --features "$TEST_FEATURES" --test main -- --test-threads=1 performance_stress
           # Timing halves taken out of the correctness run (mr-quick flakes).
-          cargo test --all-features --lib -- --test-threads=1 a_store_over_eight_mib_stays_writable_and_recallable
-          cargo test --all-features --test engine -- --test-threads=1 scenario_performance_topk_vs_full_sort
-          cargo test --all-features --test main -- --test-threads=1 large_number_of_entries_reset_performance
-          cargo test --all-features --test main -- --ignored --test-threads=1 context_radar_perf::perf_
+          python3 ../.github/scripts/filtered_tests.py cargo test --features "$TEST_FEATURES" --lib -- --test-threads=1 a_store_over_eight_mib_stays_writable_and_recallable
+          python3 ../.github/scripts/filtered_tests.py cargo test --features "$TEST_FEATURES" --test engine -- --test-threads=1 scenario_performance_topk_vs_full_sort
+          python3 ../.github/scripts/filtered_tests.py cargo test --features "$TEST_FEATURES" --test main -- --test-threads=1 large_number_of_entries_reset_performance
+          python3 ../.github/scripts/filtered_tests.py cargo test --features "$TEST_FEATURES" --test main -- --ignored --test-threads=1 context_radar_perf::perf_
 
   clippy:
     name: Clippy
@@ -745,7 +758,8 @@ jobs:
         # off after ~1,450 of ~13,000 tests; an hour leaves room for all of it.
         run: |
           umask 077
-          cargo tarpaulin --engine llvm --out xml --skip-clean --all-features --lib --timeout 3600 \
+          features=$(python3 ../.github/scripts/test_features.py)
+          cargo tarpaulin --engine llvm --out xml --skip-clean --features "$features" --lib --timeout 3600 \
             --exclude-files 'src/cli/*' --exclude-files 'src/main.rs' \
             -- --test-threads=1
           pkill -f 'target.*lean-ctx' 2>/dev/null || true
@@ -785,7 +799,7 @@ jobs:
           cargo deny --manifest-path rust/Cargo.toml --log-level warn --all-features check
 
   # The 48 adversarial-compression tests (suite::adversarial_compression in
-  # tests/main.rs) run inside Test's `cargo test --all-features`; the former
+  # tests/main.rs) run inside Test's full `cargo test`; the former
   # dedicated "Adversarial Safety" job compiled the crate a second time to run
   # exactly the same tests.
 
@@ -905,7 +919,7 @@ jobs:
       - name: Check v4 product capability classification and generated matrix
         working-directory: rust
         run: |
-          cargo test -p lean-ctx-server --test server product_capability_classification
+          python3 ../.github/scripts/filtered_tests.py cargo test -p lean-ctx-server --test server product_capability_classification
           cargo run --quiet --example gen_product_capability_matrix
           git diff --exit-code -- data/product-capabilities.toml ../docs/reference/generated/product-capabilities.md
 
@@ -1010,6 +1024,7 @@ jobs:
       - clippy
       - build-minimal
       - fmt
+      - npm-postinstall
       - cookbook
       - pi-extension
       - rust-sdk

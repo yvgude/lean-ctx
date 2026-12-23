@@ -1568,3 +1568,98 @@ fn the_routed_hosts_cache_follows_the_config_files() {
         egress_routed_hosts(home.path())
     );
 }
+
+/// `proxy enable` treated a config it could not read as empty and replaced it,
+/// and reported success for a write that failed. A refused file stays
+/// byte-identical; a valid one is updated with a backup.
+#[test]
+fn unreadable_agent_config_is_never_replaced() {
+    type Install = fn(&std::path::Path, u16);
+
+    let _lock = lean_ctx::core::data_dir::test_env_lock();
+    let _shell = shell_base_url("");
+    if claude_dir_overridden() {
+        return;
+    }
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+
+    let claude: Install = |home, port| install_claude_env_inner(home, port, true, true);
+    let pi: Install = |home, port| install_pi_env_at(&home.join(".pi/agent"), port, true, true);
+    let grok: Install = |home, port| {
+        install_grok_env_at(&home.join(".grok"), port, true, true, GrokAuthMode::ApiKey);
+    };
+    let codex: Install = |home, port| install_codex_env_at(&home.join(".codex"), port, true);
+
+    let broken_json: &[&[u8]] = &[
+        b"{\"mine\": 1,\n",
+        b"{\"mine\": \"\xff\xfe\"}\n",
+        b"[\"mine\"]\n",
+    ];
+    let broken_toml: &[&[u8]] = &[b"mine = \n", b"mine = \"\xff\xfe\"\n"];
+    let odd_claude: &[u8] = br#"{"mine": 1, "env": "mine"}"#;
+    let odd_pi: &[u8] = br#"{"mine": 1, "providers": "mine"}"#;
+    let odd_grok: &[u8] = b"mine = 1\nendpoints = \"mine\"\n";
+    let valid_json: &[u8] = b"{\"mine\": 1}\n";
+    let valid_toml: &[u8] = b"mine = 1\n";
+
+    for (install, file, broken, odd, valid) in [
+        (
+            claude,
+            ".claude/settings.json",
+            broken_json,
+            Some(odd_claude),
+            valid_json,
+        ),
+        (
+            pi,
+            ".pi/agent/models.json",
+            broken_json,
+            Some(odd_pi),
+            valid_json,
+        ),
+        (
+            grok,
+            ".grok/config.toml",
+            broken_toml,
+            Some(odd_grok),
+            valid_toml,
+        ),
+        (codex, ".codex/config.toml", broken_toml, None, valid_toml),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        for content in broken.iter().copied().chain(odd) {
+            std::fs::write(&path, content).unwrap();
+            install(home.path(), port);
+            assert_eq!(
+                std::fs::read(&path).unwrap(),
+                content,
+                "{file} holding {:?} was changed",
+                String::from_utf8_lossy(content)
+            );
+        }
+
+        std::fs::write(&path, valid).unwrap();
+        install(home.path(), port);
+        let updated = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            updated.contains(&format!("127.0.0.1:{port}")),
+            "{file}: {updated}"
+        );
+        assert!(updated.contains("mine"), "{file}: {updated}");
+        let [original, _] = lean_ctx::config_io::config_backup_paths(&path).unwrap();
+        assert_eq!(
+            std::fs::read(&original).ok().as_deref(),
+            Some(valid),
+            "{file}: no backup of the user's config"
+        );
+    }
+
+    let codex_dir = tempfile::tempdir().unwrap();
+    std::fs::write(codex_dir.path().join("config.toml"), broken_toml[0]).unwrap();
+    let outcome =
+        install_codex_env_at_mode(codex_dir.path(), port, true, CodexProxyMode::ApiKey, false);
+    assert!(matches!(outcome, CodexEnvOutcome::Failed));
+}

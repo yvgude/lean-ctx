@@ -82,7 +82,10 @@ fn has_standard_setup(home: &Path) -> bool {
         })
 }
 
-fn strip_entries(hooks: &mut serde_json::Map<String, serde_json::Value>, actions: &[&str]) {
+pub(super) fn strip_entries(
+    hooks: &mut serde_json::Map<String, serde_json::Value>,
+    actions: &[&str],
+) {
     for arr in hooks.values_mut().filter_map(|v| v.as_array_mut()) {
         arr.retain(|e| !is_lean_ctx_entry(e, actions));
     }

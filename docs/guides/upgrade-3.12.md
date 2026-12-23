@@ -64,7 +64,8 @@ Removed commands and settings in 3.12:
 An existing `config.toml` that still sets a removed key keeps loading. The automatic
 config migration removes retired keys from a writable global config, and `lean-ctx doctor`
 names them instead of reporting them as unknown. The setting
-`cloud.contribute_enabled` keeps being migrated to `telemetry.enabled`.
+`cloud.contribute_enabled` keeps being migrated to `telemetry.enabled`, unless the config
+already turns telemetry off.
 
 ## Pro and Team
 
@@ -195,5 +196,6 @@ tool calls handled by your AI client's hooks and of LeanCTX Code detection by
 ```shell
 lean-ctx telemetry status
 lean-ctx telemetry show     # what would be sent
-lean-ctx telemetry off      # or DO_NOT_TRACK=1, or LEAN_CTX_TELEMETRY=off
+lean-ctx telemetry off      # or `enabled = false` under [telemetry] in config.toml,
+                            # DO_NOT_TRACK=1, or LEAN_CTX_TELEMETRY=off
 ```

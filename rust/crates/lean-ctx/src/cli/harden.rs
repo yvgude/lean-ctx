@@ -143,7 +143,7 @@ fn set_env_in_mcp_configs() -> bool {
 
             match serde_json::to_string_pretty(&json)
                 .map_err(|error| format!("cannot serialize {}: {error}", path.display()))
-                .and_then(|out| write_json_config(&path, &out))
+                .and_then(|out| write_json_config(&path, &content, &out))
             {
                 Ok(()) => {
                     any_set = true;
@@ -171,7 +171,7 @@ fn remove_env_from_mcp_configs() -> Vec<String> {
             env.remove("LEAN_CTX_HARDEN");
             if let Err(error) = serde_json::to_string_pretty(&json)
                 .map_err(|error| format!("cannot serialize {}: {error}", path.display()))
-                .and_then(|out| write_json_config(&path, &out))
+                .and_then(|out| write_json_config(&path, &content, &out))
             {
                 errors.push(error);
             }
@@ -217,7 +217,7 @@ fn cleanup_claude_stale_bash_deny() -> Result<bool, String> {
     if removed {
         serde_json::to_string_pretty(&json)
             .map_err(|error| format!("cannot serialize {}: {error}", settings_path.display()))
-            .and_then(|out| write_json_config(&settings_path, &out))?;
+            .and_then(|out| write_json_config(&settings_path, &content, &out))?;
     }
     Ok(removed)
 }
@@ -247,11 +247,11 @@ fn remove_claude_permissions_deny() -> Result<(), String> {
 
     serde_json::to_string_pretty(&json)
         .map_err(|error| format!("cannot serialize {}: {error}", settings_path.display()))
-        .and_then(|out| write_json_config(&settings_path, &out))
+        .and_then(|out| write_json_config(&settings_path, &content, &out))
 }
 
-fn write_json_config(path: &std::path::Path, content: &str) -> Result<(), String> {
-    lean_ctx::config_io::write_atomic(path, content)
+fn write_json_config(path: &std::path::Path, base: &str, content: &str) -> Result<(), String> {
+    lean_ctx::config_io::write_edited_without_backup(path, Some(base), content, false)
         .map_err(|error| format!("cannot write {}: {error}", path.display()))
 }
 

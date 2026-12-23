@@ -67,7 +67,7 @@ fn guarded_minimal_write_stays_bound_when_the_alias_is_retargeted() {
     assert_eq!(std::fs::read_to_string(&other).unwrap(), "value = 99\n");
     assert_eq!(std::fs::read_link(&alias).unwrap(), other);
     assert_eq!(
-        std::fs::read_to_string(backup_path_for(&target).unwrap()).unwrap(),
+        std::fs::read_to_string(&config_backup_paths(&target).unwrap()[1]).unwrap(),
         "value = 1\n"
     );
 }
@@ -81,7 +81,7 @@ fn config_entry_points_share_the_canonical_target_and_backup() {
     let alias = home.path().join("alias.toml");
     std::fs::write(&target, "max_ram_percent = 10\n").unwrap();
     symlink(&target, &alias).unwrap();
-    let backup = backup_path_for(&target).unwrap();
+    let [_, backup] = config_backup_paths(&target).unwrap();
 
     write_toml_preserving_minimal(&alias, "max_ram_percent = 20\n", "").unwrap();
     assert_eq!(
@@ -106,7 +106,7 @@ fn config_entry_points_share_the_canonical_target_and_backup() {
             .file_type()
             .is_symlink()
     );
-    assert!(!backup_path_for(&alias).unwrap().exists());
+    assert_eq!(config_backup_paths(&alias).unwrap()[1], backup);
 }
 
 #[test]

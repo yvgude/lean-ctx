@@ -106,7 +106,7 @@ pub(crate) fn install_commandcode_env(home: &Path, port: u16, quiet: bool, force
     // MCP is independent of the LLM proxy — install whenever auth is ready.
     match install_commandcode_mcp(home) {
         Ok(msg) if !quiet => println!("  Command Code MCP: {msg}"),
-        Err(e) if !quiet => println!("  Command Code MCP: failed — {e}"),
+        Err(e) => eprintln!("  Command Code MCP: failed — {e}"),
         _ => {}
     }
 
@@ -141,7 +141,7 @@ pub(crate) fn install_commandcode_env(home: &Path, port: u16, quiet: bool, force
 pub(crate) fn uninstall_commandcode_env(home: &Path, quiet: bool) {
     match uninstall_commandcode_mcp(home) {
         Ok(Some(msg)) if !quiet => println!("  Command Code MCP: {msg}"),
-        Err(e) if !quiet => println!("  Command Code MCP: uninstall failed — {e}"),
+        Err(e) => eprintln!("  Command Code MCP: uninstall failed — {e}"),
         _ => {}
     }
 }
@@ -153,16 +153,12 @@ pub(crate) fn install_commandcode_mcp(home: &Path) -> Result<String, String> {
         std::fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
     }
 
-    let mut root = if path.exists() {
-        let raw =
-            std::fs::read_to_string(&path).map_err(|e| format!("read {}: {e}", path.display()))?;
-        if raw.trim().is_empty() {
-            serde_json::json!({})
-        } else {
-            serde_json::from_str(&raw).map_err(|e| format!("parse {}: {e}", path.display()))?
+    let raw = lean_ctx::config_io::read_existing_config(&path)?;
+    let mut root = match raw.as_deref() {
+        Some(raw) if !raw.trim().is_empty() => {
+            serde_json::from_str(raw).map_err(|e| format!("parse {}: {e}", path.display()))?
         }
-    } else {
-        serde_json::json!({})
+        _ => serde_json::json!({}),
     };
 
     if !root.is_object() {
@@ -194,7 +190,8 @@ pub(crate) fn install_commandcode_mcp(home: &Path) -> Result<String, String> {
 
     let pretty =
         serde_json::to_string_pretty(&root).map_err(|e| format!("serialize mcp.json: {e}"))?;
-    std::fs::write(&path, pretty + "\n").map_err(|e| format!("write {}: {e}", path.display()))?;
+    lean_ctx::config_io::write_edited(&path, raw.as_deref(), &(pretty + "\n"))
+        .map_err(|e| format!("write {}: {e}", path.display()))?;
     Ok(format!("wrote lean-ctx → {}", path.display()))
 }
 
@@ -216,6 +213,7 @@ pub(crate) fn uninstall_commandcode_mcp(home: &Path) -> Result<Option<String>, S
     }
     let pretty =
         serde_json::to_string_pretty(&root).map_err(|e| format!("serialize mcp.json: {e}"))?;
-    std::fs::write(&path, pretty + "\n").map_err(|e| format!("write {}: {e}", path.display()))?;
+    lean_ctx::config_io::write_edited(&path, Some(&raw), &(pretty + "\n"))
+        .map_err(|e| format!("write {}: {e}", path.display()))?;
     Ok(Some(format!("removed lean-ctx from {}", path.display())))
 }

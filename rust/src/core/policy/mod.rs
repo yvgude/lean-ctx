@@ -300,10 +300,18 @@ pub fn model_allowed_by_ceilings(primary: &[String], groups: &[Vec<String>], mod
     (primary.is_empty() || matches(primary)) && groups.iter().all(|group| matches(group))
 }
 
-/// Glob-lite matching shared by project admission and the gateway.
+/// Glob-lite matching shared by project admission and the gateway. Case is
+/// exact; `models/gemini-x`, Gemini's resource form, also matches as `gemini-x`.
 pub fn model_pattern_matches(pattern: &str, model: &str) -> bool {
-    let pattern = pattern.trim().as_bytes();
-    let model = model.trim().as_bytes();
+    let (pattern, model) = (pattern.trim(), model.trim());
+    glob_matches(pattern, model)
+        || model
+            .strip_prefix("models/")
+            .is_some_and(|name| glob_matches(pattern, name))
+}
+
+fn glob_matches(pattern: &str, model: &str) -> bool {
+    let (pattern, model) = (pattern.as_bytes(), model.as_bytes());
     // Dynamic programming avoids exponential wildcard backtracking.
     let mut matched = vec![false; model.len() + 1];
     matched[0] = true;

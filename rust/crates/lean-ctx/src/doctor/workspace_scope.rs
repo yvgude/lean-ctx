@@ -173,10 +173,13 @@ pub(super) fn fix_workspace_dual_scope(user_scope_mcp_locations: &BTreeSet<&'sta
         }
         if let Ok(mut json) = lean_ctx::core::jsonc::parse_jsonc(&content) {
             let removed = remove_lean_ctx_from_json(&mut json);
-            if removed
-                && let Ok(out) = serde_json::to_string_pretty(&json)
-                && std::fs::write(&path, out.as_bytes()).is_ok()
-            {
+            if removed && let Ok(out) = serde_json::to_string_pretty(&json) {
+                if let Err(e) =
+                    lean_ctx::config_io::write_edited_keep_mode(&path, Some(&content), &out)
+                {
+                    eprintln!("  ! Workspace MCP: {e}");
+                    continue;
+                }
                 tracing::info!(
                     "Removed lean-ctx from workspace-scope {} (user-scope preferred)",
                     path.display()

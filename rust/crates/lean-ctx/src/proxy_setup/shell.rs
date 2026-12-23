@@ -190,7 +190,6 @@ fn install_posix_exports(
     quiet: bool,
     label: &str,
 ) {
-    let mtime = lean_ctx::config_io::snapshot_mtime(path);
     let Ok(existing) = std::fs::read_to_string(path) else {
         return;
     };
@@ -221,8 +220,7 @@ fn install_posix_exports(
     if output == existing {
         return;
     }
-    if let Err(error) = lean_ctx::config_io::write_atomic_with_backup_checked(path, &output, mtime)
-    {
+    if let Err(error) = lean_ctx::config_io::write_edited(path, Some(&existing), &output) {
         eprintln!("  Cannot update {label}: {error}");
     } else if !quiet {
         println!("  Updated {label}");

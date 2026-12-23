@@ -664,7 +664,7 @@ impl Config {
     ///
     /// Preserves user comments, formatting, and unknown keys, keeps the file
     /// minimal (defaults that were never set on disk stay implicit), and writes
-    /// atomically with a `.bak` backup so customizations are always recoverable.
+    /// atomically with a backup so customizations are always recoverable.
     pub fn save(&self) -> std::result::Result<(), super::error::LeanCtxError> {
         let path = Self::path().ok_or_else(|| {
             super::error::LeanCtxError::Config("cannot determine home directory".into())

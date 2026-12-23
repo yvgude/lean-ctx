@@ -3,7 +3,10 @@
 
 use std::path::Path;
 
-use super::util::{is_local_lean_ctx_url, is_proxy_reachable};
+use super::util::{
+    is_local_lean_ctx_url, is_proxy_reachable, read_agent_json, report_not_updated,
+    write_agent_json,
+};
 
 /// Pi / forge resolve their provider endpoint from `~/.pi/agent/models.json`
 /// (`providers.<name>.baseUrl`) + OAuth, *not* from `ANTHROPIC_BASE_URL` /
@@ -43,15 +46,10 @@ pub(crate) fn install_pi_env_at(agent_dir: &Path, port: u16, quiet: bool, force:
 
     let base = format!("http://127.0.0.1:{port}");
     let models_path = agent_dir.join("models.json");
-    let existing = std::fs::read_to_string(&models_path).unwrap_or_default();
-    let mut doc: serde_json::Value = if existing.trim().is_empty() {
-        serde_json::json!({})
-    } else {
-        match lean_ctx::core::jsonc::parse_jsonc(&existing) {
-            Ok(v) => v,
-            Err(_) => return,
-        }
+    let Some(before) = read_agent_json("Pi", &models_path) else {
+        return;
     };
+    let mut doc = before.clone();
 
     let mut changed = false;
     let mut kept_custom: Vec<String> = Vec::new();
@@ -72,18 +70,16 @@ pub(crate) fn install_pi_env_at(agent_dir: &Path, port: u16, quiet: bool, force:
             kept_custom.push(format!("{provider} → {custom}"));
             continue;
         }
-        set_pi_provider_base_url(&mut doc, provider, &proxy_url);
+        if !set_pi_provider_base_url(&mut doc, provider, &proxy_url) {
+            let why = format!("`providers` or `providers.{provider}` is not an object");
+            report_not_updated("Pi", &models_path, &why);
+            return;
+        }
         changed = true;
     }
 
-    if changed {
-        let out = serde_json::to_string_pretty(&doc).unwrap_or_default();
-        let _ = std::fs::write(&models_path, out + "\n");
-        if !quiet {
-            println!(
-                "  Configured Pi providers (anthropic/openai) → proxy in ~/.pi/agent/models.json"
-            );
-        }
+    if changed && write_agent_json("Pi", &models_path, &before, &doc) && !quiet {
+        println!("  Configured Pi providers (anthropic/openai) → proxy in ~/.pi/agent/models.json");
     }
     if !quiet && !kept_custom.is_empty() {
         eprintln!(
@@ -98,14 +94,10 @@ pub(crate) fn install_pi_env_at(agent_dir: &Path, port: u16, quiet: bool, force:
 /// remote endpoint the user configured themselves is never removed.
 pub(crate) fn uninstall_pi_env_at(agent_dir: &Path, quiet: bool) {
     let models_path = agent_dir.join("models.json");
-    let existing = match std::fs::read_to_string(&models_path) {
-        Ok(s) if !s.trim().is_empty() => s,
-        _ => return,
+    let Some(before) = read_agent_json("Pi", &models_path) else {
+        return;
     };
-    let mut doc: serde_json::Value = match lean_ctx::core::jsonc::parse_jsonc(&existing) {
-        Ok(v) => v,
-        Err(_) => return,
-    };
+    let mut doc = before.clone();
 
     let mut changed = false;
     for provider in ["anthropic", "openai"] {
@@ -116,12 +108,8 @@ pub(crate) fn uninstall_pi_env_at(agent_dir: &Path, quiet: bool) {
         }
     }
 
-    if changed {
-        let out = serde_json::to_string_pretty(&doc).unwrap_or_default();
-        let _ = std::fs::write(&models_path, out + "\n");
-        if !quiet {
-            println!("  \u{2713} Removed Pi proxy endpoints from ~/.pi/agent/models.json");
-        }
+    if changed && write_agent_json("Pi", &models_path, &before, &doc) && !quiet {
+        println!("  \u{2713} Removed Pi proxy endpoints from ~/.pi/agent/models.json");
     }
 }
 
@@ -135,25 +123,32 @@ pub(crate) fn pi_provider_base_url<'a>(doc: &'a serde_json::Value, provider: &st
 }
 
 /// Sets `providers.<name>.baseUrl`, creating the nested objects as needed.
-pub(crate) fn set_pi_provider_base_url(doc: &mut serde_json::Value, provider: &str, url: &str) {
+/// `false` when the document has another type in the way; it is not set then.
+pub(crate) fn set_pi_provider_base_url(
+    doc: &mut serde_json::Value,
+    provider: &str,
+    url: &str,
+) -> bool {
     let Some(root) = doc.as_object_mut() else {
-        return;
+        return false;
     };
     let providers = root
         .entry("providers")
         .or_insert_with(|| serde_json::json!({}));
     let Some(providers) = providers.as_object_mut() else {
-        return;
+        return false;
     };
     let entry = providers
         .entry(provider.to_string())
         .or_insert_with(|| serde_json::json!({}));
-    if let Some(entry) = entry.as_object_mut() {
-        entry.insert(
-            "baseUrl".to_string(),
-            serde_json::Value::String(url.to_string()),
-        );
-    }
+    let Some(entry) = entry.as_object_mut() else {
+        return false;
+    };
+    entry.insert(
+        "baseUrl".to_string(),
+        serde_json::Value::String(url.to_string()),
+    );
+    true
 }
 
 /// Removes `providers.<name>.baseUrl` and prunes now-empty parent objects.

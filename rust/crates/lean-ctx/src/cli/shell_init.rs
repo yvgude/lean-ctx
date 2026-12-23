@@ -44,20 +44,18 @@ fn hook_binary_for_shell(shell: &str, binary: &str) -> String {
     }
 }
 
-pub(super) fn backup_shell_config(path: &std::path::Path) {
-    if !path.exists() {
-        return;
+/// Replaces `base`, the text the caller read from the shell rc file `path`
+/// (`None`: no file), with `content`. Refused when the file changed since. A
+/// linked rc file (a dotfiles repository) is written through its link.
+pub(super) fn write_shell_config(
+    path: &std::path::Path,
+    base: Option<&str>,
+    content: &str,
+) -> Result<(), String> {
+    if let Some(bak) = lean_ctx::config_io::write_edited_keep_mode(path, base, content)? {
+        qprintln!("  Backup: {}", bak.display());
     }
-    let bak = path.with_extension("lean-ctx.bak");
-    if std::fs::copy(path, &bak).is_ok() {
-        qprintln!(
-            "  Backup: {}",
-            bak.file_name().map_or_else(
-                || bak.display().to_string(),
-                |n| format!("~/{}", n.to_string_lossy())
-            )
-        );
-    }
+    Ok(())
 }
 
 /// Directory for config artifacts written by `init`/`setup` — shell hooks and
@@ -136,69 +134,52 @@ fn source_line_powershell() -> String {
 }
 
 fn upsert_source_line(rc_path: &std::path::Path, source_line: &str) {
-    backup_shell_config(rc_path);
-
-    if let Ok(existing) = std::fs::read_to_string(rc_path) {
-        if existing.contains(source_line.trim()) {
+    let base = match lean_ctx::config_io::read_existing_config(rc_path) {
+        Ok(base) => base,
+        Err(e) => {
+            print_shell_write_error(rc_path, source_line, &e);
             return;
         }
-
-        // Remove any legacy blocks and one-liner source lines, then append our canonical block.
-        let cleaned = remove_lean_ctx_block(&existing);
-        let cleaned = cleaned
-            .lines()
-            .filter(|line| {
-                !line.contains("lean-ctx/shell-hook.")
-                    && !line.contains("lean-ctx\\shell-hook.")
-                    && line.trim() != "lean-ctx shell hook"
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        let cleaned = if cleaned.ends_with('\n') {
-            cleaned
-        } else {
-            format!("{cleaned}\n")
-        };
-
-        match std::fs::write(rc_path, format!("{cleaned}{source_line}")) {
-            Ok(()) => {
-                qprintln!("Updated lean-ctx hook in {}", rc_path.display());
-            }
-            Err(e) => {
-                tracing::error!("Error updating {}: {e}", rc_path.display());
-                print_shell_write_error(rc_path, source_line, &e);
-            }
+    };
+    let (updated, done) = match base.as_deref() {
+        Some(existing) if existing.contains(source_line.trim()) => return,
+        Some(existing) => {
+            // Remove any legacy blocks and one-liner source lines, then append our canonical block.
+            let cleaned = remove_lean_ctx_block(existing);
+            let cleaned = cleaned
+                .lines()
+                .filter(|line| line.trim() != "lean-ctx shell hook")
+                .collect::<Vec<_>>()
+                .join("\n");
+            let cleaned = if cleaned.ends_with('\n') {
+                cleaned
+            } else {
+                format!("{cleaned}\n")
+            };
+            (
+                format!("{cleaned}{source_line}"),
+                "Updated lean-ctx hook in",
+            )
         }
-        return;
-    }
-
-    match std::fs::OpenOptions::new()
-        .append(true)
-        .create(true)
-        .open(rc_path)
-    {
-        Ok(mut f) => {
-            use std::io::Write;
-            let _ = f.write_all(source_line.as_bytes());
-            qprintln!("Added lean-ctx hook to {}", rc_path.display());
-        }
-        Err(e) => {
-            tracing::error!("Error writing {}: {e}", rc_path.display());
-            print_shell_write_error(rc_path, source_line, &e);
-        }
+        None => (source_line.to_string(), "Added lean-ctx hook to"),
+    };
+    match write_shell_config(rc_path, base.as_deref(), &updated) {
+        Ok(()) => qprintln!("{done} {}", rc_path.display()),
+        Err(e) => print_shell_write_error(rc_path, source_line, &e),
     }
 }
 
-fn print_shell_write_error(rc_path: &std::path::Path, source_line: &str, err: &std::io::Error) {
+fn print_shell_write_error(rc_path: &std::path::Path, source_line: &str, err: &str) {
     eprintln!();
     eprintln!("  \x1B[33m⚠ Cannot write to {}\x1B[0m", rc_path.display());
     eprintln!("    Error: {err}");
-    if err.kind() == std::io::ErrorKind::PermissionDenied {
-        eprintln!();
+    // nix-darwin and Home Manager link the rc file into the read-only store.
+    let read_only = std::fs::metadata(rc_path).is_ok_and(|m| m.permissions().readonly());
+    eprintln!();
+    if read_only {
         eprintln!("    Your shell config is read-only (nix-darwin, Home Manager, or similar).");
         eprintln!("    Add the following to a writable shell config file manually:");
     } else {
-        eprintln!();
         eprintln!("    Add the following to your shell config manually:");
     }
     eprintln!();
@@ -242,12 +223,32 @@ if ($_leanCtxShouldActivate) {{
       if ($nativeCmd) {{ & $nativeCmd.Source $args[1..$args.Length] }} else {{ Write-Error "Command not found: $($args[0])" }}
       return
     }}
-    & $LeanCtxBin -c @args
-    if ($LASTEXITCODE -eq 127 -or $LASTEXITCODE -eq 126) {{
-      if ($nativeCmd) {{ & $nativeCmd.Source $args[1..$args.Length] }} else {{ Write-Error "Command not found: $($args[0])" }}
+    # 126/127 is also the exit code of a blocked command and of a command that
+    # ran, so only a binary that cannot start at all may lead to a raw run.
+    # No exit code means nothing ran: PowerShell hands a file without execute
+    # permission to the desktop to open, without an error.
+    $failure = $null
+    $global:LASTEXITCODE = $null
+    try {{ & $LeanCtxBin -c @args }} catch {{ $failure = $_ }}
+    $rc = $global:LASTEXITCODE
+    if ($null -eq $rc -or $rc -eq 127 -or $rc -eq 126) {{
+      $ErrorActionPreference = 'Continue'
+      $global:LASTEXITCODE = $null
+      try {{ & $LeanCtxBin --version *> $null }} catch {{ }}
+      $starts = $global:LASTEXITCODE -notin $null, 126, 127
+      if (-not $starts) {{
+        if ($nativeCmd) {{ & $nativeCmd.Source $args[1..$args.Length] }} else {{ Write-Error "Command not found: $($args[0])" }}
+        return
+      }}
+      $global:LASTEXITCODE = $rc
     }}
+    if ($failure) {{ throw $failure }}
   }}
-  function lean-ctx-raw {{ $env:LEAN_CTX_RAW = '1'; & @args; Remove-Item Env:LEAN_CTX_RAW -ErrorAction SilentlyContinue }}
+  function lean-ctx-raw {{
+    $rest = @($args | Select-Object -Skip 1)
+    $env:LEAN_CTX_RAW = '1'
+    try {{ & $args[0] @rest }} finally {{ Remove-Item Env:LEAN_CTX_RAW -ErrorAction SilentlyContinue }}
+  }}
   if (Get-Command lean-ctx -ErrorAction SilentlyContinue) {{
     function git {{ _lc git @args }}
     function cargo {{ _lc cargo @args }}
@@ -295,32 +296,29 @@ pub fn init_powershell(binary: &str) {
     }
 }
 
-pub fn remove_lean_ctx_block_ps(content: &str) -> String {
-    let mut result = String::new();
-    let mut in_block = false;
-    let mut brace_depth = 0i32;
-
-    for line in content.lines() {
-        if line.contains("lean-ctx shell hook") {
-            in_block = true;
+/// Removes PowerShell's old block: the header and the `if … { … }` right below
+/// it, up to the brace that closes it. An unclosed one stays as it is.
+fn remove_lean_ctx_block_ps(content: &str) -> String {
+    let mut out = String::with_capacity(content.len());
+    let (mut block_from, mut depth) = (None, 0i32);
+    for line in content.split_inclusive('\n') {
+        if is_hook_header(line.trim()) {
+            (block_from, depth) = (Some(out.len()), 0);
+            out.push_str(line);
             continue;
         }
-        if in_block {
-            brace_depth += line.matches('{').count() as i32;
-            brace_depth -= line.matches('}').count() as i32;
-            if brace_depth <= 0 && (line.trim() == "}" || line.trim().is_empty()) {
-                if line.trim() == "}" {
-                    in_block = false;
-                    brace_depth = 0;
-                }
-                continue;
+        out.push_str(line);
+        let Some(from) = block_from else { continue };
+        depth += line.matches('{').count() as i32;
+        depth -= line.matches('}').count() as i32;
+        if depth <= 0 {
+            block_from = None;
+            if line.trim() == "}" {
+                out.truncate(from);
             }
-            continue;
         }
-        result.push_str(line);
-        result.push('\n');
     }
-    result
+    out
 }
 
 pub fn generate_hook_fish(binary: &str) -> String {
@@ -346,6 +344,8 @@ pub fn generate_hook_fish(binary: &str) -> String {
         \tend\n\
         end\n\
         \n\
+        # 126/127 also means blocked, or the exit of a command that ran: run raw\n\
+        # only when lean-ctx cannot start at all, which `--version` tells apart.\n\
         function _lc\n\
         \tif set -q LEAN_CTX_DISABLED; or set -q LEAN_CTX_NO_HOOK\n\
         \t\tcommand $argv\n\
@@ -358,10 +358,13 @@ pub fn generate_hook_fish(binary: &str) -> String {
         \t'{binary}' -t $argv\n\
         \tset -l _lc_rc $status\n\
         \tif test $_lc_rc -eq 127 -o $_lc_rc -eq 126\n\
-        \t\tcommand $argv\n\
-        \telse\n\
-        \t\treturn $_lc_rc\n\
+        \t\t'{binary}' --version </dev/null >/dev/null 2>&1\n\
+        \t\tif contains -- $status 126 127\n\
+        \t\t\tcommand $argv\n\
+        \t\t\treturn\n\
+        \t\tend\n\
         \tend\n\
+        \treturn $_lc_rc\n\
         end\n\
         \n\
         function _lc_compress\n\
@@ -376,10 +379,13 @@ pub fn generate_hook_fish(binary: &str) -> String {
         \t'{binary}' -c $argv\n\
         \tset -l _lc_rc $status\n\
         \tif test $_lc_rc -eq 127 -o $_lc_rc -eq 126\n\
-        \t\tcommand $argv\n\
-        \telse\n\
-        \t\treturn $_lc_rc\n\
+        \t\t'{binary}' --version </dev/null >/dev/null 2>&1\n\
+        \t\tif contains -- $status 126 127\n\
+        \t\t\tcommand $argv\n\
+        \t\t\treturn\n\
+        \t\tend\n\
         \tend\n\
+        \treturn $_lc_rc\n\
         end\n\
         \n\
         function lean-ctx-on\n\
@@ -512,6 +518,9 @@ lean_ctx_notice() {{
     [ -n "${{LEAN_CTX_DEBUG:-}}" ] && [ -t 1 ] && echo "$@"
 }}
 
+# lean-ctx exits 126 for a command it blocked and passes on the 126/127 of a
+# command that ran. Neither may run (again) raw: the raw fallback is only for a
+# lean-ctx that cannot start at all, which `--version` tells apart.
 lean_ctx_track() {{
     if [ -n "${{LEAN_CTX_DISABLED:-}}" ] || [ -n "${{LEAN_CTX_NO_HOOK:-}}" ]; then
         command "$@"
@@ -524,10 +533,14 @@ lean_ctx_track() {{
     '{binary}' -t "$@"
     local _lc_rc=$?
     if [ "$_lc_rc" -eq 127 ] || [ "$_lc_rc" -eq 126 ]; then
-        command "$@"
-    else
-        return "$_lc_rc"
+        '{binary}' --version </dev/null >/dev/null 2>&1
+        case $? in 126 | 127)
+            command "$@"
+            return
+            ;;
+        esac
     fi
+    return "$_lc_rc"
 }}
 
 lean_ctx_compress() {{
@@ -542,10 +555,14 @@ lean_ctx_compress() {{
     '{binary}' -c "$@"
     local _lc_rc=$?
     if [ "$_lc_rc" -eq 127 ] || [ "$_lc_rc" -eq 126 ]; then
-        command "$@"
-    else
-        return "$_lc_rc"
+        '{binary}' --version </dev/null >/dev/null 2>&1
+        case $? in 126 | 127)
+            command "$@"
+            return
+            ;;
+        esac
     fi
+    return "$_lc_rc"
 }}
 
 # Pre-#1898 names, kept for aliases defined by an older hook in a live shell.
@@ -711,34 +728,28 @@ fn ensure_bash_login_sources_bashrc() {
         .unwrap_or_else(|| home.join(".bash_profile"));
 
     // Already sourcing ~/.bashrc (our snippet or the user's own)? Nothing to do.
-    if let Ok(existing) = std::fs::read_to_string(&target) {
-        let sources_bashrc = existing
-            .lines()
-            .any(|l| !l.trim_start().starts_with('#') && l.contains(".bashrc"));
-        if sources_bashrc {
+    let base = match lean_ctx::config_io::read_existing_config(&target) {
+        Ok(base) => base,
+        Err(e) => {
+            eprintln!("lean-ctx: could not update {}: {e}", target.display());
             return;
         }
+    };
+    let existing = base.as_deref().unwrap_or_default();
+    if existing
+        .lines()
+        .any(|l| !l.trim_start().starts_with('#') && l.contains(".bashrc"))
+    {
+        return;
     }
 
     let snippet = "\n# lean-ctx: load ~/.bashrc in login shells (e.g. macOS Terminal) — begin\n\
          if [ -f \"$HOME/.bashrc\" ]; then . \"$HOME/.bashrc\"; fi\n\
          # lean-ctx: load ~/.bashrc in login shells (e.g. macOS Terminal) — end\n";
 
-    backup_shell_config(&target);
-    match std::fs::OpenOptions::new()
-        .append(true)
-        .create(true)
-        .open(&target)
-    {
-        Ok(mut f) => {
-            use std::io::Write;
-            if f.write_all(snippet.as_bytes()).is_ok() {
-                qprintln!("  Login shell: {} now sources ~/.bashrc", target.display());
-            }
-        }
-        Err(e) => {
-            eprintln!("lean-ctx: could not update {}: {e}", target.display());
-        }
+    match write_shell_config(&target, base.as_deref(), &format!("{existing}{snippet}")) {
+        Ok(()) => qprintln!("  Login shell: {} now sources ~/.bashrc", target.display()),
+        Err(e) => eprintln!("lean-ctx: could not update {}: {e}", target.display()),
     }
 }
 
@@ -853,54 +864,116 @@ fn print_docker_env_hints(is_zsh: bool) {
 }
 
 pub fn remove_lean_ctx_block(content: &str) -> String {
-    if content.contains("# lean-ctx shell hook — end") {
-        return remove_lean_ctx_block_by_marker(content);
+    const END: &str = "# lean-ctx shell hook — end";
+    let content =
+        lean_ctx::marked_block::remove_blocks_where(content, is_hook_header, |line| line == END);
+    // An end line left alone by a half-deleted block closes nothing.
+    let content: String = content
+        .split_inclusive('\n')
+        .filter(|line| line.trim() != END)
+        .collect();
+    let content = remove_source_lines(&content);
+    if content.lines().any(|line| is_hook_header(line.trim())) {
+        return remove_lean_ctx_block_legacy(&content);
     }
-    remove_lean_ctx_block_legacy(content)
+    content
 }
 
-fn remove_lean_ctx_block_by_marker(content: &str) -> String {
-    let mut result = String::new();
-    let mut in_block = false;
+/// The first line of a hook block, of today's or an older format; not a
+/// comment of the user that mentions the hook.
+pub(crate) fn is_hook_header(line: &str) -> bool {
+    line.strip_prefix("# lean-ctx shell hook")
+        .is_some_and(|rest| (rest.is_empty() || rest.starts_with(" — ")) && rest != " — end")
+}
 
-    for line in content.lines() {
-        if !in_block && line.contains("lean-ctx shell hook") && !line.contains("end") {
+/// Removes the lines that load the hook file when a marker line of their block
+/// is missing (PowerShell's has no end line): the begin line and the lines
+/// `source_line_*` writes below it. An `if` around the hook goes with its
+/// `fi`/`end` or, when other lines were added inside, stays complete.
+fn remove_source_lines(content: &str) -> String {
+    let lines: Vec<&str> = content.split_inclusive('\n').collect();
+    let mut out = String::with_capacity(content.len());
+    let (mut i, mut in_block) = (0, false);
+    // A config directory of the user's choice need not be named `lean-ctx`.
+    let here = format!("{}/shell-hook.", resolved_hook_dir_display());
+    while i < lines.len() {
+        let text = lines[i].trim();
+        // Up to 3.4 the header had no end line; the load line follows it.
+        let loads = |line: &&str| line.contains("shell-hook.");
+        if text == "# lean-ctx shell hook — begin"
+            || (is_hook_header(text) && lines.get(i + 1).is_some_and(loads))
+        {
             in_block = true;
+            i += 1;
             continue;
         }
-        if in_block {
-            if line.trim() == "# lean-ctx shell hook — end" {
-                in_block = false;
+        let ours = |line: &str| {
+            line.contains("lean-ctx/shell-hook.")
+                || line.contains("lean-ctx\\shell-hook.")
+                || line.contains(&here)
+                || (in_block && (line.contains("shell-hook.") || line.contains("$leanCtxHook")))
+        };
+        if !ours(text) {
+            in_block = false;
+            out.push_str(lines[i]);
+            i += 1;
+            continue;
+        }
+        let mut next = i + 1;
+        let one_line = text.ends_with('}') || text.ends_with("fi") || text.ends_with("end");
+        if text.starts_with("if ") && !one_line {
+            while lines.get(next).is_some_and(|line| ours(line)) {
+                next += 1;
             }
-            continue;
+            if lines
+                .get(next)
+                .is_some_and(|line| matches!(line.trim(), "fi" | "end"))
+            {
+                next += 1;
+            } else {
+                lines[i..next].iter().for_each(|line| out.push_str(line));
+            }
         }
-        result.push_str(line);
-        result.push('\n');
+        i = next;
     }
-    result
+    out
 }
 
 fn remove_lean_ctx_block_legacy(content: &str) -> String {
+    // PowerShell's old block is a nest of functions, closed by its brace.
+    if content.contains("if (-not $env:LEAN_CTX_ACTIVE") {
+        return remove_lean_ctx_block_ps(content);
+    }
     let mut result = String::new();
-    let mut in_block = false;
+    let (mut in_block, mut open_if) = (false, false);
 
     for line in content.lines() {
-        if line.contains("lean-ctx shell hook") {
-            in_block = true;
+        if is_hook_header(line.trim()) {
+            (in_block, open_if) = (true, false);
             continue;
         }
         if in_block {
-            if line.trim() == "fi" || line.trim() == "end" || line.trim().is_empty() {
-                if line.trim() == "fi" || line.trim() == "end" {
-                    in_block = false;
-                }
+            if line.trim().is_empty() {
                 continue;
             }
-            if !line.starts_with("alias ") && !line.starts_with('\t') && !line.starts_with("if ") {
+            if open_if && matches!(line.trim(), "fi" | "end") {
                 in_block = false;
-                result.push_str(line);
-                result.push('\n');
+                continue;
             }
+            if !open_if && line.starts_with("if ") && line.contains("LEAN_CTX_") {
+                open_if = true;
+                continue;
+            }
+            let alias = line.starts_with("alias ");
+            if (alias && (line.contains("lean-ctx") || line.contains("_lc")))
+                || line.starts_with('\t')
+            {
+                continue;
+            }
+            // An alias of the user among ours stays; anything else ends the block.
+            in_block = alias;
+            result.push_str(line);
+            result.push('\n');
             continue;
         }
         result.push_str(line);
@@ -936,6 +1009,54 @@ export EDITOR=vim
         );
     }
 
+    /// A block without its end line took everything down to the next block's
+    /// end with it, or left a lone `fi` that breaks the shell's startup.
+    #[test]
+    fn an_unfinished_source_block_goes_without_the_users_lines() {
+        let user = "alias ll='ls -l'\nif [ -f ~/.x ]; then\n  . ~/.x\nfi\n";
+        let block = source_line_posix("zsh");
+        assert_eq!(
+            remove_lean_ctx_block(&format!("a\n# lean-ctx shell hook — end\n{user}")),
+            format!("a\n{user}")
+        );
+        // The begin line is gone; the block goes whole or not at all.
+        for block in [source_line_posix("zsh"), source_line_fish()] {
+            let half = block.replace("# lean-ctx shell hook — begin\n", "");
+            assert_eq!(remove_lean_ctx_block(&format!("a\n{half}b\n")), "a\nb\n");
+        }
+        let edited = source_line_posix("zsh")
+            .replace("# lean-ctx shell hook — end\n", "")
+            .replace("\nfi\n", "\nexport MINE=1\nfi\n");
+        assert_eq!(
+            remove_lean_ctx_block(&edited),
+            edited.replace("# lean-ctx shell hook — begin\n", "")
+        );
+        let old = "# lean-ctx shell hook — transparent CLI compression (95+ patterns)\n\
+                   if [ -z \"$LEAN_CTX_ACTIVE\" ]; then\nalias git='lean-ctx -c git'\n";
+        assert_eq!(remove_lean_ctx_block(&format!("{old}fi\n{user}")), user);
+        assert_eq!(remove_lean_ctx_block(&format!("{old}{user}")), user);
+        // Up to 3.4: a bare header and the load line, no end line.
+        let load =
+            "[ -f \"$HOME/.lean-ctx/shell-hook.zsh\" ] && . \"$HOME/.lean-ctx/shell-hook.zsh\"";
+        let mine = "\nalias gs='lean-ctx -c git status'\n\
+                    if [ -z \"$LEAN_CTX_DISABLED\" ]; then\n  export X=1\nfi\n";
+        assert_eq!(
+            remove_lean_ctx_block(&format!("# lean-ctx shell hook\n{load}\n{mine}")),
+            mine
+        );
+        let mention = format!("# append to lean-ctx shell hook\n{user}");
+        assert_eq!(remove_lean_ctx_block(&format!("{block}{mention}")), mention);
+        for block in [source_line_posix("zsh"), source_line_fish()] {
+            let half = block.replace("# lean-ctx shell hook — end\n", "");
+            for tail in ["", block.as_str()] {
+                let rc = format!("a\n{half}export MINE=1\n{tail}b\n");
+                assert_eq!(remove_lean_ctx_block(&rc), "a\nexport MINE=1\nb\n");
+            }
+        }
+        let profile = format!("a\n{}b\n", source_line_powershell());
+        assert_eq!(remove_lean_ctx_block(&profile), "a\nb\n");
+    }
+
     #[test]
     fn test_remove_lean_ctx_block_fish() {
         let input = "# other fish config\nset -x FOO bar\n\n# lean-ctx shell hook — transparent CLI compression (95+ patterns)\nif not set -q LEAN_CTX_ACTIVE\n\talias git 'lean-ctx -c git'\n\talias npm 'lean-ctx -c npm'\nend\n\n# more config\nset -x BAZ qux\n";
@@ -948,7 +1069,7 @@ export EDITOR=vim
     #[test]
     fn test_remove_lean_ctx_block_ps() {
         let input = "# PowerShell profile\n$env:FOO = 'bar'\n\n# lean-ctx shell hook — transparent CLI compression (95+ patterns)\nif (-not $env:LEAN_CTX_ACTIVE) {\n  $LeanCtxBin = \"C:\\\\bin\\\\lean-ctx.exe\"\n  function git { & $LeanCtxBin -c \"git $($args -join ' ')\" }\n}\n\n# other stuff\n$env:EDITOR = 'vim'\n";
-        let result = remove_lean_ctx_block_ps(input);
+        let result = remove_lean_ctx_block(input);
         assert!(
             !result.contains("lean-ctx shell hook"),
             "block should be removed"
@@ -960,7 +1081,12 @@ export EDITOR=vim
     #[test]
     fn test_remove_lean_ctx_block_ps_nested() {
         let input = "# PowerShell profile\n$env:FOO = 'bar'\n\n# lean-ctx shell hook — transparent CLI compression (95+ patterns)\nif (-not $env:LEAN_CTX_ACTIVE) {\n  $LeanCtxBin = \"lean-ctx\"\n  function _lc {\n    & $LeanCtxBin -c \"$($args -join ' ')\"\n  }\n  if (Get-Command lean-ctx -ErrorAction SilentlyContinue) {\n    function git { _lc git @args }\n    foreach ($c in @('npm','pnpm')) {\n      if ($a) {\n        Set-Variable -Name \"_lc_$c\" -Value $a.Source -Scope Script\n      }\n    }\n  }\n}\n\n# other stuff\n$env:EDITOR = 'vim'\n";
-        let result = remove_lean_ctx_block_ps(input);
+        let result = remove_lean_ctx_block(input);
+        let later = input.replace(
+            "if (-not $env:LEAN_CTX_ACTIVE) {",
+            "if (-not $env:LEAN_CTX_ACTIVE -and -not $env:LEAN_CTX_DISABLED) {",
+        );
+        assert_eq!(remove_lean_ctx_block(&later), result);
         assert!(
             !result.contains("lean-ctx shell hook"),
             "block should be removed"
@@ -1215,13 +1341,55 @@ lean-ctx-mode() {{
         );
     }
 
+    /// The Windows half of `wrappers_run_raw_only_when_lean_ctx_cannot_start`,
+    /// plus the raw helper: runs the hook in a real PowerShell (CI's Windows and
+    /// Linux images ship `pwsh`); without one there is nothing to run it in.
     #[test]
-    fn test_powershell_hook_contains_pipe_guard() {
-        let hook = "function _lc { if ($env:LEAN_CTX_DISABLED -or [Console]::IsOutputRedirected) { & @args; return } }";
-        assert!(
-            hook.contains("IsOutputRedirected"),
-            "PowerShell hook must contain pipe guard ([Console]::IsOutputRedirected)"
+    fn powershell_hook_runs_raw_only_when_lean_ctx_cannot_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |name: &str, text: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, text).unwrap();
+            path.to_string_lossy().into_owned()
+        };
+        // Stand-ins for lean-ctx: one starts and blocks (126), one never starts.
+        let blocks = write(
+            "blocks.ps1",
+            "if ($args[0] -eq '--version') { exit 0 }\n\"wrapped raw=$env:LEAN_CTX_RAW $args\"\nexit 126\n",
         );
+        let dead = write("dead.ps1", "exit 126\n");
+        let run = |binary: &str, command: &str| {
+            let hook = generate_hook_powershell(binary);
+            assert!(hook.contains("[Console]::IsOutputRedirected"));
+            // The test reads stdout through a pipe, where the hook steps aside.
+            let hook = hook.replace("[Console]::IsOutputRedirected", "$false");
+            let script = write("run.ps1", &format!("{hook}\n{command}\n"));
+            let mut pwsh = std::process::Command::new("pwsh");
+            pwsh.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", &script])
+                .env("LEAN_CTX_SHELL_ACTIVATION", "always")
+                .env("POWERSHELL_TELEMETRY_OPTOUT", "1");
+            for name in ["ACTIVE", "DISABLED", "NO_HOOK", "RAW"] {
+                pwsh.env_remove(format!("LEAN_CTX_{name}"));
+            }
+            let out = pwsh.output().ok()?;
+            Some(String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n"))
+        };
+
+        let Some(blocked) = run(&blocks, "_lc git --version; \"rc=$LASTEXITCODE\"") else {
+            return;
+        };
+        assert_eq!(blocked, "wrapped raw= -c git --version\nrc=126\n");
+        let started_raw = run(&dead, "_lc git --version; \"rc=$LASTEXITCODE\"").unwrap();
+        assert!(
+            started_raw.starts_with("git version") && started_raw.ends_with("rc=0\n"),
+            "{started_raw}"
+        );
+        let raw = run(
+            &blocks,
+            "lean-ctx-raw _lc git --version; \"left=[$env:LEAN_CTX_RAW]\"",
+        )
+        .unwrap();
+        assert_eq!(raw, "wrapped raw=1 -c git --version\nleft=[]\n");
     }
 
     #[test]
@@ -1381,6 +1549,37 @@ export EDITOR=vim
             Some(v) => lean_ctx::test_env::set_var("HOME", v),
             None => lean_ctx::test_env::remove_var("HOME"),
         }
+    }
+
+    /// An rc file that was not UTF-8 read as empty and was replaced, and the
+    /// user's own `.lean-ctx.bak` next to it was overwritten.
+    #[cfg(unix)]
+    #[test]
+    fn rc_edit_keeps_unreadable_files_links_and_foreign_backups() {
+        let _iso = lean_ctx::core::data_dir::isolated_data_dir();
+        let home = tempfile::tempdir().unwrap();
+        let _home = lean_ctx::test_env::EnvVarGuard::set("HOME", home.path().to_str().unwrap());
+        let line = source_line_posix("zsh");
+
+        let latin1 = home.path().join(".bashrc");
+        std::fs::write(&latin1, b"# f\xfcr mich\n").unwrap();
+        upsert_source_line(&latin1, &line);
+        assert_eq!(std::fs::read(&latin1).unwrap(), b"# f\xfcr mich\n");
+
+        let dotfile = home.path().join("dotfiles/zshrc");
+        std::fs::create_dir_all(dotfile.parent().unwrap()).unwrap();
+        std::fs::write(&dotfile, "export A=1\n").unwrap();
+        let rc = home.path().join(".zshrc");
+        std::os::unix::fs::symlink(&dotfile, &rc).unwrap();
+        let theirs = home.path().join(".zshrc.lean-ctx.bak");
+        std::fs::write(&theirs, "mine").unwrap();
+        upsert_source_line(&rc, &line);
+        assert!(rc.symlink_metadata().unwrap().file_type().is_symlink());
+        assert_eq!(
+            std::fs::read_to_string(&dotfile).unwrap(),
+            format!("export A=1\n{line}")
+        );
+        assert_eq!(std::fs::read_to_string(&theirs).unwrap(), "mine");
     }
 
     #[test]

@@ -91,6 +91,19 @@ struct PreparedFile {
     chunks: Vec<PreparedChunk>,
 }
 
+/// What the per-file work of a parallel build found.
+enum Prepared {
+    File(PreparedFile),
+    /// Part of the corpus, but not indexed (`SKIPPED_FILE_PREFIX`).
+    Skipped {
+        rel: String,
+        stamp: u64,
+        failed_reads: u64,
+    },
+    /// Not looked at to the end: the guardian asked the build to stop.
+    Stopped,
+}
+
 /// Between-batch guardian check for the parallel paths (#685). Returns `true`
 /// when the build must stop now — either the guardian requested an abort
 /// (Hard/Critical RSS) or soft pressure is on. Logs once with the position so
@@ -146,62 +159,35 @@ fn prepare_chunk(mut chunk: CodeChunk) -> PreparedChunk {
 }
 
 /// Pure, thread-safe per-file work: resolve content (binary / hint / cache /
-/// disk), extract + sort chunks, then prepare each. Returns `None` for files the
-/// sequential build would `continue` past (missing, oversized, unreadable, or
-/// empty after extraction) — keeping the two paths in lock-step.
+/// disk), extract + sort chunks, then prepare each. A file the sequential build
+/// would record as skipped (missing, oversized, unreadable, not admitted or
+/// minified) is `Skipped` — keeping the two paths in lock-step.
 fn prepare_file(
     root: &Path,
     rel: &str,
     content_hint: &HashMap<String, String>,
     admission: &StoreAdmission,
-) -> Option<PreparedFile> {
+) -> Prepared {
     if crate::core::memory_guard::abort_requested() {
-        return None;
+        return Prepared::Stopped;
     }
     let abs = root.join(rel);
-    let state = IndexedFileState::from_path(&abs)?;
-    if state.size_bytes > MAX_FILE_SIZE_BYTES {
-        return None;
-    }
-
-    let cache_state = crate::core::content_cache::FileState {
-        mtime_ms: state.mtime_ms,
-        size_bytes: state.size_bytes,
+    let (state, stamp) = super::file_stamp(&abs);
+    let skipped = |failed_reads| Prepared::Skipped {
+        rel: rel.to_string(),
+        stamp,
+        failed_reads,
     };
-    let content: std::borrow::Cow<'_, str> = if crate::core::extractors::is_binary_document(&abs) {
-        // Binary document (PDF, …): extract clean text from raw bytes. Skipped if
-        // extraction yields nothing. Never populates the UTF-8 content cache.
-        match std::fs::read(&abs) {
-            Ok(bytes) => {
-                let text = crate::core::extractors::extract(&abs, &bytes).text;
-                if text.is_empty() {
-                    return None;
-                }
-                // Derived store: only admitted text, never restricted (E3).
-                std::borrow::Cow::Owned(admission.admit(&text, &abs, None)?)
-            }
-            Err(_) => return None,
-        }
-    } else if let Some(cached) = content_hint.get(rel) {
-        std::borrow::Cow::Owned(admission.admit(cached, &abs, None)?)
-    } else if let Some(arc) = crate::core::content_cache::get(&abs, cache_state) {
-        // The shared cache only ever holds admitted text.
-        crate::core::cache::record_search_content_read(true);
-        std::borrow::Cow::Owned(arc.to_string())
-    } else {
-        crate::core::cache::record_search_content_read(false);
-        let c = admission.read(&abs)?;
-        crate::core::content_cache::insert(
-            &abs,
-            cache_state,
-            std::sync::Arc::from(c.as_str()),
-            admission,
-        );
-        std::borrow::Cow::Owned(c)
+    let Some(state) = state.filter(|state| state.size_bytes <= MAX_FILE_SIZE_BYTES) else {
+        return skipped(0);
+    };
+    let content = match admitted_content(&abs, rel, state, content_hint, admission) {
+        Ok(content) => content,
+        Err(why) => return skipped(why.failed_reads()),
     };
 
     if crate::core::memory_guard::abort_requested() {
-        return None;
+        return Prepared::Stopped;
     }
 
     // #1739: bundled/minified payloads explode the chunker (one chunk per
@@ -209,7 +195,7 @@ fn prepare_file(
     // point in all three build paths so parallel stays identical to sequential.
     if looks_minified(&content) {
         tracing::debug!("[bm25: skipping minified payload {rel}]");
-        return None;
+        return skipped(0);
     }
 
     let mut chunks = crate::core::derivation_cache::chunks(rel, &content);
@@ -220,11 +206,48 @@ fn prepare_file(
             .then_with(|| a.symbol_name.cmp(&b.symbol_name))
     });
 
-    Some(PreparedFile {
+    Prepared::File(PreparedFile {
         rel: rel.to_string(),
         state,
         chunks: chunks.into_iter().map(prepare_chunk).collect(),
     })
+}
+
+/// The admitted text of `abs` for [`prepare_file`], or why there is none.
+fn admitted_content(
+    abs: &Path,
+    rel: &str,
+    state: IndexedFileState,
+    content_hint: &HashMap<String, String>,
+    admission: &StoreAdmission,
+) -> Result<String, super::NoText> {
+    let cache_state = crate::core::content_cache::FileState {
+        mtime_ms: state.mtime_ms,
+        size_bytes: state.size_bytes,
+    };
+    if crate::core::extractors::is_binary_document(abs) {
+        // Extracted text never enters the UTF-8 content cache.
+        return super::read_admitted(abs, admission);
+    }
+    if let Some(cached) = content_hint.get(rel) {
+        return admission
+            .admit(cached, abs, None)
+            .ok_or(super::NoText::Refused);
+    }
+    if let Some(arc) = crate::core::content_cache::get(abs, cache_state) {
+        // The shared cache only ever holds admitted text.
+        crate::core::cache::record_search_content_read(true);
+        return Ok(arc.to_string());
+    }
+    crate::core::cache::record_search_content_read(false);
+    let content = super::read_admitted(abs, admission)?;
+    crate::core::content_cache::insert(
+        abs,
+        cache_state,
+        std::sync::Arc::from(content.as_str()),
+        admission,
+    );
+    Ok(content)
 }
 
 /// Per-file work for the incremental rebuild, mirroring the sequential branch:
@@ -240,20 +263,29 @@ fn prepare_incremental_file(
     old_by_file: &HashMap<String, Vec<ReusedChunk>>,
     content_hint: &HashMap<String, String>,
     rel: &str,
+    read_again: bool,
     admission: &StoreAdmission,
-) -> Option<PreparedFile> {
+) -> Prepared {
     if crate::core::memory_guard::abort_requested() {
-        return None;
+        return Prepared::Stopped;
     }
-    let abs = root.join(rel);
-    let state = IndexedFileState::from_path(&abs)?;
+    let (state, stamp) = super::file_stamp(&root.join(rel));
+    let before = prev.failed_reads(rel, stamp);
+    let settled = before.is_some_and(|failed| failed == 0 || !read_again);
+    let Some(state) = state.filter(|_| !settled) else {
+        return Prepared::Skipped {
+            rel: rel.to_string(),
+            stamp,
+            failed_reads: before.unwrap_or(0),
+        };
+    };
 
     let unchanged = prev.files.get(rel).is_some_and(|old| *old == state);
     if unchanged
         && let Some(chunks) = old_by_file.get(rel)
         && chunks.first().is_some_and(|c| !c.chunk.content.is_empty())
     {
-        return Some(PreparedFile {
+        return Prepared::File(PreparedFile {
             rel: rel.to_string(),
             state,
             chunks: chunks.iter().map(ReusedChunk::prepared).collect(),
@@ -264,7 +296,13 @@ fn prepare_incremental_file(
     // resolution live in `prepare_file`; for a changed file the resident content
     // cache fails its (mtime, size) validation and falls through to a fresh disk
     // read, so the bytes match the sequential path's direct read.
-    prepare_file(root, rel, content_hint, admission)
+    let mut prepared = prepare_file(root, rel, content_hint, admission);
+    if let Prepared::Skipped { failed_reads, .. } = &mut prepared
+        && *failed_reads > 0
+    {
+        *failed_reads += before.unwrap_or(0);
+    }
+    prepared
 }
 
 impl BM25Index {
@@ -306,15 +344,13 @@ impl BM25Index {
             let batch_end = (files_done + adaptive_size).min(files.len());
             // The workers admit on the call's behalf (pz21 §1.5 4a).
             let carried = crate::core::context_admission::capture::carry();
-            let prepared: Vec<Option<PreparedFile>> = files[files_done..batch_end]
+            let prepared: Vec<Prepared> = files[files_done..batch_end]
                 .par_iter()
                 .map(|rel| carried.enter(|| prepare_file(root, rel, content_hint, admission)))
                 .collect();
-            for pf in prepared.into_iter().flatten() {
-                for pc in pf.chunks {
-                    index.add_prepared(pc);
-                }
-                index.files.insert(pf.rel, pf.state);
+            index.merge_prepared(prepared);
+            if index.build_stopped {
+                break;
             }
             files_done = batch_end;
             crate::core::index_progress::report_bm25(&root_key, files_done as u64, total);
@@ -342,6 +378,7 @@ impl BM25Index {
         // No per-build content hint for a rebuild; `prepare_file` falls back to the
         // resident content cache (validated) then disk.
         let empty_hint: HashMap<String, String> = HashMap::new();
+        let read_again = super::failed_reads_are_due(root);
 
         let mut index = Self::new();
         let root_key = root.to_string_lossy().to_string();
@@ -357,7 +394,7 @@ impl BM25Index {
             let batch_end = (files_done + batch_size).min(files.len());
             // The workers admit on the call's behalf (pz21 §1.5 4a).
             let carried = crate::core::context_admission::capture::carry();
-            let prepared: Vec<Option<PreparedFile>> = files[files_done..batch_end]
+            let prepared: Vec<Prepared> = files[files_done..batch_end]
                 .par_iter()
                 .map(|rel| {
                     carried.enter(|| {
@@ -367,16 +404,15 @@ impl BM25Index {
                             old_by_file,
                             &empty_hint,
                             rel,
+                            read_again,
                             admission,
                         )
                     })
                 })
                 .collect();
-            for pf in prepared.into_iter().flatten() {
-                for pc in pf.chunks {
-                    index.add_prepared(pc);
-                }
-                index.files.insert(pf.rel, pf.state);
+            index.merge_prepared(prepared);
+            if index.build_stopped {
+                break;
             }
             files_done = batch_end;
             crate::core::index_progress::report_bm25(&root_key, files_done as u64, total);
@@ -419,12 +455,11 @@ impl BM25Index {
             }
 
             let abs = root.join(rel);
-            let Some(state) = IndexedFileState::from_path(&abs) else {
+            let (state, stamp) = super::file_stamp(&abs);
+            let Some(state) = state.filter(|state| state.size_bytes <= MAX_FILE_SIZE_BYTES) else {
+                index.record_skipped(rel, stamp, 0);
                 continue;
             };
-            if state.size_bytes > MAX_FILE_SIZE_BYTES {
-                continue;
-            }
 
             // Content sources, cheapest first: an explicit per-build hint, then
             // the shared resident content cache (populated by the search-index
@@ -435,19 +470,18 @@ impl BM25Index {
                 size_bytes: state.size_bytes,
             };
             let content = if crate::core::extractors::is_binary_document(&abs) {
-                let admitted = std::fs::read(&abs).ok().and_then(|bytes| {
-                    let text = crate::core::extractors::extract(&abs, &bytes).text;
-                    (!text.is_empty()).then_some(text)
-                });
-                // Derived store: only admitted text, never restricted (E3).
-                let Some(text) = admitted.and_then(|text| admission.admit(&text, &abs, None))
-                else {
-                    continue;
+                let text = match super::read_admitted(&abs, admission) {
+                    Ok(text) => text,
+                    Err(why) => {
+                        index.record_skipped(rel, stamp, why.failed_reads());
+                        continue;
+                    }
                 };
                 std::borrow::Cow::Owned(text)
             } else if let Some(cached) = content_hint.get(rel) {
                 cache_hits += 1;
                 let Some(text) = admission.admit(cached, &abs, None) else {
+                    index.record_skipped(rel, stamp, 0);
                     continue;
                 };
                 std::borrow::Cow::Owned(text)
@@ -458,8 +492,12 @@ impl BM25Index {
                 std::borrow::Cow::Owned(arc.to_string())
             } else {
                 crate::core::cache::record_search_content_read(false);
-                let Some(c) = admission.read(&abs) else {
-                    continue;
+                let c = match super::read_admitted(&abs, admission) {
+                    Ok(text) => text,
+                    Err(why) => {
+                        index.record_skipped(rel, stamp, why.failed_reads());
+                        continue;
+                    }
                 };
                 crate::core::content_cache::insert(
                     &abs,
@@ -473,6 +511,7 @@ impl BM25Index {
             // #1739: see `prepare_file` — same predicate, same position.
             if looks_minified(&content) {
                 tracing::debug!("[bm25: skipping minified payload {rel}]");
+                index.record_skipped(rel, stamp, 0);
                 continue;
             }
 
@@ -498,6 +537,27 @@ impl BM25Index {
 
         index.finalize();
         index
+    }
+
+    /// Merge one batch in file order. A file the guardian stopped makes the
+    /// whole build a stopped one.
+    fn merge_prepared(&mut self, batch: Vec<Prepared>) {
+        for outcome in batch {
+            match outcome {
+                Prepared::File(file) => {
+                    for chunk in file.chunks {
+                        self.add_prepared(chunk);
+                    }
+                    self.files.insert(file.rel, file.state);
+                }
+                Prepared::Skipped {
+                    rel,
+                    stamp,
+                    failed_reads,
+                } => self.record_skipped(&rel, stamp, failed_reads),
+                Prepared::Stopped => self.build_stopped = true,
+            }
+        }
     }
 
     /// Merge a [`PreparedChunk`] into the index. Replays [`Self::add_chunk`]'s

@@ -271,6 +271,13 @@ pub(super) fn has_untrusted_key_query(uri: &Uri) -> bool {
     })
 }
 
+/// Drop every header that authenticates a request at a provider.
+pub(super) fn strip_credential_headers(headers: &mut HeaderMap) {
+    for h in ["authorization", "x-api-key", "api-key", "x-goog-api-key"] {
+        headers.remove(h);
+    }
+}
+
 /// Replace every caller credential header with the gateway-held key from the
 /// entry's `api_key_env`, in the header dialect of the provider's shape. A
 /// configured-but-missing env var is a deployment error and must surface
@@ -297,9 +304,7 @@ pub(super) fn inject_gateway_credential(
 
     // The caller authenticated against the gateway (Bearer token); none of its
     // credential headers may leak upstream.
-    for h in ["authorization", "x-api-key", "api-key", "x-goog-api-key"] {
-        headers.remove(h);
-    }
+    strip_credential_headers(headers);
 
     let value = |v: String| {
         HeaderValue::from_str(&v).map_err(|_| {

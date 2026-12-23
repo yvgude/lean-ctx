@@ -181,6 +181,7 @@ All `std::sync::Mutex` unless noted otherwise.
 | L154 | `ORPHANS` (request ledger) | `core/request_ledger.rs:164` | `Mutex<BTreeMap<u64, OrphanedHandler>>` | Handler threads a call stopped waiting for and that are still running (#2279), by orphan id. `HandlerWait::drop` inserts and `HandlerRun::drop` removes an entry while holding that handler's own state mutex (per handler, not static; always taken first); `snapshot` copies the count and the oldest entry after releasing `LEDGER` (L144). Takes no other lock and does no I/O while held; leaf lock. Poison is recovered |
 | L155 | `CHECKED` (vault pages refresh) | `core/providers/vault_pages/index.rs:67` | `Mutex<HashMap<String, Instant>>` | When each project root last started a background vault-pages index pass; `refresh_index_if_due` checks the interval and claims the slot before the pass is spawned, so concurrent calls start one pass. Held only to look up and insert one entry; the config is loaded and the pass spawned after releasing it; takes no other lock and does no I/O while held; leaf lock. Poison is recovered (`PoisonError::into_inner`) |
 | L156 | `VECTORS` (query vectors) | `core/embeddings/query_vectors.rs:21` | `Mutex<Option<LruCache<(String, String), Vec<f32>>>>` | Embedded query vectors by (model, exact query text), at most 256, so a repeated semantic search skips the query embedding. `get` and `put` hold it only for one lookup or insert; no other lock is taken under it and embedding runs outside it. Poison is recovered. |
+| L157 | `PAUSES` (index build backoff) | `core/build_backoff.rs:32` | `Mutex<Option<HashMap<(IndexKind, PathBuf), Pause>>>` | The pause before the next build of an index whose last build stopped early, per index kind and project root. `may_build`, `stopped` and `completed` hold it only for one lookup or update. May be taken while the index persist lock is held; takes no other lock and does no I/O while held. |
 
 ### CLI cache transaction file lock
 
@@ -229,11 +230,9 @@ file that an older process may still open would split mutual exclusion.
 It is **not** a universal config-write authority, and should not be described
 as one:
 
-- `core::tool_profiles` and `core::update_scheduler` mutate the global config
-  via `load_toml_document` → `write_toml_document`. They read **unlocked** and
-  take the lock only for the write, so they remain vulnerable to the same
-  read-modify-write race. Out of LR-TEL-01 scope; fixing them means moving
-  them onto a guard.
+- `config_io::edit_toml_document` (`core::tool_profiles`,
+  `core::update_scheduler`, the setup wizard) holds the guard across read, edit
+  and write; its closure must be in-memory only, like the update closures below.
 - The same `write_atomic_with_backup` writer backs many **non-config** files
   (editor configs, ledgers, skills, hook files), each getting its own lock file
   under `<data dir>/locks/`.

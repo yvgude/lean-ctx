@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-use super::super::{
-    mcp_server_quiet_mode, resolve_binary_path, resolve_hook_command_binary, write_file,
+use super::super::support::upsert_named_json_server;
+use super::super::{mcp_server_quiet_mode, resolve_binary_path, resolve_hook_command_binary};
+use super::gemini::merge_gemini_settings_hooks;
+use super::shared::{
+    read_agent_json_config, read_agent_text_config, report_unreadable_agent_config,
+    write_agent_config, write_agent_json_config,
 };
 
 pub(crate) fn install_antigravity_hook() {
@@ -38,157 +42,73 @@ fn install_antigravity_mcp_config(home: &std::path::Path, subdir: &str) {
     let binary = resolve_binary_path();
     let config_path = home.join(".gemini").join(subdir).join("mcp_config.json");
 
-    if let Some(parent) = config_path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-
-    let existing = if config_path.exists() {
-        std::fs::read_to_string(&config_path).unwrap_or_default()
+    let label = if subdir == "antigravity-cli" {
+        "Antigravity CLI"
     } else {
-        String::new()
+        "Antigravity"
     };
-
-    let already_configured = existing.contains("lean-ctx");
-    if already_configured {
-        if !mcp_server_quiet_mode() {
-            let label = if subdir == "antigravity-cli" {
-                "Antigravity CLI"
-            } else {
-                "Antigravity"
-            };
-            eprintln!(
-                "{label} MCP: lean-ctx already configured at {}",
-                config_path.display()
-            );
-        }
-        return;
-    }
-
-    let config = serde_json::json!({
-        "mcpServers": {
-            "lean-ctx": {
-                "command": binary
-            }
-        }
-    });
-
-    if existing.is_empty() || existing.trim() == "{}" || existing.contains("\"mcpServers\": {}") {
-        write_file(
-            &config_path,
-            &serde_json::to_string_pretty(&config).unwrap_or_default(),
-        );
-    } else if let Ok(mut existing_json) = lean_ctx::core::jsonc::parse_jsonc(&existing)
-        && let Some(obj) = existing_json.as_object_mut()
-    {
-        let servers = obj
-            .entry("mcpServers")
-            .or_insert_with(|| serde_json::json!({}));
-        if let Some(servers_obj) = servers.as_object_mut() {
-            servers_obj.insert(
-                "lean-ctx".to_string(),
-                serde_json::json!({ "command": binary }),
-            );
-        }
-        write_file(
-            &config_path,
-            &serde_json::to_string_pretty(&existing_json).unwrap_or_default(),
-        );
-    }
-
-    if !mcp_server_quiet_mode() {
-        eprintln!(
+    let entry = serde_json::json!({ "command": binary });
+    match upsert_named_json_server(&config_path, subdir, "mcpServers", entry) {
+        Ok(_) if mcp_server_quiet_mode() => {}
+        Ok(true) => eprintln!(
             "Installed Antigravity MCP config at {}",
             config_path.display()
-        );
+        ),
+        Ok(false) => eprintln!(
+            "{label} MCP: lean-ctx already configured at {}",
+            config_path.display()
+        ),
+        Err(error) => report_unreadable_agent_config(label, &error),
     }
 }
 
 fn install_antigravity_gemini_hooks(home: &std::path::Path) {
-    let binary = resolve_hook_command_binary();
-    let rewrite_cmd = crate::hooks::hook_shell_command(&binary, "rewrite");
-    let redirect_cmd = crate::hooks::hook_shell_command(&binary, "redirect");
-    let observe_cmd = crate::hooks::hook_shell_command(&binary, "observe");
-
     let settings_path = home.join(".gemini").join("settings.json");
-    let settings_content = if settings_path.exists() {
-        std::fs::read_to_string(&settings_path).unwrap_or_default()
-    } else {
-        String::new()
+    let settings_content = match read_agent_text_config(&settings_path) {
+        Ok(content) => content,
+        Err(error) => {
+            report_unreadable_agent_config("Antigravity", &error);
+            return;
+        }
     };
 
     let has_hooks = settings_content.contains("hook rewrite")
         && settings_content.contains("hook redirect")
         && settings_content.contains("\"matcher\"");
-    let has_observe = settings_content.contains("hook observe")
-        && !crate::hooks::content_has_split_hook_command(&settings_content);
+    let has_split_hook = crate::hooks::content_has_split_hook_command(&settings_content);
+    let has_observe = settings_content.contains("hook observe") && !has_split_hook;
 
     // The shared file carries Gemini CLI's governor hooks; never replace them.
     if (has_hooks && has_observe) || super::governor_hosts::is_installed("gemini", home) {
         return;
     }
 
-    let hook_config = serde_json::json!({
-        "hooks": {
-            "BeforeTool": [
-                {
-                    "matcher": "shell|execute_command|run_shell_command|run_command",
-                    "hooks": [{
-                        "type": "command",
-                        "command": rewrite_cmd
-                    }]
-                },
-                {
-                    "matcher": "read_file|view_file|read_many_files|grep|grep_search|search|list_dir",
-                    "hooks": [{
-                        "type": "command",
-                        "command": redirect_cmd
-                    }]
-                }
-            ],
-            "AfterTool": [
-                {
-                    "matcher": ".*",
-                    "hooks": [{
-                        "type": "command",
-                        "command": observe_cmd
-                    }]
-                }
-            ]
-        }
-    });
-
-    if settings_content.is_empty() {
-        write_file(
-            &settings_path,
-            &serde_json::to_string_pretty(&hook_config).unwrap_or_default(),
-        );
-    } else if let Ok(mut existing) = lean_ctx::core::jsonc::parse_jsonc(&settings_content)
-        && let Some(obj) = existing.as_object_mut()
-    {
-        if has_hooks && !has_observe {
-            let hooks = obj
-                .entry("hooks".to_string())
-                .or_insert_with(|| serde_json::json!({}));
-            if let Some(hooks_obj) = hooks.as_object_mut() {
-                hooks_obj.insert(
-                    "AfterTool".to_string(),
-                    hook_config["hooks"]["AfterTool"].clone(),
-                );
-            }
-        } else {
-            obj.insert("hooks".to_string(), hook_config["hooks"].clone());
-        }
-        write_file(
-            &settings_path,
-            &serde_json::to_string_pretty(&existing).unwrap_or_default(),
-        );
-    }
-
-    if !mcp_server_quiet_mode() {
-        eprintln!(
+    let observe = ("AfterTool", ".*", "observe");
+    let all = [
+        (
+            "BeforeTool",
+            "shell|execute_command|run_shell_command|run_command",
+            "rewrite",
+        ),
+        (
+            "BeforeTool",
+            "read_file|view_file|read_many_files|grep|grep_search|search|list_dir",
+            "redirect",
+        ),
+        observe,
+    ];
+    let entries: &[_] = if has_hooks && !has_split_hook {
+        &[observe]
+    } else {
+        &all
+    };
+    match merge_gemini_settings_hooks(&settings_path, "antigravity", entries) {
+        Ok(()) if !mcp_server_quiet_mode() => eprintln!(
             "Installed Gemini/Antigravity hooks at {}",
             settings_path.parent().unwrap_or(&settings_path).display()
-        );
+        ),
+        Ok(()) => {}
+        Err(error) => report_unreadable_agent_config("Antigravity", &error),
     }
 }
 
@@ -258,16 +178,33 @@ fn install_antigravity_cli_hooks(home: &std::path::Path) {
 /// server definition) is not written. An existing one is left untouched: the
 /// user manages MCP wiring by hand.
 fn install_antigravity_cli_hooks_with(home: &std::path::Path, register_mcp: bool) {
+    match write_antigravity_plugin(home, register_mcp) {
+        Ok(plugin_dir) if !mcp_server_quiet_mode() => eprintln!(
+            "Installed Antigravity CLI plugin at {}",
+            plugin_dir.display()
+        ),
+        Ok(_) => {}
+        Err(error) => report_unreadable_agent_config("Antigravity CLI", &error),
+    }
+}
+
+fn write_antigravity_plugin(
+    home: &std::path::Path,
+    register_mcp: bool,
+) -> Result<std::path::PathBuf, String> {
+    // The files in the plugin directory are lean-ctx's own.
+    let write_json = |path: &std::path::Path, value: &serde_json::Value| {
+        write_agent_config(
+            path,
+            &read_agent_text_config(path)?,
+            &serde_json::to_string_pretty(value).unwrap_or_default(),
+        )
+    };
     let binary = resolve_hook_command_binary();
     let observe_cmd = crate::hooks::hook_shell_command(&binary, "observe");
 
     let plugin_dir = antigravity_cli_plugin_dir(home);
     let hooks_dir = plugin_dir.join("hooks");
-    if let Err(e) = std::fs::create_dir_all(&hooks_dir) {
-        tracing::error!("Cannot create Antigravity CLI plugin dir: {e}");
-        return;
-    }
-
     let manifest = serde_json::json!({
         "name": "lean-ctx",
         "version": env!("CARGO_PKG_VERSION"),
@@ -275,10 +212,7 @@ fn install_antigravity_cli_hooks_with(home: &std::path::Path, register_mcp: bool
             "lean-ctx context engineering — session telemetry hooks; token \
              compression is provided by the lean-ctx MCP tools (ctx_*).",
     });
-    write_file(
-        &plugin_dir.join("plugin.json"),
-        &serde_json::to_string_pretty(&manifest).unwrap_or_default(),
-    );
+    write_json(&plugin_dir.join("plugin.json"), &manifest)?;
 
     // Self-contained, spec-"compliant" bundle: ship the MCP definition inside the
     // plugin so `agy` exposes the `ctx_*` tools and the plugin stays portable.
@@ -287,10 +221,7 @@ fn install_antigravity_cli_hooks_with(home: &std::path::Path, register_mcp: bool
         let mcp_config = serde_json::json!({
             "mcpServers": { "lean-ctx": { "command": binary } }
         });
-        write_file(
-            &plugin_dir.join("mcp_config.json"),
-            &serde_json::to_string_pretty(&mcp_config).unwrap_or_default(),
-        );
+        write_json(&plugin_dir.join("mcp_config.json"), &mcp_config)?;
     }
 
     // observe-only: agy ignores PreToolUse input rewriting, so the rewrite /
@@ -307,19 +238,10 @@ fn install_antigravity_cli_hooks_with(home: &std::path::Path, register_mcp: bool
         );
     }
     let hooks = serde_json::json!({ "hooks": serde_json::Value::Object(hook_map) });
-    write_file(
-        &hooks_dir.join("hooks.json"),
-        &serde_json::to_string_pretty(&hooks).unwrap_or_default(),
-    );
+    write_json(&hooks_dir.join("hooks.json"), &hooks)?;
 
-    register_antigravity_plugin(&antigravity_cli_config_dir(home));
-
-    if !mcp_server_quiet_mode() {
-        eprintln!(
-            "Installed Antigravity CLI plugin at {}",
-            plugin_dir.display()
-        );
-    }
+    register_antigravity_plugin(&antigravity_cli_config_dir(home))?;
+    Ok(plugin_dir)
 }
 
 /// Register the lean-ctx plugin in `~/.gemini/config/import_manifest.json`,
@@ -327,17 +249,14 @@ fn install_antigravity_cli_hooks_with(home: &std::path::Path, register_mcp: bool
 /// `lean-ctx` entry (or a `null`/missing `imports`, which `agy plugin uninstall`
 /// leaves behind) is handled without duplicating the entry or clobbering other
 /// users' imports.
-fn register_antigravity_plugin(config_dir: &std::path::Path) {
+fn register_antigravity_plugin(config_dir: &std::path::Path) -> Result<(), String> {
     let manifest_path = config_dir.join("import_manifest.json");
 
-    let mut json = std::fs::read_to_string(&manifest_path)
-        .ok()
-        .and_then(|s| lean_ctx::core::jsonc::parse_jsonc(&s).ok())
-        .filter(serde_json::Value::is_object)
-        .unwrap_or_else(|| serde_json::json!({ "imports": [] }));
+    let before = read_agent_json_config(&manifest_path, "antigravity-cli")?;
+    let mut json = before.clone();
 
     let Some(obj) = json.as_object_mut() else {
-        return;
+        return Ok(());
     };
     let entry = obj
         .entry("imports".to_string())
@@ -347,13 +266,13 @@ fn register_antigravity_plugin(config_dir: &std::path::Path) {
         *entry = serde_json::json!([]);
     }
     let Some(arr) = entry.as_array_mut() else {
-        return;
+        return Ok(());
     };
     let already = arr
         .iter()
         .any(|e| e.get("name").and_then(|n| n.as_str()) == Some("lean-ctx"));
     if already {
-        return;
+        return Ok(());
     }
     let now = lean_ctx_time::UtcDateTime::now()
         .format("%Y-%m-%dT%H:%M:%SZ")
@@ -364,10 +283,7 @@ fn register_antigravity_plugin(config_dir: &std::path::Path) {
         "importedAt": now,
         "components": ["installed"],
     }));
-    write_file(
-        &manifest_path,
-        &serde_json::to_string_pretty(&json).unwrap_or_default(),
-    );
+    write_agent_json_config(&manifest_path, "antigravity-cli", &before, &json).map(|_| ())
 }
 
 /// Remove the lean-ctx plugin directory and its `import_manifest.json` entry from
@@ -389,11 +305,14 @@ pub fn uninstall_antigravity_cli_plugin(home: &std::path::Path) -> bool {
         let before = arr.len();
         arr.retain(|e| e.get("name").and_then(|n| n.as_str()) != Some("lean-ctx"));
         if arr.len() != before {
-            changed = true;
-            let _ = std::fs::write(
+            match write_agent_config(
                 &manifest_path,
-                serde_json::to_string_pretty(&json).unwrap_or_default(),
-            );
+                &content,
+                &serde_json::to_string_pretty(&json).unwrap_or_default(),
+            ) {
+                Ok(_) => changed = true,
+                Err(error) => report_unreadable_agent_config("Antigravity CLI", &error),
+            }
         }
     }
     changed
@@ -531,7 +450,7 @@ mod tests {
         )
         .unwrap();
 
-        register_antigravity_plugin(&config_dir);
+        register_antigravity_plugin(&config_dir).unwrap();
 
         let v = read_json(&config_dir.join("import_manifest.json"));
         let arr = v["imports"]
@@ -552,7 +471,7 @@ mod tests {
         )
         .unwrap();
 
-        register_antigravity_plugin(&config_dir);
+        register_antigravity_plugin(&config_dir).unwrap();
 
         let v = read_json(&config_dir.join("import_manifest.json"));
         let arr = v["imports"].as_array().unwrap();

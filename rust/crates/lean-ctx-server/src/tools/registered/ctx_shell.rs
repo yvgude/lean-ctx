@@ -267,17 +267,36 @@ impl McpTool for CtxShellTool {
         // #842: a bare `cat <file>` is better served by ctx_read — it delivers
         // content inline instead of firewalling/archiving the output, avoiding
         // a mandatory ctx_expand round-trip for agents with cat-muscle-memory.
-        if let Some(read_path) = detect_bare_cat_file(&command)
+        // Only a regular file the read delivers or withholds is answered here:
+        // a refusal by policy must not become a plain `cat` of the same file.
+        // Everything else (missing file, directory, no permission, binary,
+        // symlink) runs as the real `cat`, whose error and exit status are the
+        // answer.
+        if let Some(read_path) = cat_redirect_target(args, &command, resolved_cwd.as_ref())
             && let Some(cache_lock) = ctx.cache.as_ref()
             && let Some(mut cache) = crate::server::bounded_lock::write(cache_lock, "cat_redirect")
-        {
-            let result = crate::tools::ctx_read::handle_with_task_resolved(
+            && let result = crate::tools::ctx_read::handle_with_task_resolved(
                 &mut cache,
                 &read_path,
                 "full",
                 crate::tools::CrpMode::Off,
                 None,
-            );
+            )
+            && let withheld = is_withheld_read(&result.resolved_mode, &result.content)
+            && (withheld || result.resolved_mode != "error")
+        {
+            if withheld {
+                return Ok(ToolOutput {
+                    text: result.content,
+                    original_tokens: 0,
+                    saved_tokens: 0,
+                    mode: Some("cat-redirect".to_string()),
+                    path: Some(read_path),
+                    changed: false,
+                    shell_outcome: Some(ShellOutcome::Blocked),
+                    content_blocks: None,
+                });
+            }
             let note = format!(
                 "\n[ctx_shell: bare `cat` redirected to ctx_read for inline delivery. \
                          Use ctx_read(path=\"{read_path}\") directly next time.]"
@@ -573,7 +592,7 @@ impl McpTool for CtxShellTool {
                         original,
                         sent,
                     ) {
-                    lean_ctx::shell::save_tee(command_for_store, output_for_store)
+                    lean_ctx::shell::save_tee(command_for_store, std::path::Path::new(&cwd_clone), output_for_store)
                         .map(|p| {
                             if lean_ctx::core::protected_store::enforce_protected_store_path(std::path::Path::new(&p)).is_err() {
                                 format!("\n[full output: ctx_expand(id=\"{p}\", search=\"…\"|head=N|json_path=\"…\")]")
@@ -1315,31 +1334,62 @@ fn handle_interpreter_heredoc_reroute(
     })
 }
 
-/// #842: detect a bare `cat <single_file>` command (no pipes, redirects, flags).
-fn detect_bare_cat_file(command: &str) -> Option<String> {
-    let trimmed = command.trim();
-    let rest = trimmed.strip_prefix("cat ")?;
-    let rest = rest.trim();
-    if rest.is_empty()
-        || rest.contains('|')
-        || rest.contains('>')
-        || rest.contains('<')
-        || rest.contains(';')
-        || rest.contains('&')
-        || rest.contains('$')
-        || rest.starts_with('-')
-    {
+/// Whether a failed read is a refusal by the project policy or the context
+/// gateway (`rooted_read`, `context_admission`) rather than an I/O error. The
+/// error kind cannot tell: both are `PermissionDenied`.
+fn is_withheld_read(resolved_mode: &str, content: &str) -> bool {
+    resolved_mode == "error"
+        && ["withheld by policy", "withheld by the context gateway"]
+            .iter()
+            .any(|refusal| content.contains(refusal))
+}
+
+/// The file a bare `cat <file>` reads, when `ctx_read` can stand in for it:
+/// an existing regular file, resolved where the command would run. `None`
+/// sends the command to the real shell, also for a `raw` call (verbatim
+/// output) and a `cwd` the jail replaced (only that path says so).
+fn cat_redirect_target(
+    args: &Map<String, Value>,
+    command: &str,
+    resolved_cwd: Option<&(String, Option<String>)>,
+) -> Option<String> {
+    let (raw, _) = resolve_shell_raw_flags(
+        get_bool(args, "raw").unwrap_or(false),
+        get_bool(args, "bypass").unwrap_or(false),
+        std::env::var("LEAN_CTX_DISABLED").is_ok(),
+        std::env::var("LEAN_CTX_RAW").is_ok(),
+    );
+    if raw {
         return None;
     }
-    let parts: Vec<&str> = rest.split_whitespace().collect();
-    if parts.len() != 1 {
-        return None;
-    }
-    let file_path = parts[0].trim_matches(|c: char| c == '\'' || c == '"');
-    if file_path.is_empty() {
-        return None;
-    }
-    Some(file_path.to_string())
+    let operand = std::path::Path::new(bare_cat_operand(command)?);
+    let path = match resolved_cwd {
+        Some((cwd, None)) => std::path::Path::new(cwd).join(operand),
+        None if operand.is_absolute() => operand.to_path_buf(),
+        _ => return None,
+    };
+    std::fs::metadata(&path)
+        .is_ok_and(|meta| meta.is_file())
+        .then(|| path.to_string_lossy().into_owned())
+}
+
+/// #842: the operand of a bare `cat <single_file>`, or `None` when the line
+/// holds anything the shell or `cat` would interpret: operators, redirections,
+/// expansions, globs, comments, escapes, options or a second operand.
+fn bare_cat_operand(command: &str) -> Option<&str> {
+    let rest = command.trim().strip_prefix("cat ")?.trim();
+    let quoted = ['\'', '"'].into_iter().find_map(|quote| {
+        rest.strip_prefix(quote)
+            .and_then(|inner| inner.strip_suffix(quote))
+    });
+    let operand = quoted.unwrap_or(rest);
+    let interpreted = |c: char| {
+        "|&;<>()[]{}$`*?~#!\\'\"".contains(c)
+            || c.is_control()
+            || (quoted.is_none() && c.is_whitespace())
+    };
+    (!operand.is_empty() && !operand.starts_with(['-', '=']) && !operand.contains(interpreted))
+        .then_some(operand)
 }
 
 /// The nearest directory at or above `start` that holds a `.git` entry (a

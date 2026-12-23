@@ -68,7 +68,7 @@ keyed by the **mode of the last lean-ctx read of that file** (session cache
 | Outcome | Condition | Recorded as |
 |---|---|---|
 | Success | replacement applied (`CacheEffect::Invalidate`) | success for `(ext, last_mode)` |
-| Compression-correlated failure | `old_string` not found (auto-escalation `CacheEffect::StoreFull`, or plain miss after a `full` read as baseline) | failure for `(ext, last_mode)` |
+| Compression-correlated failure | `old_string` not found (auto-escalation `CacheEffect::StoreFull`, `CacheEffect::PartialView` when the re-read was shortened, or plain miss after a `full` read as baseline) | failure for `(ext, last_mode)` |
 
 Explicitly **not** recorded (no compression signal): `create=true`, empty or
 identical `old_string`/`new_string`, preimage/TOCTOU mismatches, missing

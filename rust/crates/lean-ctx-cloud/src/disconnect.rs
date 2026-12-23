@@ -49,6 +49,9 @@ pub fn classify(answer: Result<(), CloudError>) -> Told {
     match answer {
         Ok(()) => Told::Revoked,
         Err(CloudError::Revoked(_) | CloudError::NotFound) => Told::AlreadyGone,
+        // The Cloud answered: `--force` stays possible while the team is
+        // stopped, instead of a disconnect that waits for the release.
+        Err(e @ CloudError::TeamStopped { .. }) => Told::Refused(e),
         Err(e) if e.is_transient() => Told::Unreachable(e),
         Err(e) => Told::Refused(e),
     }

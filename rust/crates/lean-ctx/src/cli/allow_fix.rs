@@ -109,7 +109,7 @@ pub(crate) fn auto_apply() -> Vec<String> {
         return results;
     }
 
-    match std::fs::write(&path, doc.to_string()) {
+    match lean_ctx::config_io::write_edited(&path, Some(&content), &doc.to_string()) {
         Ok(()) => results,
         Err(e) => vec![format!("FAILED    {} ({e})", path.display())],
     }

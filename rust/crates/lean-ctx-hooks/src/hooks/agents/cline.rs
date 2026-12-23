@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 use std::path::PathBuf;
 
-use super::super::{mcp_server_quiet_mode, resolve_binary_path, write_file};
-use super::shared::prepare_project_rules_path;
+use super::super::{mcp_server_quiet_mode, resolve_binary_path};
+use super::shared::{prepare_project_rules_path, write_project_rules};
 
 pub(crate) fn install_cline_rules(global: bool) {
     if global {
@@ -21,8 +21,9 @@ pub(crate) fn install_cline_rules(global: bool) {
     };
 
     let shadow = lean_ctx::core::config::Config::load().shadow_mode;
-    write_file(&rules_path, &cline_rules_body(shadow));
-    if !mcp_server_quiet_mode() {
+    if write_project_rules("Cline", &rules_path, &cline_rules_body(shadow))
+        && !mcp_server_quiet_mode()
+    {
         eprintln!("Installed .clinerules in current project.");
     }
 }

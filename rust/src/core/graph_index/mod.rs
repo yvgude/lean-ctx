@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -15,7 +16,9 @@ use crate::core::context_admission::stores::StoreAdmission;
 use crate::core::import_resolver;
 use crate::core::signatures;
 mod edges;
+mod incomplete;
 pub(crate) use edges::*;
+pub(crate) use incomplete::is_incomplete;
 #[allow(unreachable_pub)]
 #[allow(dead_code)]
 pub(crate) mod file_id;
@@ -574,7 +577,7 @@ pub fn load_or_build(project_root: &str) -> ProjectIndex {
     if let Some(idx) = ProjectIndex::load(&root_abs)
         && !idx.files.is_empty()
     {
-        if index_looks_stale(&idx, &root_abs) {
+        if index_looks_stale(&idx, &root_abs) && may_scan(&root_abs) {
             tracing::warn!("[graph_index: stale index detected for {root_abs}; rebuilding]");
             return scan(&root_abs);
         }
@@ -585,22 +588,36 @@ pub fn load_or_build(project_root: &str) -> ProjectIndex {
     if let Ok(cwd) = std::env::current_dir() {
         let cwd_str = normalize_project_root(&cwd.to_string_lossy());
         if cwd_str != root_abs
-            && cwd_str.starts_with(&root_abs)
+            && is_below(&cwd_str, &root_abs)
             && let Some(idx) = ProjectIndex::load(&cwd_str)
             && !idx.files.is_empty()
         {
-            if index_looks_stale(&idx, &cwd_str) {
+            if index_looks_stale(&idx, &cwd_str) && may_scan(&cwd_str) {
                 return scan(&cwd_str);
             }
             return idx;
         }
     }
 
+    if !may_scan(&root_abs) {
+        return ProjectIndex::new(&root_abs);
+    }
     scan(&root_abs)
 }
 
+/// Whether `dir` lies in `root`, by path component: `/proj-old` is not in `/proj`.
+fn is_below(dir: &str, root: &str) -> bool {
+    Path::new(dir).starts_with(root)
+}
+
+/// Whether a request may start a scan: not in the pause after a stopped one.
+fn may_scan(root_abs: &str) -> bool {
+    use crate::core::build_backoff::{IndexKind, may_build};
+    may_build(IndexKind::Graph, Path::new(root_abs))
+}
+
 fn index_looks_stale(index: &ProjectIndex, root_abs: &str) -> bool {
-    if index.files.is_empty() {
+    if index.files.is_empty() || is_incomplete(root_abs) {
         return true;
     }
 
@@ -794,6 +811,7 @@ pub fn purge_index(project_root: &str) {
             "graph.db-wal",
             "graph.db-shm",
             "graph.meta.json",
+            incomplete::INCOMPLETE_MARKER,
             "index.json.zst",
             "index.json",
             "call_graph.json.zst",
@@ -879,6 +897,9 @@ fn scan_inner(project_root: &str) -> (ProjectIndex, HashMap<String, String>) {
     let mut scanned = 0usize;
     let mut reused = 0usize;
     let mut entries_visited = 0usize;
+    // Set when the scan ends for a passing cause. The entry and file limits are
+    // not one: a later scan ends at the same place.
+    let mut stopped = false;
     let mut content_cache: HashMap<String, String> = HashMap::new();
     let mut content_cache_bytes: usize = 0;
     const CONTENT_CACHE_MAX_BYTES: usize = 256 * 1024 * 1024; // #790: cap at 256MB
@@ -923,6 +944,7 @@ fn scan_inner(project_root: &str) -> (ProjectIndex, HashMap<String, String>) {
                      saving partial index with {} files]",
                     targets.len()
                 );
+                stopped = true;
                 break;
             }
             if crate::core::memory_guard::abort_requested() {
@@ -931,6 +953,7 @@ fn scan_inner(project_root: &str) -> (ProjectIndex, HashMap<String, String>) {
                      saving partial index with {} files]",
                     targets.len()
                 );
+                stopped = true;
                 break;
             }
             if crate::core::memory_guard::is_under_pressure() {
@@ -939,6 +962,7 @@ fn scan_inner(project_root: &str) -> (ProjectIndex, HashMap<String, String>) {
                      stopping scan with {} files]",
                     targets.len()
                 );
+                stopped = true;
                 break;
             }
             if let Some(ref g) = _lock {
@@ -1030,17 +1054,26 @@ fn scan_inner(project_root: &str) -> (ProjectIndex, HashMap<String, String>) {
     let files_total = targets.len() as u64;
     progress.report(0, files_total);
     let mut files_done = 0;
+    // Reading and edge building can outlast the lock's stale age.
+    let heartbeat = || {
+        if let Some(ref g) = _lock {
+            g.touch();
+        }
+    };
     while files_done < targets.len() {
+        heartbeat();
         if crate::core::memory_guard::abort_requested() {
             tracing::warn!(
                 "[graph_index: aborting scan after {files_done} files due to critical memory pressure]"
             );
+            stopped = true;
             break;
         }
         if crate::core::memory_guard::is_under_pressure() {
             tracing::warn!(
                 "[graph_index: stopping scan after {files_done} files due to memory pressure]"
             );
+            stopped = true;
             break;
         }
         let batch_size = crate::core::memory_guard::adaptive_batch_size(
@@ -1049,13 +1082,14 @@ fn scan_inner(project_root: &str) -> (ProjectIndex, HashMap<String, String>) {
             SCAN_EST_TRANSIENT_PER_FILE,
         );
         let batch_end = (files_done + batch_size).min(targets.len());
-        let results = process_scan_targets(
+        let (results, aborted) = process_scan_targets(
             &targets[files_done..batch_end],
             &previous_symbols,
             existing.as_ref(),
             parallel,
             &store_admission,
         );
+        stopped |= aborted;
         for r in results {
             if r.reused {
                 reused += 1;
@@ -1079,11 +1113,7 @@ fn scan_inner(project_root: &str) -> (ProjectIndex, HashMap<String, String>) {
     index.rebuild_interner();
     // #1494: the scan_deadline covers the entire indexing pipeline, including
     // edge-building, so a ~7k-file tree cannot spin unbounded on CPU after IO.
-    build_edges_cached(&mut index, &content_cache, scan_deadline);
-
-    if let Err(e) = index.save() {
-        tracing::warn!("could not save graph index: {e}");
-    }
+    stopped |= !build_edges_cached(&mut index, &content_cache, scan_deadline, &heartbeat);
 
     tracing::debug!(
         "[graph_index: {} files ({} scanned, {} reused), {} symbols, {} edges]",
@@ -1094,7 +1124,11 @@ fn scan_inner(project_root: &str) -> (ProjectIndex, HashMap<String, String>) {
         index.edge_count()
     );
 
-    (index, content_cache)
+    drop(previous_symbols);
+    (
+        incomplete::store_scan(index, existing, stopped),
+        content_cache,
+    )
 }
 
 /// Borrowed previous-scan symbols grouped by file. This index stores only
@@ -1135,8 +1169,9 @@ fn process_scan_file(
     previous_symbols: &PreviousSymbols<'_>,
     existing: Option<&ProjectIndex>,
     admission: &StoreAdmission,
+    abort: &AtomicBool,
 ) -> Option<ScanFileResult> {
-    if crate::core::memory_guard::abort_requested() {
+    if aborted(abort) {
         return None;
     }
     let content = crate::core::text_decode::read_text(file_path).ok()?;
@@ -1163,7 +1198,7 @@ fn process_scan_file(
         });
     }
 
-    if crate::core::memory_guard::abort_requested() {
+    if aborted(abort) {
         return None;
     }
 
@@ -1227,7 +1262,17 @@ fn process_scan_file(
     })
 }
 
-/// Run [`process_scan_file`] over every target. `par_iter().collect()` preserves
+/// Whether memory pressure asks the scan to end; remembered in `abort`, since
+/// the pressure may be over by the time the batch is merged.
+fn aborted(abort: &AtomicBool) -> bool {
+    if crate::core::memory_guard::abort_requested() {
+        abort.store(true, Ordering::Relaxed);
+    }
+    abort.load(Ordering::Relaxed)
+}
+
+/// Run [`process_scan_file`] over every target; the flag says that some were
+/// left out because the scan was asked to end. `par_iter().collect()` preserves
 /// input order, so the [`scan_inner`] merge is order-stable whether or not the
 /// pool is used; the sequential branch is the memory-pressure fallback and an
 /// equivalence anchor for the determinism tests.
@@ -1237,15 +1282,24 @@ fn process_scan_targets(
     existing: Option<&ProjectIndex>,
     parallel: bool,
     admission: &StoreAdmission,
-) -> Vec<ScanFileResult> {
-    if parallel {
+) -> (Vec<ScanFileResult>, bool) {
+    let abort = AtomicBool::new(false);
+    let results = if parallel {
         // The workers admit on the call's behalf (pz21 §1.5 4a).
         let carried = crate::core::context_admission::capture::carry();
         targets
             .par_iter()
             .filter_map(|(file_path, rel, ext)| {
                 carried.enter(|| {
-                    process_scan_file(file_path, rel, ext, previous_symbols, existing, admission)
+                    process_scan_file(
+                        file_path,
+                        rel,
+                        ext,
+                        previous_symbols,
+                        existing,
+                        admission,
+                        &abort,
+                    )
                 })
             })
             .collect()
@@ -1253,10 +1307,19 @@ fn process_scan_targets(
         targets
             .iter()
             .filter_map(|(file_path, rel, ext)| {
-                process_scan_file(file_path, rel, ext, previous_symbols, existing, admission)
+                process_scan_file(
+                    file_path,
+                    rel,
+                    ext,
+                    previous_symbols,
+                    existing,
+                    admission,
+                    &abort,
+                )
             })
             .collect()
-    }
+    };
+    (results, abort.into_inner())
 }
 
 pub fn find_symbol_range(content: &str, sig: &signatures::Signature) -> (usize, usize) {

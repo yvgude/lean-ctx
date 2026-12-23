@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-use super::super::{mcp_server_quiet_mode, resolve_hook_command_binary, write_file};
-use super::shared::install_standard_hook_scripts;
+use super::super::{mcp_server_quiet_mode, resolve_hook_command_binary};
+use super::governor_hosts::{GEMINI_WRITE_MATCHER, event_array, hooks_object, strip_group_hooks};
+use super::shared::{
+    install_standard_hook_scripts, is_own_hook_command, read_agent_json_config,
+    read_agent_text_config, report_unreadable_agent_config, write_agent_json_config,
+};
 use lean_ctx::core::config::{Config, RulesInjection, RulesScope};
 
 pub(crate) fn install_gemini_hook() {
@@ -64,24 +68,23 @@ fn context_filename_array(root: &mut serde_json::Value) -> Option<&mut Vec<serde
 /// Add `LEANCTX.md` to `context.fileName` (idempotent), preserving GEMINI.md.
 fn register_gemini_context_filename(home: &std::path::Path) {
     let name = lean_ctx::rules_inject::GEMINI_DEDICATED_CONTEXT_FILENAME;
-    let mut json = read_gemini_settings(home).unwrap_or_else(|| serde_json::json!({}));
-    let Some(arr) = context_filename_array(&mut json) else {
-        return;
-    };
-    if arr.iter().any(|v| v.as_str() == Some(name)) {
-        return;
-    }
-    arr.push(serde_json::Value::String(name.to_string()));
-
     let path = gemini_settings_path(home);
-    if let (Some(parent), Ok(formatted)) = (path.parent(), serde_json::to_string_pretty(&json)) {
-        let _ = std::fs::create_dir_all(parent);
-        write_file(&path, &formatted);
-        if !mcp_server_quiet_mode() {
-            eprintln!(
-                "  \x1b[32m✓\x1b[0m Gemini rules registered in settings.json context.fileName"
-            );
+    let result = read_agent_json_config(&path, "gemini").and_then(|before| {
+        let mut json = before.clone();
+        if let Some(arr) = context_filename_array(&mut json) {
+            if arr.iter().any(|v| v.as_str() == Some(name)) {
+                return Ok(false);
+            }
+            arr.push(serde_json::Value::String(name.to_string()));
         }
+        write_agent_json_config(&path, "gemini", &before, &json)
+    });
+    match result {
+        Ok(true) if !mcp_server_quiet_mode() => eprintln!(
+            "  \x1b[32m✓\x1b[0m Gemini rules registered in settings.json context.fileName"
+        ),
+        Ok(_) => {}
+        Err(error) => report_unreadable_agent_config("Gemini", &error),
     }
 }
 
@@ -90,9 +93,10 @@ fn register_gemini_context_filename(home: &std::path::Path) {
 /// `["GEMINI.md"]` remains.
 pub fn unregister_gemini_context_filename(home: &std::path::Path) {
     let name = lean_ctx::rules_inject::GEMINI_DEDICATED_CONTEXT_FILENAME;
-    let Some(mut json) = read_gemini_settings(home) else {
+    let Some(original) = read_gemini_settings(home) else {
         return;
     };
+    let mut json = original.clone();
     let Some(context) = json.get_mut("context").and_then(|c| c.as_object_mut()) else {
         return;
     };
@@ -112,8 +116,10 @@ pub fn unregister_gemini_context_filename(home: &std::path::Path) {
             obj.remove("context");
         }
     }
-    if let Ok(formatted) = serde_json::to_string_pretty(&json) {
-        write_file(&gemini_settings_path(home), &formatted);
+    if let Err(error) =
+        write_agent_json_config(&gemini_settings_path(home), "gemini", &original, &json)
+    {
+        report_unreadable_agent_config("Gemini", &error);
     }
 }
 
@@ -147,16 +153,17 @@ pub(crate) fn install_gemini_hook_scripts(home: &std::path::Path) {
     );
 }
 
-pub(crate) fn install_gemini_hook_config(home: &std::path::Path) {
-    let binary = resolve_hook_command_binary();
-    let rewrite_cmd = crate::hooks::hook_shell_command(&binary, "rewrite");
-    let redirect_cmd = crate::hooks::hook_shell_command(&binary, "redirect");
+const GEMINI_SHELL_MATCHER: &str = "shell|execute_command|run_shell_command";
+const GEMINI_READ_MATCHER: &str = "read_file|read_many_files|grep|search|list_dir|glob|list_files";
 
-    let settings_path = home.join(".gemini").join("settings.json");
-    let settings_content = if settings_path.exists() {
-        std::fs::read_to_string(&settings_path).unwrap_or_default()
-    } else {
-        String::new()
+pub(crate) fn install_gemini_hook_config(home: &std::path::Path) {
+    let settings_path = gemini_settings_path(home);
+    let settings_content = match read_agent_text_config(&settings_path) {
+        Ok(content) => content,
+        Err(error) => {
+            report_unreadable_agent_config("Gemini", &error);
+            return;
+        }
     };
 
     let has_new_format = settings_content.contains("hook rewrite")
@@ -174,139 +181,79 @@ pub(crate) fn install_gemini_hook_config(home: &std::path::Path) {
         return;
     }
 
-    let observe_cmd = crate::hooks::hook_shell_command(&binary, "observe");
-    let write_guard_cmd = crate::hooks::hook_shell_command(&binary, "write-guard");
-    let hook_config = serde_json::json!({
-        "hooks": {
-            "BeforeTool": [
-                {
-                    "matcher": "shell|execute_command|run_shell_command",
-                    "hooks": [{
-                        "type": "command",
-                        "command": rewrite_cmd
-                    }]
-                },
-                {
-                    "matcher": "read_file|read_many_files|grep|search|list_dir|glob|list_files",
-                    "hooks": [{
-                        "type": "command",
-                        "command": redirect_cmd
-                    }]
-                },
-                {
-                    "matcher": super::governor_hosts::GEMINI_WRITE_MATCHER,
-                    "hooks": [{
-                        "type": "command",
-                        "command": write_guard_cmd
-                    }]
-                }
-            ],
-            "AfterTool": [
-                {
-                    "matcher": ".*",
-                    "hooks": [{
-                        "type": "command",
-                        "command": observe_cmd
-                    }]
-                }
-            ]
-        }
-    });
-
-    if settings_content.is_empty() {
-        write_file(
-            &settings_path,
-            &serde_json::to_string_pretty(&hook_config).unwrap_or_default(),
-        );
-    } else if let Ok(mut existing) = lean_ctx::core::jsonc::parse_jsonc(&settings_content)
-        && let Some(obj) = existing.as_object_mut()
-    {
-        obj.insert("hooks".to_string(), hook_config["hooks"].clone());
-        write_file(
-            &settings_path,
-            &serde_json::to_string_pretty(&existing).unwrap_or_default(),
-        );
-    }
-    if !mcp_server_quiet_mode() {
-        eprintln!(
+    match install_gemini_hooks(&settings_path, "redirect") {
+        Ok(()) if !mcp_server_quiet_mode() => eprintln!(
             "Installed Gemini CLI hooks at {}",
             settings_path.parent().unwrap_or(&settings_path).display()
-        );
+        ),
+        Ok(()) => {}
+        Err(error) => report_unreadable_agent_config("Gemini", &error),
     }
 }
 
 /// Install deny-variant hooks for Gemini in Replace mode.
 /// Replaces the redirect BeforeTool hook with a deny hook.
 pub(crate) fn install_gemini_deny_hook(home: &std::path::Path) {
-    let binary = resolve_hook_command_binary();
-    let rewrite_cmd = crate::hooks::hook_shell_command(&binary, "rewrite");
-    let deny_cmd = crate::hooks::hook_shell_command(&binary, "deny");
-    let observe_cmd = crate::hooks::hook_shell_command(&binary, "observe");
-    let write_guard_cmd = crate::hooks::hook_shell_command(&binary, "write-guard");
-
-    let settings_path = home.join(".gemini").join("settings.json");
-
-    let hook_config = serde_json::json!({
-        "hooks": {
-            "BeforeTool": [
-                {
-                    "matcher": "shell|execute_command|run_shell_command",
-                    "hooks": [{
-                        "type": "command",
-                        "command": rewrite_cmd
-                    }]
-                },
-                {
-                    "matcher": "read_file|read_many_files|grep|search|list_dir|glob|list_files",
-                    "hooks": [{
-                        "type": "command",
-                        "command": deny_cmd
-                    }]
-                },
-                {
-                    "matcher": super::governor_hosts::GEMINI_WRITE_MATCHER,
-                    "hooks": [{
-                        "type": "command",
-                        "command": write_guard_cmd
-                    }]
-                }
-            ],
-            "AfterTool": [
-                {
-                    "matcher": ".*",
-                    "hooks": [{
-                        "type": "command",
-                        "command": observe_cmd
-                    }]
-                }
-            ]
+    match install_gemini_hooks(&gemini_settings_path(home), "deny") {
+        Ok(()) if !mcp_server_quiet_mode() => {
+            eprintln!("  \x1b[32m✓\x1b[0m Gemini deny hook installed (Replace mode)");
         }
-    });
+        Ok(()) => {}
+        Err(error) => report_unreadable_agent_config("Gemini", &error),
+    }
+}
 
-    let settings_content = if settings_path.exists() {
-        std::fs::read_to_string(&settings_path).unwrap_or_default()
-    } else {
-        String::new()
+/// The Gemini CLI hook set with `read_action` (`redirect` or `deny`) on the
+/// native read tools.
+fn install_gemini_hooks(settings_path: &std::path::Path, read_action: &str) -> Result<(), String> {
+    merge_gemini_settings_hooks(
+        settings_path,
+        "gemini",
+        &[
+            ("BeforeTool", GEMINI_SHELL_MATCHER, "rewrite"),
+            ("BeforeTool", GEMINI_READ_MATCHER, read_action),
+            ("BeforeTool", GEMINI_WRITE_MATCHER, "write-guard"),
+            ("AfterTool", ".*", "observe"),
+        ],
+    )
+}
+
+/// Puts lean-ctx's `(event, matcher, action)` hooks into the settings file that
+/// Gemini CLI and Antigravity share. Earlier lean-ctx entries for these actions
+/// are replaced; every other hook, event and key stays.
+pub(super) fn merge_gemini_settings_hooks(
+    settings_path: &std::path::Path,
+    agent_id: &str,
+    entries: &[(&str, &str, &str)],
+) -> Result<(), String> {
+    let binary = resolve_hook_command_binary();
+    let before = read_agent_json_config(settings_path, agent_id)?;
+    let mut root = before.clone();
+    let Some(hooks) = hooks_object(&mut root) else {
+        return Ok(());
     };
 
-    if settings_content.is_empty() {
-        write_file(
-            &settings_path,
-            &serde_json::to_string_pretty(&hook_config).unwrap_or_default(),
-        );
-    } else if let Ok(mut existing) = lean_ctx::core::jsonc::parse_jsonc(&settings_content)
-        && let Some(obj) = existing.as_object_mut()
-    {
-        obj.insert("hooks".to_string(), hook_config["hooks"].clone());
-        write_file(
-            &settings_path,
-            &serde_json::to_string_pretty(&existing).unwrap_or_default(),
-        );
+    let mut stale: Vec<String> = entries.iter().map(|e| format!("hook {}", e.2)).collect();
+    // The read tools are either redirected or denied, never both.
+    if entries.iter().any(|e| matches!(e.2, "redirect" | "deny")) {
+        stale.extend(["hook redirect".to_string(), "hook deny".to_string()]);
+    }
+    let stale: Vec<&str> = stale.iter().map(String::as_str).collect();
+    strip_group_hooks(hooks, &stale);
+    // Old installs wrote the command without a `hooks` group.
+    for list in hooks.values_mut().filter_map(|v| v.as_array_mut()) {
+        list.retain(|entry| {
+            !entry["command"]
+                .as_str()
+                .is_some_and(|command| is_own_hook_command(command, &stale))
+        });
     }
 
-    if !mcp_server_quiet_mode() {
-        eprintln!("  \x1b[32m✓\x1b[0m Gemini deny hook installed (Replace mode)");
+    for (event, matcher, action) in entries {
+        let command = crate::hooks::hook_shell_command(&binary, action);
+        super::claude::ensure_command_hook(event_array(hooks, event), matcher, &command);
     }
+    write_agent_json_config(settings_path, agent_id, &before, &root).map(|_| ())
 }
 
 #[cfg(test)]

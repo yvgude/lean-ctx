@@ -315,13 +315,8 @@ pub fn is_installed() -> bool {
 /// anywhere in the file, including inside our fenced region.
 ///
 /// Deliberate divergence from the elsewhere-in-the-codebase convention
-/// (`cli::shell_init::backup_shell_config`, `config_io.rs`), which
-/// writes a single `<file>.lean-ctx.bak` and clobbers it on every
-/// invocation. That single-generation scheme is fine for "I backed
-/// this up moments ago before this exact reinstall" use cases, but
-/// risky for migration backups: a second migration event would
-/// silently overwrite the first, destroying potentially-unrecoverable
-/// user state. Timestamped names are append-only and let us migrate
+/// (`config_io::backup_config`), which keeps the original and the latest
+/// state only. A migration between those two would lose its snapshot. Timestamped names are append-only and let us migrate
 /// repeatedly (e.g. across multiple `lean-ctx update` runs over
 /// months) without ever losing a snapshot.
 fn save_migration_backup(path: &Path, quiet: bool, stamp: &BackupStamp) {
@@ -693,36 +688,13 @@ fn remove_agent_aliases(home: &Path, quiet: bool) {
         if !rc.exists() {
             continue;
         }
-        if let Ok(content) = std::fs::read_to_string(&rc)
-            && content.contains(ALIAS_START)
-        {
-            let filtered: Vec<&str> = content
-                .lines()
-                .scan(false, |inside, line| {
-                    if line.trim() == ALIAS_START {
-                        *inside = true;
-                        return Some(None);
-                    }
-                    if *inside && line.trim() == ALIAS_END {
-                        *inside = false;
-                        return Some(None);
-                    }
-                    if *inside {
-                        Some(None)
-                    } else {
-                        Some(Some(line))
-                    }
-                })
-                .flatten()
-                .collect();
-            let _ = std::fs::write(&rc, filtered.join("\n") + "\n");
-            if !quiet {
-                println!(
-                    "  \x1b[33m⊖\x1b[0m Removed agent aliases from ~/{}",
-                    slot.rc_file
-                );
-            }
-        }
+        marked_block::remove_from_file(
+            &rc,
+            ALIAS_START,
+            ALIAS_END,
+            quiet,
+            &format!("agent aliases from ~/{}", slot.rc_file),
+        );
         // Remove drop-in file
         let dropin = home.join(slot.dropin_dir).join(slot.dropin_file);
         if dropin.exists() {

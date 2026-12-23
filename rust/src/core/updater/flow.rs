@@ -119,7 +119,12 @@ pub(super) fn run_with_mode(args: &[String], mode: UpdateMode, setup: &dyn super
                     say_err!("  \x1b[31m✗\x1b[0m Failed to disable auto-updates: {e}");
                     std::process::exit(1);
                 }
-                crate::core::update_scheduler::set_auto_update(false, false, 6);
+                if let Err(e) = crate::core::update_scheduler::set_auto_update(false, false, 6) {
+                    say_err!(
+                        "  \x1b[31m✗\x1b[0m The update schedule was removed, but the setting could not be saved: {e}"
+                    );
+                    std::process::exit(1);
+                }
                 say!("  \x1b[32m✓\x1b[0m Auto-updates disabled.");
                 say!("  \x1b[2mRe-enable anytime: lean-ctx update --schedule\x1b[0m");
                 return;
@@ -136,7 +141,7 @@ pub(super) fn run_with_mode(args: &[String], mode: UpdateMode, setup: &dyn super
                 let hours = cfg.updates.check_interval_hours;
                 match crate::core::update_scheduler::install_schedule(hours) {
                     Ok(info) => {
-                        crate::core::update_scheduler::set_auto_update(true, true, hours);
+                        save_schedule_setting_or_exit(true, hours);
                         say!("  \x1b[32m✓\x1b[0m Update notifications enabled ({info})");
                         say!(
                             "  \x1b[2mYou'll be notified but updates won't install automatically.\x1b[0m"
@@ -160,7 +165,7 @@ pub(super) fn run_with_mode(args: &[String], mode: UpdateMode, setup: &dyn super
                 };
                 match crate::core::update_scheduler::install_schedule(hours) {
                     Ok(info) => {
-                        crate::core::update_scheduler::set_auto_update(true, false, hours);
+                        save_schedule_setting_or_exit(false, hours);
                         say!();
                         say!("  \x1b[32m✓\x1b[0m {info}");
                         say!("  \x1b[2mDisable anytime: lean-ctx update --schedule off\x1b[0m");
@@ -584,16 +589,45 @@ pub(super) fn run_with_mode(args: &[String], mode: UpdateMode, setup: &dyn super
                 let hours = cfg.updates.check_interval_hours;
                 match crate::core::update_scheduler::install_schedule(hours) {
                     Ok(info) => {
-                        crate::core::update_scheduler::set_auto_update(true, false, hours);
-                        say!("  \x1b[32m✓\x1b[0m {info}");
-                        say!("  \x1b[2mDisable anytime: lean-ctx update --schedule off\x1b[0m");
+                        match crate::core::update_scheduler::set_auto_update(true, false, hours) {
+                            Ok(()) => {
+                                say!("  \x1b[32m✓\x1b[0m {info}");
+                                say!(
+                                    "  \x1b[2mDisable anytime: lean-ctx update --schedule off\x1b[0m"
+                                );
+                            }
+                            Err(e) => say!("  \x1b[33m⚠\x1b[0m {}", schedule_not_saved(false, &e)),
+                        }
                     }
                     Err(e) => say!("  \x1b[33m⚠\x1b[0m Could not set up scheduler: {e}"),
                 }
             } else {
-                crate::core::update_scheduler::set_auto_update(false, false, 6);
+                if let Err(e) = crate::core::update_scheduler::set_auto_update(false, false, 6) {
+                    say!("  \x1b[33m⚠\x1b[0m Could not save this choice: {e}");
+                }
                 say!("  \x1b[2m○ Skipped — enable later: lean-ctx update --schedule\x1b[0m");
             }
         }
+    }
+}
+
+/// Message for a schedule that was installed while its setting was not saved.
+/// Scheduled runs follow config.toml, so the schedule alone changes nothing.
+fn schedule_not_saved(notify_only: bool, error: &str) -> String {
+    let command = if notify_only {
+        "lean-ctx update --schedule notify"
+    } else {
+        "lean-ctx update --schedule"
+    };
+    format!(
+        "The update schedule was installed, but its setting could not be saved: {error}\n  \
+         Scheduled runs follow config.toml. Fix the problem, then run: {command}"
+    )
+}
+
+fn save_schedule_setting_or_exit(notify_only: bool, hours: u64) {
+    if let Err(e) = crate::core::update_scheduler::set_auto_update(true, notify_only, hours) {
+        say_err!("  \x1b[31m✗\x1b[0m {}", schedule_not_saved(notify_only, &e));
+        std::process::exit(1);
     }
 }

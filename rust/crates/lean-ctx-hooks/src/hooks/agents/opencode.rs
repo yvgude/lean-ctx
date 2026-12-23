@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::super::{HookMode, mcp_server_quiet_mode, resolve_binary_path};
+use super::shared::{
+    read_agent_text_config, report_unreadable_agent_config, save_agent_json_config,
+};
 use lean_ctx::core::config::{Config, RulesInjection, RulesScope};
 
 /// The JSON document a config update starts from (#1586).
@@ -27,10 +30,6 @@ pub(crate) fn install_opencode_hook_with_mode(mode: HookMode) {
     let display_path = display_path.as_str();
     let config_path = resolved.path;
 
-    if let Some(parent) = config_path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-
     let mut desired = serde_json::json!({
         "type": "local",
         "command": [&binary],
@@ -51,10 +50,9 @@ pub(crate) fn install_opencode_hook_with_mode(mode: HookMode) {
         should_reg_mcp && matches!(mode, HookMode::Mcp | HookMode::Hybrid | HookMode::Replace);
 
     let file_existed = config_path.exists();
-    let content = if file_existed {
-        std::fs::read_to_string(&config_path).unwrap_or_default()
-    } else {
-        String::new()
+    let content = match read_agent_text_config(&config_path) {
+        Ok(content) => content,
+        Err(error) => return report_unreadable_agent_config("OpenCode", &error),
     };
     let has_lean_ctx = content.contains("lean-ctx");
 
@@ -69,6 +67,7 @@ pub(crate) fn install_opencode_hook_with_mode(mode: HookMode) {
             return;
         }
     };
+    let before = json.clone();
     let Some(obj) = json.as_object_mut() else {
         return;
     };
@@ -102,6 +101,11 @@ pub(crate) fn install_opencode_hook_with_mode(mode: HookMode) {
             mcp_obj.insert("lean-ctx".to_string(), desired);
             true
         } else {
+            let error = format!(
+                "\"mcp\" in {} is not an object, so the lean-ctx server was not added",
+                config_path.display()
+            );
+            report_unreadable_agent_config("OpenCode", &error);
             false
         }
     } else {
@@ -114,30 +118,24 @@ pub(crate) fn install_opencode_hook_with_mode(mode: HookMode) {
 
     // 3. Single write if anything changed
     if perm_changed || mcp_written || code_mode_added {
-        if file_existed {
-            let backup = config_path.with_extension("json.bak");
-            let _ = std::fs::copy(&config_path, &backup);
-        }
-        if let Ok(formatted) = serde_json::to_string_pretty(&json) {
-            let _ = std::fs::write(&config_path, formatted);
-            if !mcp_server_quiet_mode() {
-                if perm_changed && shadow {
-                    eprintln!(
-                        "  \x1b[32m✓\x1b[0m Shadow mode: native tools set to ask at {display_path}"
-                    );
-                } else if perm_changed {
-                    eprintln!(
-                        "  \x1b[32m✓\x1b[0m Shadow mode: native tool permissions restored at {display_path}"
-                    );
-                }
-                if mcp_written {
-                    eprintln!("  \x1b[32m✓\x1b[0m OpenCode MCP configured at {display_path}");
-                }
-                if code_mode_added {
-                    eprintln!(
-                        "  \x1b[32m✓\x1b[0m OpenCode Code Mode turned off for lean-ctx at {display_path}"
-                    );
-                }
+        let saved = save_agent_json_config("OpenCode", "opencode", &config_path, &before, &json);
+        if saved.is_some() && !mcp_server_quiet_mode() {
+            if perm_changed && shadow {
+                eprintln!(
+                    "  \x1b[32m✓\x1b[0m Shadow mode: native tools set to ask at {display_path}"
+                );
+            } else if perm_changed {
+                eprintln!(
+                    "  \x1b[32m✓\x1b[0m Shadow mode: native tool permissions restored at {display_path}"
+                );
+            }
+            if mcp_written {
+                eprintln!("  \x1b[32m✓\x1b[0m OpenCode MCP configured at {display_path}");
+            }
+            if code_mode_added {
+                eprintln!(
+                    "  \x1b[32m✓\x1b[0m OpenCode Code Mode turned off for lean-ctx at {display_path}"
+                );
             }
         }
     } else if has_lean_ctx && !mcp_server_quiet_mode() {
@@ -206,8 +204,15 @@ fn register_opencode_instructions(home: &std::path::Path) {
                 return;
             }
         },
-        Err(_) => serde_json::json!({ "$schema": "https://opencode.ai/config.json" }),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            serde_json::json!({ "$schema": "https://opencode.ai/config.json" })
+        }
+        Err(e) => {
+            let error = format!("cannot read {}: {e}", config_path.display());
+            return report_unreadable_agent_config("OpenCode", &error);
+        }
     };
+    let before = json.clone();
 
     let Some(obj) = json.as_object_mut() else {
         return;
@@ -224,16 +229,9 @@ fn register_opencode_instructions(home: &std::path::Path) {
     }
     arr.push(serde_json::Value::String(rules_str));
 
-    if let (Some(parent), Ok(formatted)) =
-        (config_path.parent(), serde_json::to_string_pretty(&json))
-    {
-        let _ = std::fs::create_dir_all(parent);
-        let _ = std::fs::write(&config_path, formatted);
-        if !mcp_server_quiet_mode() {
-            eprintln!(
-                "  \x1b[32m✓\x1b[0m OpenCode rules registered in opencode.json instructions[]"
-            );
-        }
+    let saved = save_agent_json_config("OpenCode", "opencode", &config_path, &before, &json);
+    if saved.is_some() && !mcp_server_quiet_mode() {
+        eprintln!("  \x1b[32m✓\x1b[0m OpenCode rules registered in opencode.json instructions[]");
     }
 }
 
@@ -244,9 +242,10 @@ pub fn unregister_opencode_instructions(home: &std::path::Path) {
     let Ok(content) = std::fs::read_to_string(&config_path) else {
         return;
     };
-    let Ok(mut json) = lean_ctx::core::jsonc::parse_jsonc(&content) else {
+    let Ok(original) = lean_ctx::core::jsonc::parse_jsonc(&content) else {
         return;
     };
+    let mut json = original.clone();
     let Some(obj) = json.as_object_mut() else {
         return;
     };
@@ -264,9 +263,7 @@ pub fn unregister_opencode_instructions(home: &std::path::Path) {
     if arr.is_empty() {
         obj.remove("instructions");
     }
-    if let Ok(formatted) = serde_json::to_string_pretty(&json) {
-        let _ = std::fs::write(&config_path, formatted);
-    }
+    save_agent_json_config("OpenCode", "opencode", &config_path, &original, &json);
 }
 
 /// Strip the lean-ctx block from the global OpenCode AGENTS.md (dedicated mode).
@@ -389,7 +386,7 @@ pub(crate) fn release_opencode_native_tool_gates(home: &std::path::Path) -> bool
         return false;
     }
     serde_json::to_string_pretty(&json)
-        .is_ok_and(|out| lean_ctx::config_io::write_atomic_with_backup(&path, &out).is_ok())
+        .is_ok_and(|out| lean_ctx::config_io::write_edited(&path, Some(&content), &out).is_ok())
 }
 
 /// Remove shadow-mode permission denies from opencode.json. Only removes

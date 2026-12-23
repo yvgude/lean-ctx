@@ -205,7 +205,7 @@ pub fn cmd_init(args: &[String]) {
         };
         qprintln!("\nlean-ctx init --dry-run\n");
         qprintln!("  Would modify:  {rc}");
-        qprintln!("  Would backup:  {rc}.lean-ctx.bak");
+        qprintln!("  Would backup:  {rc} (to config-backups/ in the data directory)");
         qprintln!("  Would alias:   git npm pnpm yarn cargo docker docker-compose kubectl");
         qprintln!("                 gh pip pip3 ruff go golangci-lint eslint prettier tsc");
         qprintln!("                 curl wget php composer (24 commands + k)");

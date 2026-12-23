@@ -2,7 +2,7 @@
 use std::path::Path;
 
 use crate::tools::CrpMode;
-use lean_ctx::core::bm25_index::{BM25Index, format_search_results};
+use lean_ctx::core::bm25_index::{BM25Index, SaveOutcome, format_search_results};
 #[cfg(feature = "embeddings")]
 use lean_ctx::core::embedding_index::EmbeddingIndex;
 #[cfg(feature = "embeddings")]
@@ -159,8 +159,12 @@ fn handle_inner(
             Bm25LoadResult::Building => return BM25_BUILDING.to_string(),
         }
     };
+    let incomplete = index.incomplete_note();
     if index.doc_count == 0 {
-        return "No admitted text chunks available for local search.".to_string();
+        return with_note(
+            "No admitted text chunks available for local search.".to_string(),
+            incomplete,
+        );
     }
     // Synonyms of a vault glossary and of the project's local glossary file
     // join the query (admitted text only); the output shows the query as asked.
@@ -169,7 +173,7 @@ fn handle_inner(
     );
     let searched = expanded.as_deref().unwrap_or(query);
 
-    match mode.as_str() {
+    let answer = match mode.as_str() {
         "bm25" => {
             let mut results =
                 index.search(searched, filtered_candidate_k(top_k, filter.is_active()));
@@ -232,7 +236,24 @@ fn handle_inner(
             searched,
             query,
         ),
+    };
+    with_note(answer, incomplete)
+}
+
+/// `out` with the note that the searched index is incomplete, as its last
+/// line. An error keeps its text.
+pub(super) fn with_note(mut out: String, note: Option<&str>) -> String {
+    if let Some(note) = note
+        && !out.starts_with("ERR:")
+        && out != BM25_BUILDING
+    {
+        if !out.ends_with('\n') {
+            out.push('\n');
+        }
+        out.push_str(note);
+        out.push('\n');
     }
+    out
 }
 
 /// The default-mode hybrid run over the persisted index, or `None` to answer
@@ -254,6 +275,7 @@ fn default_hybrid(
     if index.doc_count == 0 {
         return None;
     }
+    let incomplete = index.incomplete_note();
     let expanded = lean_ctx::core::providers::vault_pages::glossary::expand_query_with_local(
         &index, root, query,
     );
@@ -264,7 +286,8 @@ fn default_hybrid(
         |idx| hybrid_search_mode(searched, root, idx, top_k, compact, filter),
         || load_or_refresh_bm25(root),
     );
-    (!out.starts_with("ERR:") && out != BM25_BUILDING).then(|| show_asked(out, searched, query))
+    (!out.starts_with("ERR:") && out != BM25_BUILDING)
+        .then(|| with_note(show_asked(out, searched, query), incomplete))
 }
 
 /// `out` with its header echoing the query as asked instead of the
@@ -408,6 +431,10 @@ fn search_hits_inner(
     } else {
         BM25Index::load_or_build(root)
     };
+    if let Some(note) = index.incomplete_note() {
+        // The hits are structured; the note goes to the log (stderr).
+        tracing::warn!("{note}");
+    }
     if index.doc_count == 0 {
         return Ok(Vec::new());
     }
@@ -472,15 +499,42 @@ fn handle_reindex_inner(path: &str) -> String {
     };
     let root = root_buf.as_path();
 
-    let idx = BM25Index::build_from_directory(root);
+    let (idx, saved) = BM25Index::reindex(root);
+    reindex_answer(root, &idx, &saved.transpose())
+}
+
+/// "Reindexed" only when the index was built to its end and is on disk.
+fn reindex_answer(
+    root: &Path,
+    idx: &BM25Index,
+    saved: &std::io::Result<Option<SaveOutcome>>,
+) -> String {
+    let root = root.display();
     let files = idx.files.len();
     let chunks = idx.doc_count;
-    let _ = idx.save(root);
-
-    format!(
-        "Reindexed {}: {files} files, {chunks} chunks",
-        root.display()
-    )
+    match saved {
+        Err(e) => format!("ERR: reindex of {root} failed, the index was not saved: {e}"),
+        Ok(Some(SaveOutcome::SkippedTooLarge {
+            compressed_bytes,
+            limit_bytes,
+        })) => format!(
+            "ERR: reindex of {root} was not saved: {:.1} MB compressed exceeds the {:.0} MB cap. \
+             Raise LEAN_CTX_BM25_MAX_CACHE_MB (or bm25_max_cache_mb in config) or add extra_ignore_patterns.",
+            *compressed_bytes as f64 / 1_048_576.0,
+            *limit_bytes as f64 / 1_048_576.0
+        ),
+        Ok(None) => format!(
+            "ERR: reindex of {root} stopped early under memory pressure; \
+             the previous index is kept: {files} files, {chunks} chunks"
+        ),
+        Ok(Some(SaveOutcome::Persisted { .. })) if idx.is_incomplete() => format!(
+            "ERR: reindex of {root} stopped early under memory pressure; \
+             a partial index was saved: {files} files, {chunks} chunks"
+        ),
+        Ok(Some(SaveOutcome::Persisted { .. })) => {
+            format!("Reindexed {root}: {files} files, {chunks} chunks")
+        }
+    }
 }
 
 #[must_use]
@@ -620,7 +674,7 @@ fn handle_find_related_inner(
     };
 
     lines.insert(0, header);
-    lines.join("")
+    with_note(lines.join(""), index.incomplete_note())
 }
 
 fn find_related_internal(

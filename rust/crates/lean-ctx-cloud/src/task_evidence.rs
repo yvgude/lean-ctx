@@ -491,6 +491,9 @@ pub(crate) fn send(
     if ready.is_empty() {
         return Ok(run);
     }
+    if let Some(stop) = crate::throttle::stop_hold(store, now) {
+        return Err(stop);
+    }
     let keys = InstanceKeys::load(store)?;
     for ((evidence, route), item) in ready {
         let request = sign(&keys, evidence)?;
@@ -509,6 +512,11 @@ pub(crate) fn send(
             )) => {
                 clear(&outbox);
                 return Ok(run);
+            }
+            Err(error @ CloudError::TeamStopped { .. }) => {
+                let mut item = item;
+                outbox.hold_for_stop(&mut item, &error)?;
+                return Err(error);
             }
             Err(error) if error.is_transient() => {
                 let retry_after = error.retry_after_at(now);

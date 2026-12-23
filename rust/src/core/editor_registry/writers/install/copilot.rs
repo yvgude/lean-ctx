@@ -51,7 +51,7 @@ pub(crate) fn write_copilot_cli(
 
         servers_obj.insert("lean-ctx".to_string(), desired);
         let out = serde_json::to_string_pretty(&json).map_err(|e| e.to_string())?;
-        crate::config_io::write_atomic_with_backup(&target.config_path, &out)?;
+        crate::config_io::write_edited(&target.config_path, Some(&content), &out)?;
         return Ok(WriteResult {
             action: WriteAction::Updated,
             note: None,
@@ -73,7 +73,7 @@ pub(crate) fn write_copilot_cli(
         }
     }))
     .map_err(|e| e.to_string())?;
-    crate::config_io::write_atomic_with_backup(&target.config_path, &content)?;
+    crate::config_io::write_edited(&target.config_path, None, &content)?;
     Ok(WriteResult {
         action: WriteAction::Created,
         note: None,

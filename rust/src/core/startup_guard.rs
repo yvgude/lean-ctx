@@ -1,5 +1,6 @@
 use std::io::Write as _;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 pub const CRASH_LOOP_WINDOW_SECS: u64 = 60;
@@ -16,21 +17,38 @@ pub fn crash_loop_log_path(process_name: &str) -> Option<PathBuf> {
 
 pub struct StartupLockGuard {
     path: PathBuf,
+    /// What this holder wrote into the lock file. A lock evicted as stale and
+    /// taken by another holder has other content and is not ours to change.
+    content: String,
 }
 
 impl StartupLockGuard {
     pub fn touch(&self) {
         // Refresh the lock's mtime so stale eviction doesn't reclaim an active
-        // long-running holder, while preserving the owner PID line so a crashed
-        // holder can still be detected as dead by other processes.
-        if let Ok(mut f) = std::fs::OpenOptions::new()
-            .write(true)
-            .truncate(true)
-            .open(&self.path)
+        // long-running holder. The content stays, so a crashed holder can still
+        // be detected as dead by other processes.
+        if self.is_ours()
+            && let Ok(f) = std::fs::OpenOptions::new().write(true).open(&self.path)
         {
-            let _ = writeln!(f, "{}", std::process::id());
+            let _ = f.set_modified(std::time::SystemTime::now());
         }
     }
+
+    fn is_ours(&self) -> bool {
+        std::fs::read_to_string(&self.path).is_ok_and(|content| content == self.content)
+    }
+}
+
+/// The owner PID on the first line (what waiters check), then a value that
+/// tells two holders in one process apart.
+fn lock_content() -> String {
+    static ACQUIRED: AtomicU64 = AtomicU64::new(0);
+    let started = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let count = ACQUIRED.fetch_add(1, Ordering::Relaxed);
+    format!("{}\n{started:x}-{count}\n", std::process::id())
 }
 
 /// Decides whether a currently-held lock file can be reclaimed by a waiter.
@@ -60,7 +78,9 @@ fn lock_is_reclaimable(path: &std::path::Path, stale_after: Duration) -> bool {
 
 impl Drop for StartupLockGuard {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
+        if self.is_ours() {
+            let _ = std::fs::remove_file(&self.path);
+        }
     }
 }
 
@@ -108,8 +128,13 @@ pub fn try_acquire_lock(
             Ok(mut f) => {
                 // Record the owner PID so a crashed holder's lock can be
                 // reclaimed immediately instead of waiting out `stale_after`.
-                let _ = writeln!(f, "{}", std::process::id());
-                return Some(StartupLockGuard { path });
+                let content = lock_content();
+                if f.write_all(content.as_bytes()).is_err() {
+                    // Without its content the guard could not release it.
+                    let _ = std::fs::remove_file(&path);
+                    return None;
+                }
+                return Some(StartupLockGuard { path, content });
             }
             Err(_) => {
                 if lock_is_reclaimable(&path, stale_after)
@@ -315,7 +340,39 @@ mod tests {
         let g = try_acquire_lock("dead-owner-zero", Duration::ZERO, Duration::from_secs(30));
         assert!(g.is_some(), "zero timeout must still take a reclaimed lock");
         let owner = std::fs::read_to_string(&lock_path).unwrap();
-        assert_eq!(owner.trim(), std::process::id().to_string());
+        assert_eq!(
+            owner.lines().next(),
+            Some(std::process::id().to_string().as_str())
+        );
+    }
+
+    /// A holder whose lock was evicted as stale must leave the next holder's
+    /// lock alone, or a third one gets in beside it.
+    #[test]
+    fn an_evicted_holder_leaves_the_next_holders_lock() {
+        let _env = crate::core::data_dir::test_env_lock();
+        let dir = tempfile::tempdir().unwrap();
+        let _guard = EnvVarGuard::set("LEAN_CTX_DATA_DIR", dir.path());
+        let lock_path = dir.path().join(".evicted.lock");
+        let hour = Duration::from_hours(1);
+
+        let first = try_acquire_lock("evicted", Duration::ZERO, hour).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&lock_path)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - 2 * hour)
+            .unwrap();
+        let second = try_acquire_lock("evicted", Duration::ZERO, hour)
+            .expect("a lock past its age is taken over");
+        let held = std::fs::read_to_string(&lock_path).unwrap();
+
+        first.touch();
+        drop(first);
+        assert_eq!(std::fs::read_to_string(&lock_path).unwrap(), held);
+        assert!(try_acquire_lock("evicted", Duration::ZERO, hour).is_none());
+        drop(second);
+        assert!(!lock_path.exists());
     }
 
     /// A live owner still wins against a zero-timeout caller.

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! #2175: a config migration journal left by an earlier release must not
 //! block later migrations, and a journal that really cannot be verified must
-//! neither flip telemetry consent in memory nor warn on every command.
+//! neither touch the telemetry opt-out nor warn on every command.
 
 use super::Config;
 
@@ -37,10 +37,7 @@ fn write_config(raw: &str) -> std::path::PathBuf {
 ///
 /// Every run parses the file on disk, like a real command, not a copy held by
 /// the test: a load from another test thread outside the env lock (or an
-/// interrupted first attempt) may already have persisted the migration and
-/// the legacy telemetry reset. Re-parsing the pre-reset bytes then reported
-/// `enabled = false` although the file said otherwise (Windows CI, "the
-/// persisted reset applies").
+/// interrupted first attempt) may already have persisted the migration.
 fn load_and_migrate() -> Config {
     let mut cfg = migrate_on_disk_config();
     if cfg!(windows) && refused_by_a_transient_write_error() {
@@ -123,16 +120,15 @@ fn journal_left_by_3_11_0_no_longer_blocks_the_next_migration() {
     assert!(!backup.exists() && !receipt.exists());
 }
 
-/// A journal that cannot be verified keeps the migration paused. The pending
-/// legacy telemetry reset must not take effect in memory while the file still
-/// says `enabled = false`, and stays pending for a later successful run.
+/// A journal that cannot be verified keeps the migration paused and the file
+/// untouched. The saved `enabled = false` holds while it is paused and after
+/// the migration went through.
 #[test]
 fn refused_persist_keeps_the_saved_opt_out_and_reports_once() {
     let raw = "terse_agent = \"full\"\n\n[telemetry]\nenabled = false\n";
     // The config and the unverifiable journal exist before the env points at
-    // the directory: a config load from a test outside the env lock must not
-    // see it empty, take it for a fresh install and mark the legacy reset done
-    // (Windows CI, main 4a19f6a391).
+    // the directory, so a config load from a test outside the env lock never
+    // sees a half-written state (Windows CI, main 4a19f6a391).
     let isolated = crate::core::data_dir::isolated_data_dir_with(|dir| {
         let (backup, receipt) = journal_paths(&dir.join("config.toml"));
         std::fs::write(dir.join("config.toml"), raw).expect("config");
@@ -143,7 +139,6 @@ fn refused_persist_keeps_the_saved_opt_out_and_reports_once() {
     let path = Config::path().expect("isolated config path");
     assert_eq!(path, isolated.path().join("config.toml"));
     let (backup, receipt) = journal_paths(&path);
-    assert!(crate::core::telemetry_consent::legacy_opt_out_reset_pending());
 
     let cfg = load_and_migrate();
 
@@ -152,7 +147,6 @@ fn refused_persist_keeps_the_saved_opt_out_and_reports_once() {
         "on-disk opt-out stays authoritative"
     );
     assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
-    assert!(crate::core::telemetry_consent::legacy_opt_out_reset_pending());
     let first = std::fs::read_to_string(pause_marker()).expect("reported once");
 
     // Same state: same fingerprint, no new report.
@@ -165,16 +159,16 @@ fn refused_persist_keeps_the_saved_opt_out_and_reports_once() {
     load_and_migrate();
     assert_ne!(std::fs::read_to_string(pause_marker()).unwrap(), first);
 
-    // Once the user moves the journal away, the migration and the reset run.
+    // Once the user moves the journal away, the migration runs.
     std::fs::remove_file(&backup).unwrap();
     std::fs::remove_file(&receipt).unwrap();
     let cfg = load_and_migrate();
     assert_migration_persisted(&path);
-    assert!(cfg.telemetry.enabled, "the persisted reset applies");
-    assert!(!crate::core::telemetry_consent::legacy_opt_out_reset_pending());
+    assert!(!cfg.telemetry.enabled, "the migration keeps the opt-out");
     assert!(!pause_marker().exists());
     let migrated = std::fs::read_to_string(&path).unwrap();
     assert!(migrated.contains("compression_level"), "{migrated}");
+    assert!(migrated.contains("enabled = false"), "{migrated}");
 }
 
 /// Review #6: the message names both journal files and the action that works

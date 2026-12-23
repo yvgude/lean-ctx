@@ -35,6 +35,7 @@ fn params(path: &std::path::Path, ops: Vec<AnchorOp>) -> PatchParams {
         diff_max_lines: 200,
         allow_lossy_utf8: false,
         validate_syntax: true,
+        reader: "agent-a".to_string(),
     }
 }
 
@@ -803,4 +804,197 @@ fn editing_through_symlink_is_rejected() {
     assert!(text.contains("symlink"), "{text}");
     assert!(matches!(effect, CacheEffect::None));
     assert_eq!(std::fs::read_to_string(&real).unwrap(), "fn old() {}\n");
+}
+
+/// One `set_line` on `path` with the anchor of `content` at `line`.
+fn set(path: &std::path::Path, line: usize, content: &str, new_text: &str) -> (String, bool) {
+    let op = AnchorOp::SetLine {
+        line,
+        hash: line_hash(content),
+        new_text: new_text.to_string(),
+    };
+    let (text, effect) = run_io(&params(path, vec![op]), "");
+    (text, matches!(effect, CacheEffect::Invalidate))
+}
+
+/// A retried `set_line`: line 2 is already changed, and the one line that still
+/// carries the anchored text belongs to another function.
+#[test]
+fn retried_set_line_conflicts_instead_of_editing_the_twin() {
+    let f = make_temp("fn a\n  x = 1\nend\nfn b\n  x = 1\nend\n");
+    let (text, written) = set(f.path(), 2, "  x = 1", "  x = 2");
+    assert!(written, "{text}");
+    let after_first = std::fs::read_to_string(f.path()).unwrap();
+
+    let (text, written) = set(f.path(), 2, "  x = 1", "  x = 2");
+    assert!(!written && text.starts_with("CONFLICT:"), "{text}");
+    assert_eq!(std::fs::read_to_string(f.path()).unwrap(), after_first);
+}
+
+/// The same when somebody else changed the line: no edit was recorded, so
+/// nothing explains why the text is now on line 5 only.
+#[test]
+fn a_duplicate_line_changed_by_an_editor_conflicts() {
+    let now = "fn a\n  x = 9\nend\nfn b\n  x = 1\nend\n";
+    let f = make_temp(now);
+    let (text, written) = set(f.path(), 2, "  x = 1", "  x = 2");
+    assert!(!written && text.starts_with("CONFLICT:"), "{text}");
+    assert_eq!(std::fs::read_to_string(f.path()).unwrap(), now);
+}
+
+/// #812: separate calls against the anchors of one read. Every redirect is
+/// stated with the real line, in the receipt and in the ledger.
+#[test]
+fn anchors_shifted_by_earlier_calls_are_followed_and_reported() {
+    let f = make_temp("one\ntwo\nthree\nfour\nfive\n");
+    let insert = AnchorOp::InsertAfter {
+        line: 1,
+        hash: Some(line_hash("one")),
+        new_text: "new a\nnew b".to_string(),
+    };
+    let (text, _) = run_io(&params(f.path(), vec![insert]), "");
+    assert!(!text.contains("redirected"), "{text}");
+
+    let (text, written) = set(f.path(), 3, "three", "THREE");
+    assert!(written, "{text}");
+    assert!(
+        text.ends_with("\nredirected (shifted by an earlier edit): set_line 3 → 5"),
+        "{text}"
+    );
+
+    let mut batch = params(
+        f.path(),
+        vec![
+            AnchorOp::Delete {
+                start_line: 4,
+                start_hash: line_hash("four"),
+                end_line: 5,
+                end_hash: line_hash("five"),
+            },
+            AnchorOp::SetLine {
+                line: 1,
+                hash: line_hash("one"),
+                new_text: "ONE".to_string(),
+            },
+        ],
+    );
+    batch.evidence = true;
+    let (text, _) = run_io(&batch, "");
+    assert!(text.contains("delete 4-5 → 6-7"), "{text}");
+    assert!(
+        text.contains("1. delete 6-7 (redirected from 4-5) → 0 lines"),
+        "{text}"
+    );
+    assert!(text.contains("2. set_line 1 → 1 line"), "{text}");
+    assert_eq!(
+        std::fs::read_to_string(f.path()).unwrap(),
+        "ONE\nnew a\nnew b\ntwo\nTHREE\n"
+    );
+}
+
+/// An edit by another lean-ctx tool, then one by an editor, both above the
+/// anchored line: it is still followed.
+#[test]
+fn anchors_follow_edits_of_other_tools() {
+    let f = make_temp("a\nb\nc\ntarget\nd\n");
+    let second = "a\nnew\nb\nc\ntarget\nd\n";
+    versions::record_bytes(
+        &f.path().to_string_lossy(),
+        b"a\nb\nc\ntarget\nd\n",
+        second.as_bytes(),
+    );
+    std::fs::write(f.path(), format!("top\n{second}")).unwrap();
+    let (text, written) = set(f.path(), 4, "target", "hit");
+    assert!(written && text.contains("set_line 4 → 6"), "{text}");
+    assert_eq!(
+        std::fs::read_to_string(f.path()).unwrap(),
+        "top\na\nnew\nb\nc\nhit\nd\n"
+    );
+}
+
+/// One CRLF line in an LF file must not turn the whole file into CRLF.
+#[test]
+fn mixed_line_endings_stay_byte_identical_outside_the_edit() {
+    let f = make_temp("a\nb\r\nc\rc\nd\ne");
+    let (text, written) = set(f.path(), 4, "d", "D1\nD2");
+    assert!(written, "{text}");
+    assert_eq!(
+        std::fs::read_to_string(f.path()).unwrap(),
+        "a\nb\r\nc\rc\nD1\nD2\ne"
+    );
+}
+
+/// Equal lines two apart, and an edit by another tool two lines above them: a
+/// twin now stands at the number of every old anchor and carries its hash. No
+/// op may edit it, and the anchors of the conflict must work at once, but only
+/// for the reader who was shown them.
+#[test]
+fn a_stale_anchor_on_an_equal_line_conflicts_until_it_is_fresh() {
+    let read = "fn a\n}\nfn b\n}\nfn c\n}\nfn d\n}\n";
+    let now = format!("use x\nuse y\n{read}");
+    let brace = || line_hash("}");
+    let cases: [(AnchorOp, &str); 4] = [
+        (
+            AnchorOp::SetLine {
+                line: 4,
+                hash: brace(),
+                new_text: "end".into(),
+            },
+            "use x\nuse y\nfn a\nend\nfn b\n}\nfn c\n}\nfn d\n}\n",
+        ),
+        (
+            AnchorOp::InsertAfter {
+                line: 4,
+                hash: Some(brace()),
+                new_text: "end".into(),
+            },
+            "use x\nuse y\nfn a\n}\nend\nfn b\n}\nfn c\n}\nfn d\n}\n",
+        ),
+        (
+            AnchorOp::ReplaceLines {
+                start_line: 4,
+                start_hash: brace(),
+                end_line: 6,
+                end_hash: brace(),
+                new_text: "end".into(),
+            },
+            "use x\nuse y\nfn a\nend\nfn c\n}\nfn d\n}\n",
+        ),
+        (
+            AnchorOp::Delete {
+                start_line: 4,
+                start_hash: brace(),
+                end_line: 6,
+                end_hash: brace(),
+            },
+            "use x\nuse y\nfn a\nfn c\n}\nfn d\n}\n",
+        ),
+    ];
+    for (op, edited) in cases {
+        let f = make_temp(read);
+        let path = f.path().to_string_lossy().to_string();
+        let rows: Vec<(usize, String)> = (1..).zip(read.lines().map(line_hash)).collect();
+        let rows: Vec<(usize, &str)> = rows.iter().map(|(n, h)| (*n, h.as_str())).collect();
+        versions::serve_rows(&path, "agent-a", &rows);
+        std::fs::write(f.path(), &now).unwrap();
+        versions::record_bytes(&path, read.as_bytes(), now.as_bytes());
+
+        let mut other = params(f.path(), vec![op.clone()]);
+        other.reader = "agent-b".to_string();
+        let mine = params(f.path(), vec![op]);
+        for stale in [&other, &mine] {
+            let (text, _) = run_io(stale, "");
+            assert!(text.starts_with("CONFLICT:"), "{text}");
+            assert!(
+                text.contains("line that stood here is now line 6"),
+                "{text}"
+            );
+            assert!(text.contains(&format!("\n4:{}|}}", brace())), "{text}");
+            assert_eq!(std::fs::read_to_string(f.path()).unwrap(), now);
+        }
+
+        let (text, effect) = run_io(&mine, "");
+        assert!(matches!(effect, CacheEffect::Invalidate), "{text}");
+        assert_eq!(std::fs::read_to_string(f.path()).unwrap(), edited);
+    }
 }

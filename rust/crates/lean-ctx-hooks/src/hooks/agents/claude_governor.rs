@@ -33,7 +33,11 @@
 //! arm — the MCP entry and its tool allow-list.
 
 use super::claude::{ensure_command_hook, strip_lean_ctx_hooks};
-use super::shared::remove_managed_md_blocks;
+use super::governor_hosts::{event_array, hooks_object};
+use super::shared::{
+    read_agent_json_config, read_agent_text_config, remove_managed_md_blocks,
+    report_unreadable_agent_config, write_agent_config, write_agent_json_config,
+};
 pub use lean_ctx::core::claude_host::GovernorArm;
 pub use lean_ctx::core::claude_host::is_governor_installed as is_installed;
 use lean_ctx::core::claude_host::rules_block;
@@ -54,6 +58,8 @@ fn settings_path(home: &std::path::Path) -> std::path::PathBuf {
     lean_ctx::core::editor_registry::claude_state_dir(home).join("settings.json")
 }
 
+/// For reading and reverting only: an unreadable file counts as `{}`. A merge
+/// that adds entries must start from [`read_agent_json_config`].
 fn load_json(path: &std::path::Path) -> serde_json::Value {
     std::fs::read_to_string(path)
         .ok()
@@ -64,11 +70,25 @@ fn load_json(path: &std::path::Path) -> serde_json::Value {
 
 fn save_if_changed(path: &std::path::Path, before: &str, value: &serde_json::Value) {
     let after = serde_json::to_string_pretty(value).unwrap_or_default();
-    if after != before {
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
+    if after == before {
+        return;
+    }
+    let result = read_agent_text_config(path).and_then(|current| {
+        let value = if current.trim().is_empty() {
+            serde_json::json!({})
+        } else {
+            lean_ctx::core::jsonc::parse_jsonc(&current).unwrap_or_default()
+        };
+        if serde_json::to_string_pretty(&value).unwrap_or_default() != before {
+            return Err(format!(
+                "{} was changed by another program meanwhile; it was left unchanged",
+                path.display()
+            ));
         }
-        super::super::write_file(path, &after);
+        write_agent_config(path, &current, &after)
+    });
+    if let Err(error) = result {
+        report_unreadable_agent_config("Claude Code", &error);
     }
 }
 
@@ -128,7 +148,9 @@ pub(crate) const NO_MCP_STEPS: &[(&str, fn(&std::path::Path))] = &[
 ];
 
 fn step_settings(home: &std::path::Path) {
-    install_settings(home, GovernorArm::NoMcp);
+    if let Err(error) = install_settings(home, GovernorArm::NoMcp) {
+        report_unreadable_agent_config("Claude Code", &error);
+    }
 }
 fn step_mcp(home: &std::path::Path) {
     apply_mcp_entry(home, GovernorArm::NoMcp);
@@ -154,7 +176,10 @@ pub(crate) fn enable_rule_modes(_home: &std::path::Path) {
 
 /// Install (or re-render) the governor profile. Idempotent.
 pub fn install(home: &std::path::Path, arm: GovernorArm) {
-    install_settings(home, arm);
+    if let Err(error) = install_settings(home, arm) {
+        report_unreadable_agent_config("Claude Code", &error);
+        return;
+    }
     apply_mcp_entry(home, arm);
     write_rules_block(home, arm);
     remove_skill(home);
@@ -168,14 +193,14 @@ pub fn install(home: &std::path::Path, arm: GovernorArm) {
     }
 }
 
-fn install_settings(home: &std::path::Path, arm: GovernorArm) {
+fn install_settings(home: &std::path::Path, arm: GovernorArm) -> Result<(), String> {
     let binary = super::super::resolve_hook_command_binary();
     let path = settings_path(home);
-    let mut root = load_json(&path);
-    let before = serde_json::to_string_pretty(&root).unwrap_or_default();
+    let before = read_agent_json_config(&path, "claude")?;
+    let mut root = before.clone();
     apply_hooks(&mut root, &binary);
     apply_permissions(&mut root, arm);
-    save_if_changed(&path, &before, &root);
+    write_agent_json_config(&path, "claude", &before, &root).map(|_| ())
 }
 
 /// The skill listing rides every request's system prompt.
@@ -201,10 +226,14 @@ fn persist_rule_modes() {
 /// Re-render only the hooks (binary path moves), keeping the chosen arm.
 pub fn refresh(home: &std::path::Path) {
     let path = settings_path(home);
-    let mut root = load_json(&path);
-    let before = serde_json::to_string_pretty(&root).unwrap_or_default();
-    apply_hooks(&mut root, &super::super::resolve_hook_command_binary());
-    save_if_changed(&path, &before, &root);
+    let refreshed = read_agent_json_config(&path, "claude").and_then(|before| {
+        let mut root = before.clone();
+        apply_hooks(&mut root, &super::super::resolve_hook_command_binary());
+        write_agent_json_config(&path, "claude", &before, &root)
+    });
+    if let Err(error) = refreshed {
+        report_unreadable_agent_config("Claude Code", &error);
+    }
     // Installs from before the zero-prefix governor drop their rules block.
     if installed_arm(home) == Some(GovernorArm::NoMcp) {
         write_rules_block(home, GovernorArm::NoMcp);
@@ -267,25 +296,8 @@ fn timed_hook(arr: &mut Vec<serde_json::Value>, matcher: &str, command: &str, ti
     }
 }
 
-fn event_array<'a>(
-    hooks: &'a mut serde_json::Map<String, serde_json::Value>,
-    event: &str,
-) -> Option<&'a mut Vec<serde_json::Value>> {
-    hooks
-        .entry(event.to_string())
-        .or_insert_with(|| serde_json::json!([]))
-        .as_array_mut()
-}
-
 fn apply_hooks(root: &mut serde_json::Value, binary: &str) {
-    let Some(obj) = root.as_object_mut() else {
-        return;
-    };
-    let Some(hooks) = obj
-        .entry("hooks".to_string())
-        .or_insert_with(|| serde_json::json!({}))
-        .as_object_mut()
-    else {
+    let Some(hooks) = hooks_object(root) else {
         return;
     };
     let govern = crate::hooks::hook_shell_command(&binary, "govern");
@@ -309,39 +321,35 @@ fn apply_hooks(root: &mut serde_json::Value, binary: &str) {
             strip_lean_ctx_hooks(arr, action);
         }
     }
-    if let Some(arr) = event_array(hooks, "PreToolUse") {
-        // Security only: Bash allowlist wrap + secret-path deny for native
-        // Read/Grep/Glob. Same contract as today's `hook rewrite` (no host
-        // timeout, 15 s internal fail-open): a short host timeout would let
-        // a violation through unwrapped under load.
-        ensure_command_hook(arr, enforce_matcher, &enforce);
-        // A native write must not reconfigure LeanCTX or the host's hooks.
-        ensure_command_hook(
-            arr,
-            super::governor_hosts::CLAUDE_WRITE_MATCHER,
-            &crate::hooks::hook_shell_command(binary, "write-guard"),
-        );
-        // write-guard stays fail-closed: it is a guard, not a rewrite.
-        super::claude::fail_open_pre_hooks(arr);
-    }
-    if let Some(arr) = event_array(hooks, "PostToolUse") {
-        timed_hook(arr, GOVERN_POST_MATCHER, &govern, timeout);
-        // SendMessage → local bus mirror (one group, no other tool).
-        timed_hook(
-            arr,
-            crate::hook_handlers::send_mirror::SEND_MESSAGE_TOOL,
-            &observe,
-            timeout,
-        );
-    }
+    let arr = event_array(hooks, "PreToolUse");
+    // Security only: Bash allowlist wrap + secret-path deny for native
+    // Read/Grep/Glob. Same contract as today's `hook rewrite` (no host
+    // timeout, 15 s internal fail-open): a short host timeout would let
+    // a violation through unwrapped under load.
+    ensure_command_hook(arr, enforce_matcher, &enforce);
+    // A native write must not reconfigure LeanCTX or the host's hooks.
+    ensure_command_hook(
+        arr,
+        super::governor_hosts::CLAUDE_WRITE_MATCHER,
+        &crate::hooks::hook_shell_command(binary, "write-guard"),
+    );
+    // write-guard stays fail-closed: it is a guard, not a rewrite.
+    super::claude::fail_open_pre_hooks(arr);
+    let arr = event_array(hooks, "PostToolUse");
+    timed_hook(arr, GOVERN_POST_MATCHER, &govern, timeout);
+    // SendMessage → local bus mirror (one group, no other tool).
+    timed_hook(
+        arr,
+        crate::hook_handlers::send_mirror::SEND_MESSAGE_TOOL,
+        &observe,
+        timeout,
+    );
     for event in ["PreCompact", "PostCompact", "SessionStart"] {
-        if let Some(arr) = event_array(hooks, event) {
-            timed_hook(arr, ".*", &govern, timeout);
-        }
+        let arr = event_array(hooks, event);
+        timed_hook(arr, ".*", &govern, timeout);
     }
-    if let Some(arr) = event_array(hooks, "SessionEnd") {
-        timed_hook(arr, ".*", &observe, timeout);
-    }
+    let arr = event_array(hooks, "SessionEnd");
+    timed_hook(arr, ".*", &observe, timeout);
     hooks.retain(|_, v| v.as_array().is_none_or(|a| !a.is_empty()));
 }
 
@@ -363,8 +371,14 @@ fn apply_permissions(root: &mut serde_json::Value, arm: GovernorArm) {
 
 fn apply_mcp_entry(home: &std::path::Path, arm: GovernorArm) {
     let path = lean_ctx::core::editor_registry::claude_mcp_json_path(home);
-    let mut root = load_json(&path);
-    let before = serde_json::to_string_pretty(&root).unwrap_or_default();
+    let before = match read_agent_json_config(&path, "claude") {
+        Ok(before) => before,
+        Err(error) => {
+            report_unreadable_agent_config("Claude Code", &error);
+            return;
+        }
+    };
+    let mut root = before.clone();
     let Some(obj) = root.as_object_mut() else {
         return;
     };
@@ -378,6 +392,10 @@ fn apply_mcp_entry(home: &std::path::Path, arm: GovernorArm) {
             let servers = obj
                 .entry("mcpServers".to_string())
                 .or_insert_with(|| serde_json::json!({}));
+            // A malformed value is refused by the writer below.
+            if !servers.is_object() {
+                *servers = serde_json::json!({});
+            }
             if let Some(servers) = servers.as_object_mut() {
                 // No initialize instructions (`declines_rule_steering`).
                 let mut env = serde_json::Map::new();
@@ -397,14 +415,22 @@ fn apply_mcp_entry(home: &std::path::Path, arm: GovernorArm) {
             }
         }
     }
-    save_if_changed(&path, &before, &root);
+    if let Err(error) = write_agent_json_config(&path, "claude", &before, &root) {
+        report_unreadable_agent_config("Claude Code", &error);
+    }
 }
 
 fn write_rules_block(home: &std::path::Path, arm: GovernorArm) {
     let dir = lean_ctx::core::editor_registry::claude_state_dir(home);
     let _ = std::fs::create_dir_all(&dir);
     let path = dir.join("CLAUDE.md");
-    let existing = std::fs::read_to_string(&path).unwrap_or_default();
+    let existing = match read_agent_text_config(&path) {
+        Ok(existing) => existing,
+        Err(error) => {
+            report_unreadable_agent_config("Claude Code", &error);
+            return;
+        }
+    };
     let cleaned = remove_managed_md_blocks(&existing, BLOCK_START, BLOCK_END);
     let cleaned = cleaned.trim();
     let updated = match (rules_block(arm), cleaned.is_empty()) {
@@ -420,8 +446,8 @@ fn write_rules_block(home: &std::path::Path, arm: GovernorArm) {
         }
         (None, false) => format!("{cleaned}\n"),
     };
-    if updated != existing {
-        super::super::write_file(&path, &updated);
+    if let Err(error) = write_agent_config(&path, &existing, &updated) {
+        report_unreadable_agent_config("Claude Code", &error);
     }
 }
 

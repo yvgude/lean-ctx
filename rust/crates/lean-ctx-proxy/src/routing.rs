@@ -11,7 +11,9 @@
 //!
 //! LeanCTX never picks a model on its own. The rewrite is recorded as
 //! `routed_from` on the usage record so the operator can see it happened.
-//! Missing rules/model and unavailable target shapes leave the body unchanged.
+//! A model that is no alias leaves the body unchanged. An alias whose target
+//! cannot take the request is an [`UnroutableAlias`]: the caller refuses the
+//! request, so it never reaches a provider the operator did not choose.
 
 use lean_ctx::core::config::{
     ResolvedProvider, RoutingRules, Upstreams, WireShape, parse_route_target,
@@ -51,9 +53,19 @@ pub struct RouteDecision {
     pub xlat: bool,
 }
 
+/// The requested model is a configured alias, but its target cannot take this
+/// request. Forwarding it anyway would hand the content to the default provider.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnroutableAlias;
+
 /// Applies the alias rules to a parsed request body. On a match the body's
 /// `model` field is rewritten in place and the decision is returned; without a
-/// match or reachable target the body is untouched and `None` is returned.
+/// match the body is untouched and the answer is `Ok(None)`.
+///
+/// # Errors
+/// [`UnroutableAlias`] when the model is an alias with no usable target: a
+/// malformed target, an unknown provider, or a wire shape this request cannot
+/// be translated to. The body is untouched.
 ///
 /// `xlat_ok` — the caller vouches that this request may be shape-translated
 /// (exact messages-create path, `shape-xlat` compiled in). Subpaths like
@@ -65,24 +77,28 @@ pub fn route_request(
     upstreams: &Upstreams,
     rules: &RoutingRules,
     xlat_ok: bool,
-) -> Option<RouteDecision> {
+) -> Result<Option<RouteDecision>, UnroutableAlias> {
     if !rules.is_active() {
-        return None;
+        return Ok(None);
     }
     // Body-addressed model dialects route. Gemini keys the model in the URL
     // path and ChatGPT-backend is OAuth'd Codex traffic — both passthrough.
     let request_shape = match provider_label {
         "Anthropic" => WireShape::Anthropic,
         "OpenAI" => WireShape::OpenAi,
-        _ => return None,
+        _ => return Ok(None),
     };
-    let requested = parsed
-        .get("model")
-        .and_then(serde_json::Value::as_str)?
-        .trim()
-        .to_string();
-    let target = rules.aliases.get(&requested)?;
-    let (provider, new_model) = parse_route_target(target)?;
+    let Some(requested) = parsed.get("model").and_then(serde_json::Value::as_str) else {
+        return Ok(None);
+    };
+    let requested = requested.trim().to_string();
+    let Some(target) = rules.aliases.get(&requested) else {
+        return Ok(None);
+    };
+    let Some((provider, new_model)) = parse_route_target(target) else {
+        tracing::warn!("[proxy.routing] alias '{requested}' has a malformed target — refused");
+        return Err(UnroutableAlias);
+    };
     let new_model = new_model.to_string();
 
     let resolved = match provider {
@@ -91,11 +107,11 @@ pub fn route_request(
     };
 
     if new_model == requested && resolved.upstream_base.is_none() {
-        return None; // no-op rule
+        return Ok(None); // no-op rule
     }
 
     parsed["model"] = serde_json::Value::String(new_model.clone());
-    Some(RouteDecision {
+    Ok(Some(RouteDecision {
         model: new_model,
         routed_from: requested,
         provider_id: resolved.provider_id,
@@ -106,7 +122,43 @@ pub fn route_request(
         region: resolved.region,
         gateway_managed_credential: resolved.gateway_managed_credential,
         xlat: resolved.xlat,
-    })
+    }))
+}
+
+/// The alias decision for a whole request document, on its model names alone;
+/// `doc` is not changed. A batch (`requests[].params.model`) goes to one
+/// upstream as a whole, so an alias inside it cannot be applied.
+///
+/// # Errors
+/// [`UnroutableAlias`] as for [`route_request`], and for a batch that names an
+/// alias.
+pub fn probe_document(
+    doc: &serde_json::Value,
+    provider_label: &str,
+    upstreams: &Upstreams,
+    rules: &RoutingRules,
+    xlat_ok: bool,
+) -> Result<Option<RouteDecision>, UnroutableAlias> {
+    let probe = |model: &serde_json::Value| {
+        route_request(
+            &mut serde_json::json!({ "model": model }),
+            provider_label,
+            upstreams,
+            rules,
+            xlat_ok,
+        )
+    };
+    let batch = doc.get("requests").and_then(serde_json::Value::as_array);
+    for model in batch
+        .into_iter()
+        .flatten()
+        .filter_map(|request| request.pointer("/params/model"))
+    {
+        if probe(model)?.is_some() {
+            return Err(UnroutableAlias);
+        }
+    }
+    doc.get("model").map_or(Ok(None), probe)
 }
 
 /// A resolved route target. `Default` = model-only rewrite (upstream unchanged).
@@ -125,13 +177,13 @@ struct ResolvedTarget {
 /// Resolves a route-target provider name, enforcing the shape rules: same
 /// shape always routes; Anthropic→OpenAI routes with the translation flag when
 /// the `shape-xlat` feature is compiled in and the caller allowed it. Unknown
-/// ids and untranslatable shape pairs are logged and route nothing.
+/// ids and untranslatable shape pairs are logged and refused.
 fn resolve_provider(
     name: &str,
     request_shape: WireShape,
     upstreams: &Upstreams,
     xlat_ok: bool,
-) -> Option<ResolvedTarget> {
+) -> Result<ResolvedTarget, UnroutableAlias> {
     let (
         target_shape,
         base_url,
@@ -172,20 +224,20 @@ fn resolve_provider(
         // only: an alias would need the instance-token admission on the
         // shared forward path, and serving Anthropic-shaped agents through
         // translation is the owner-open Q3 (`[cloud] models_anthropic_agents`,
-        // docs/model-access-subscription.md §9). Until then: passthrough.
+        // docs/model-access-subscription.md §9). Until then: refused.
         id if id == lean_ctx_ext::core::cloud_models::PROVIDER_ID => {
             tracing::warn!(
                 "[proxy.routing] target '{id}' is served at /providers/{id}/ only; \
-                 routing aliases to it are not supported yet (Q3) — passthrough"
+                 routing aliases to it are not supported yet (Q3) — refused"
             );
-            return None;
+            return Err(UnroutableAlias);
         }
         id => {
             let Some(p) = upstreams.provider_by_id(id) else {
                 tracing::warn!(
-                    "[proxy.routing] target provider '{id}' not in [[proxy.providers]] — passthrough"
+                    "[proxy.routing] target provider '{id}' not in [[proxy.providers]] — refused"
                 );
-                return None;
+                return Err(UnroutableAlias);
             };
             (
                 p.shape,
@@ -211,13 +263,13 @@ fn resolve_provider(
     } else {
         tracing::warn!(
             "[proxy.routing] target '{name}' speaks {} but the request is {} — \
-             not translatable here, passthrough",
+             not translatable here, refused",
             target_shape.as_str(),
             request_shape.as_str()
         );
-        return None;
+        return Err(UnroutableAlias);
     };
-    Some(ResolvedTarget {
+    Ok(ResolvedTarget {
         provider_id: Some(name.to_string()),
         upstream_base: Some(base_url),
         credential,
@@ -317,6 +369,7 @@ mod tests {
             &rules(&[("acme/fast", "foundry:gpt-4o-mini")]),
             false,
         )
+        .expect("usable target")
         .expect("routed");
         assert_eq!(body["model"], "gpt-4o-mini");
         assert_eq!(d.routed_from, "acme/fast");
@@ -345,6 +398,7 @@ mod tests {
             &rules(&[("claude-opus-4-5", "claude-sonnet-4-5")]),
             false,
         )
+        .expect("usable target")
         .expect("routed");
         assert_eq!(body["model"], "claude-sonnet-4-5");
         assert_eq!(d.upstream_base, None);
@@ -356,9 +410,9 @@ mod tests {
     }
 
     #[test]
-    fn cross_shape_target_is_passthrough_when_xlat_not_allowed() {
+    fn cross_shape_target_is_refused_when_xlat_not_allowed() {
         // Anthropic request → OpenAI-shape foundry with xlat_ok=false (wrong
-        // path, e.g. count_tokens): must stay passthrough.
+        // path, e.g. count_tokens): no usable target.
         let mut body =
             json!({"model": "claude-opus-4-5", "messages": [{"role":"user","content":"hi"}]});
         let before = body.clone();
@@ -369,8 +423,8 @@ mod tests {
             &rules(&[("claude-opus-4-5", "foundry:gpt-4o-mini")]),
             false,
         );
-        assert_eq!(d, None);
-        assert_eq!(body, before, "fail-open must leave the body untouched");
+        assert_eq!(d, Err(UnroutableAlias));
+        assert_eq!(body, before, "a refusal must leave the body untouched");
     }
 
     #[cfg(feature = "shape-xlat")]
@@ -387,6 +441,7 @@ mod tests {
             &rules(&[("claude-opus-4-5", "foundry:gpt-4o-mini")]),
             true,
         )
+        .expect("usable target")
         .expect("cross-shape route with translation");
         assert!(d.xlat, "decision must carry the translation flag");
         assert_eq!(body["model"], "gpt-4o-mini");
@@ -402,6 +457,7 @@ mod tests {
             &rules(&[("acme/fast", "foundry:gpt-4o-mini")]),
             true,
         )
+        .expect("usable target")
         .expect("within-shape route");
         assert!(!d2.xlat);
     }
@@ -410,7 +466,7 @@ mod tests {
     #[test]
     fn cross_shape_needs_gateway_credential_or_local_target() {
         // An OpenAI-shape target without api_key_env and not local cannot be
-        // reached with the caller's Anthropic credentials → passthrough.
+        // reached with the caller's Anthropic credentials → refused.
         let mut upstreams = upstreams_with_foundry();
         upstreams.providers.push(ResolvedProvider {
             id: "openaiish".into(),
@@ -433,7 +489,7 @@ mod tests {
             &rules(&[("claude-opus-4-5", "openaiish:gpt-4o-mini")]),
             true,
         );
-        assert_eq!(d, None);
+        assert_eq!(d, Err(UnroutableAlias));
         assert_eq!(body, before);
 
         // The same target declared local (e.g. Ollama) needs no credential.
@@ -445,6 +501,7 @@ mod tests {
             &rules(&[("claude-opus-4-5", "openaiish:llama3.3")]),
             true,
         )
+        .expect("usable target")
         .expect("local cross-shape target routes");
         assert!(d.xlat);
         assert_eq!(d.local, Some(true));
@@ -452,8 +509,8 @@ mod tests {
 
     #[cfg(feature = "shape-xlat")]
     #[test]
-    fn openai_to_anthropic_direction_stays_passthrough() {
-        // Only Anthropic→OpenAI is translated; the reverse pair passes through.
+    fn openai_to_anthropic_direction_is_refused() {
+        // Only Anthropic→OpenAI is translated; the reverse pair is refused.
         let mut body = json!({"model": "gpt-5.2", "messages": [{"role":"user","content":"hi"}]});
         let d = route_request(
             &mut body,
@@ -462,29 +519,32 @@ mod tests {
             &rules(&[("gpt-5.2", "claudeish:claude-sonnet-4-5")]),
             true,
         );
-        assert_eq!(d, None);
+        assert_eq!(d, Err(UnroutableAlias));
     }
 
     #[test]
-    fn unknown_provider_and_disabled_rules_are_passthrough() {
+    fn an_unusable_target_is_refused_and_disabled_rules_are_passthrough() {
         let mut body = json!({"model": "m", "messages": [{"role":"user","content":"hi"}]});
         let before = body.clone();
-        assert_eq!(
-            route_request(
-                &mut body,
-                "OpenAI",
-                &upstreams_with_foundry(),
-                &rules(&[("m", "nope:x")]),
-                false,
-            ),
-            None
-        );
+        for target in ["nope:x", "foundry:", "leanctx:x", "gemini:x"] {
+            assert_eq!(
+                route_request(
+                    &mut body,
+                    "OpenAI",
+                    &upstreams_with_foundry(),
+                    &rules(&[("m", target)]),
+                    false,
+                ),
+                Err(UnroutableAlias),
+                "{target}"
+            );
+        }
         // enabled=false → inactive even with rules present.
         let mut off = rules(&[("m", "foundry:x")]);
         off.enabled = Some(false);
         assert_eq!(
             route_request(&mut body, "OpenAI", &upstreams_with_foundry(), &off, false),
-            None
+            Ok(None)
         );
         assert_eq!(body, before);
     }
@@ -501,7 +561,7 @@ mod tests {
                     &rules(&[("m", "x")]),
                     false,
                 ),
-                None,
+                Ok(None),
                 "{label} must not route in M1"
             );
         }
@@ -526,7 +586,7 @@ mod tests {
                 &legacy,
                 false
             ),
-            None
+            Ok(None)
         );
         assert_eq!(body, before);
     }

@@ -64,8 +64,9 @@ This is the function behind the old "update changed my settings" complaint. It:
   which always refreshes MCP configs (so the editor reconnects to the new
   binary) but only touches rules when allowed.
 
-> The unchanged version of any file lean-ctx edits is always in a sibling
-> `*.lean-ctx.bak`. Rules edits only ever change content between
+> A config or rules file is copied to `config-backups/` in the lean-ctx data
+> directory before lean-ctx edits it: `….original.bak` is the state before the
+> first edit, `….latest.bak` the state before the last one. Rules edits only ever change content between
 > `<!-- lean-ctx -->` markers.
 
 ### Auto-update scheduling
@@ -108,9 +109,12 @@ curl -fsSL https://leanctx.com/install.sh | sh -s -- --uninstall
 3. MCP configs + rules files (unless `--keep-config`).
 4. Agent hook files, plan-mode settings, skill dirs, project agent files.
 5. Proxy autostart + daemon autostart (LaunchAgent/systemd `unload` + file removal).
-6. Orphaned `.lean-ctx.bak` / `.tmp` backups across all known editor dirs.
+6. Orphaned `.lean-ctx.bak` / `.tmp` backups across all known editor dirs. A plain
+   `.bak` that mentions lean-ctx may be your own copy: it is listed and stays.
 7. The data directory (`~/.lean-ctx`, `~/.config/lean-ctx`) + project-local
-   `.lean-ctx/` and `.lean-ctx-id`.
+   `.lean-ctx/` and `.lean-ctx-id`. `config-backups/`, the copies of your own
+   config files, stays; its path is printed. Delete it yourself when you no longer
+   need it. A later reinstall works with it in place.
 8. **The binary itself** (unless `--keep-binary`): the managed copy/symlink in
    `~/.local/bin` (or `$LEAN_CTX_INSTALL_DIR`), `/usr/local/bin`, and the running
    executable. On Unix the running binary is unlinked safely (the process keeps
@@ -119,7 +123,8 @@ curl -fsSL https://leanctx.com/install.sh | sh -s -- --uninstall
    - Homebrew → defers with `brew uninstall lean-ctx`
    - a build under `target/release` → left alone (your repo checkout)
 
-Every edit backs up first; successful surgical edits then clean their backups.
+Every edit backs up first; edits of agent configs and rules files then clean
+their `.lean-ctx.bak`, the copies of RC files stay in `config-backups/`.
 Afterwards: restart your shell, then `command -v lean-ctx  # should print nothing`.
 
 ---

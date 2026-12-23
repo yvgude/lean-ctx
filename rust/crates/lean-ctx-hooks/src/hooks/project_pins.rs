@@ -250,7 +250,7 @@ pub fn heal_global_project_pins(home: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
         match heal_content(&path, &content) {
             Some(updated) => {
                 migrate_extra_roots(&content);
-                if lean_ctx::config_io::write_atomic_with_backup(&path, &updated).is_ok() {
+                if lean_ctx::config_io::write_edited(&path, Some(&content), &updated).is_ok() {
                     healed.push(path);
                 } else {
                     manual.push(path);

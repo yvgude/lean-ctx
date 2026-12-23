@@ -52,10 +52,18 @@ pub fn load_or_refresh_bm25(root: &Path) -> Bm25LoadResult {
     // index still answers this call, but it now also triggers the refresh that
     // makes the next call complete, and it is not pinned into the resident
     // cache so the rebuilt index is picked up as soon as it is persisted.
-    if let Some(idx) = crate::core::index_orchestrator::try_load_bm25_index(&root_str) {
+    if let Some(mut idx) = crate::core::index_orchestrator::try_load_bm25_index(&root_str) {
         if crate::core::bm25_index::bm25_index_looks_stale_fast(&idx, root) {
             tracing::debug!("[bm25_store: stale on-disk index for {root_str}; refreshing]");
-            crate::core::index_orchestrator::ensure_all_background(&root_str);
+            if crate::core::build_backoff::may_build(
+                crate::core::build_backoff::IndexKind::Bm25,
+                root,
+            ) {
+                crate::core::index_orchestrator::ensure_all_background(&root_str);
+            } else {
+                // Its refresh was stopped a moment ago: say so with the results.
+                idx.build_stopped = true;
+            }
             return Bm25LoadResult::Ready(std::sync::Arc::new(idx));
         }
         let idx = std::sync::Arc::new(idx);

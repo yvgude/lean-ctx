@@ -13,6 +13,7 @@
 //! counters (#498):
 //! `{"mode":"both","query":…,"top_k":…,"bm25":{"indexed_chunks":…,"results":[hit…]},
 //!   "dense":{"indexed_chunks":…,"embeddings_coverage":…,"results":[hit…]} | {"error":…}}`
+//! (`dense` ends with `"note":…` when its index is incomplete)
 //! with `hit = {"rank","score","file","symbol","kind","start_line","end_line","snippet"}`.
 
 use std::cell::RefCell;
@@ -94,8 +95,9 @@ fn dense_ranking(query: &str, root: &Path, top_k: usize, filter: &SearchFilter) 
             Bm25LoadResult::Building => return error(BM25_BUILDING),
         }
     };
+    let incomplete = index.incomplete_note();
     if index.doc_count == 0 {
-        return section(0, None, Vec::new());
+        return noted(section(0, None, Vec::new()), incomplete);
     }
     let expanded = lean_ctx::core::providers::vault_pages::glossary::expand_query_with_local(
         &index, root, query,
@@ -132,7 +134,15 @@ fn dense_ranking(query: &str, root: &Path, top_k: usize, filter: &SearchFilter) 
             )
         })
         .collect();
-    section(indexed, Some(coverage), hits)
+    noted(section(indexed, Some(coverage), hits), incomplete)
+}
+
+/// The section with a `note` when its index is incomplete.
+fn noted(mut section: Value, note: Option<&str>) -> Value {
+    if let (Some(note), Some(fields)) = (note, section.as_object_mut()) {
+        fields.insert("note".into(), json!(note));
+    }
+    section
 }
 
 fn section(indexed: usize, coverage: Option<f64>, hits: Vec<Value>) -> Value {

@@ -5,6 +5,11 @@ use super::super::{
     shell_quoted_binary, write_file, write_wrapper_file,
 };
 use super::claude_delegation::ensure_bash_rewrite_hook;
+use super::governor_hosts::{event_array, hooks_object};
+use super::shared::{
+    read_agent_json_config, read_agent_text_config, report_unreadable_agent_config,
+    write_agent_config, write_agent_json_config,
+};
 #[cfg(test)]
 use lean_ctx::core::claude_md::{
     CLAUDE_MD_BLOCK_CONTENT_MCP, CLAUDE_MD_BLOCK_END, CLAUDE_MD_BLOCK_VERSION,
@@ -74,47 +79,33 @@ fn install_claude_mcp_server(home: &std::path::Path) {
     let config_path = lean_ctx::core::editor_registry::claude_mcp_json_path(home);
     let binary = super::super::resolve_binary_path();
 
-    let existing = std::fs::read_to_string(&config_path).unwrap_or_default();
+    let existing = match read_agent_text_config(&config_path) {
+        Ok(existing) => existing,
+        Err(error) => return report_unreadable_agent_config("Claude Code", &error),
+    };
     if existing.contains("\"lean-ctx\"") && existing.contains("mcpServers") {
         // Entry already exists — ensure autoApprove (#1467) and alwaysLoad.
         ensure_claude_mcp_entry_defaults(&config_path, &existing);
         return;
     }
 
-    let parsed: Result<serde_json::Value, _> = if existing.trim().is_empty() {
-        Ok(serde_json::json!({}))
-    } else {
-        lean_ctx::core::jsonc::parse_jsonc(&existing)
-    };
-
-    let auto_approve = lean_ctx::core::editor_registry::writers::auto_approve_tools();
-
-    if let Ok(mut root) = parsed
-        && let Some(obj) = root.as_object_mut()
-    {
-        let servers = obj
-            .entry("mcpServers")
-            .or_insert_with(|| serde_json::json!({}));
-        if let Some(servers_obj) = servers.as_object_mut()
-            && !servers_obj.contains_key("lean-ctx")
-        {
-            servers_obj.insert(
-                "lean-ctx".to_string(),
-                serde_json::json!({
-                    "command": binary,
-                    "args": [],
-                    "autoApprove": auto_approve,
-                    "alwaysLoad": true
-                }),
-            );
-            write_file(
-                &config_path,
-                &serde_json::to_string_pretty(&root).unwrap_or_default(),
-            );
-            if !super::super::mcp_server_quiet_mode() {
-                eprintln!("Added lean-ctx MCP server to {}", config_path.display());
-            }
+    let result = read_agent_json_config(&config_path, "claude").and_then(|before| {
+        let mut root = before.clone();
+        if !root["mcpServers"].is_object() {
+            root["mcpServers"] = serde_json::json!({});
         }
+        root["mcpServers"]["lean-ctx"] = serde_json::json!({
+            "command": binary,
+            "args": [],
+            "autoApprove": lean_ctx::core::editor_registry::writers::auto_approve_tools(),
+            "alwaysLoad": true
+        });
+        write_agent_json_config(&config_path, "claude", &before, &root)
+    });
+    match result {
+        Ok(_) if super::super::mcp_server_quiet_mode() => {}
+        Ok(_) => eprintln!("Added lean-ctx MCP server to {}", config_path.display()),
+        Err(error) => report_unreadable_agent_config("Claude Code", &error),
     }
 }
 
@@ -143,7 +134,9 @@ fn ensure_claude_mcp_entry_defaults(config_path: &std::path::Path, content: &str
     entry.insert("autoApprove".to_string(), desired_json);
     entry.insert("alwaysLoad".to_string(), always_load);
     if let Ok(out) = serde_json::to_string_pretty(&root) {
-        write_file(config_path, &out);
+        if let Err(error) = write_agent_config(config_path, content, &out) {
+            report_unreadable_agent_config("Claude Code", &error);
+        }
     }
 }
 
@@ -169,12 +162,12 @@ pub(crate) fn install_claude_permissions_deny_replace(home: &std::path::Path) {
         return;
     };
     let settings_path = home.join(".claude").join("settings.json");
-    let read_mtime = lean_ctx::config_io::snapshot_mtime(&settings_path);
 
-    let mut json = match read_claude_settings(&settings_path) {
+    let before = match read_claude_settings(&settings_path) {
         Ok(json) => json,
         Err(error) => return report_unreadable_settings(&error),
     };
+    let mut json = before.clone();
 
     let Some(obj) = json.as_object_mut() else {
         return;
@@ -224,9 +217,7 @@ pub(crate) fn install_claude_permissions_deny_replace(home: &std::path::Path) {
         }
     }
 
-    if changed
-        && write_claude_settings(&settings_path, &json, read_mtime)
-        && !mcp_server_quiet_mode()
+    if changed && write_claude_settings(&settings_path, &before, &json) && !mcp_server_quiet_mode()
     {
         if has_mcp {
             eprintln!(
@@ -244,56 +235,35 @@ pub(crate) fn install_claude_permissions_deny_replace(home: &std::path::Path) {
 /// created) or empty. A file that cannot be read or parsed is an error and is
 /// never replaced: the caller leaves it untouched and reports why.
 fn read_claude_settings(path: &std::path::Path) -> Result<serde_json::Value, String> {
-    let content = match std::fs::read_to_string(path) {
-        Ok(content) => content,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            if let Some(dir) = path.parent() {
-                let _ = std::fs::create_dir_all(dir);
-            }
-            return Ok(serde_json::json!({}));
-        }
-        Err(error) => return Err(format!("cannot read {}: {error}", path.display())),
-    };
-    if content.trim().is_empty() {
-        return Ok(serde_json::json!({}));
+    if !path.exists()
+        && let Some(dir) = path.parent()
+    {
+        let _ = std::fs::create_dir_all(dir);
     }
-    lean_ctx::core::jsonc::parse_jsonc(&content).map_err(|error| unparseable_settings(path, &error))
-}
-
-fn unparseable_settings(path: &std::path::Path, error: &serde_json::Error) -> String {
-    format!(
-        "{} is not valid JSON ({error}); it was left unchanged. Fix it (or move it aside) and \
-         run `lean-ctx init --agent claude` again.",
-        path.display()
-    )
+    read_agent_json_config(path, "claude")
 }
 
 /// A refused `settings.json` is reported even in quiet mode: the hooks or
 /// permissions it should carry are missing until the file is fixed.
 fn report_unreadable_settings(error: &str) {
-    tracing::error!("Claude Code settings not updated: {error}");
-    eprintln!("  \x1b[31m✗\x1b[0m Claude Code settings not updated: {error}");
+    report_unreadable_agent_config("Claude Code", error);
 }
 
-/// Write `settings.json` back like every other config writer: atomically,
-/// with a backup, under the config write lock, and refused when the file
-/// changed after `read_mtime` was taken (another writer came in between, its
-/// edit is kept). A failure is reported instead of swallowed; `true` when
-/// written.
+/// Write `settings.json` back like every other config writer; refused when the
+/// file no longer holds `before` (another writer came in between, its edit is
+/// kept). A failure is reported instead of swallowed; `true` when written.
 fn write_claude_settings(
     path: &std::path::Path,
+    before: &serde_json::Value,
     json: &serde_json::Value,
-    read_mtime: Option<std::time::SystemTime>,
 ) -> bool {
-    let written = serde_json::to_string_pretty(json)
-        .map_err(|error| error.to_string())
-        .and_then(|out| {
-            lean_ctx::config_io::write_atomic_with_backup_checked(path, &out, read_mtime)
-        });
-    if let Err(error) = &written {
-        tracing::error!("Error writing {}: {error}", path.display());
+    match write_agent_json_config(path, "claude", before, json) {
+        Ok(written) => written,
+        Err(error) => {
+            report_unreadable_settings(&error);
+            false
+        }
     }
-    written.is_ok()
 }
 
 /// Auto-approve lean-ctx MCP tools in Claude Code's `permissions.allow` so
@@ -301,12 +271,12 @@ fn write_claude_settings(
 /// `settings.json` counterpart to the `autoApprove` field in `~/.claude.json`.
 pub(crate) fn install_claude_permissions_allow_mcp(home: &std::path::Path) {
     let settings_path = home.join(".claude").join("settings.json");
-    let read_mtime = lean_ctx::config_io::snapshot_mtime(&settings_path);
 
-    let mut json = match read_claude_settings(&settings_path) {
+    let before = match read_claude_settings(&settings_path) {
         Ok(json) => json,
         Err(error) => return report_unreadable_settings(&error),
     };
+    let mut json = before.clone();
 
     let Some(obj) = json.as_object_mut() else {
         return;
@@ -336,9 +306,7 @@ pub(crate) fn install_claude_permissions_allow_mcp(home: &std::path::Path) {
         }
     }
 
-    if changed
-        && write_claude_settings(&settings_path, &json, read_mtime)
-        && !mcp_server_quiet_mode()
+    if changed && write_claude_settings(&settings_path, &before, &json) && !mcp_server_quiet_mode()
     {
         eprintln!(
             "  \x1b[32m\u{2713}\x1b[0m Claude Code: auto-approved {} lean-ctx MCP tools in permissions.allow",
@@ -725,12 +693,6 @@ pub(crate) fn install_claude_hook_config(home: &std::path::Path) {
 
     let settings_path =
         lean_ctx::core::editor_registry::claude_state_dir(home).join("settings.json");
-    let settings_content = if settings_path.exists() {
-        std::fs::read_to_string(&settings_path).unwrap_or_default()
-    } else {
-        String::new()
-    };
-
     let bash_matcher = if cfg!(windows) {
         "Bash|PowerShell"
     } else {
@@ -739,58 +701,40 @@ pub(crate) fn install_claude_hook_config(home: &std::path::Path) {
 
     let desired_pretooluse = desired_pretooluse(bash_matcher, &rewrite_cmd, &redirect_cmd);
 
-    if !settings_content.trim().is_empty()
-        && let Err(error) = lean_ctx::core::jsonc::parse_jsonc(&settings_content)
-    {
-        return report_unreadable_settings(&unparseable_settings(&settings_path, &error));
-    }
-    if settings_content.trim().is_empty() {
-        let mut hook_map = serde_json::Map::new();
-        hook_map.insert("PreToolUse".to_string(), desired_pretooluse);
-        super::governor_hosts::ensure_write_guard(
-            &mut hook_map,
-            "PreToolUse",
-            super::governor_hosts::CLAUDE_WRITE_MATCHER,
-            None,
-        );
-        ensure_claude_observe_hooks(&mut hook_map, &observe_cmd);
-        ensure_read_dedup_hook(&mut hook_map, &read_dedup_cmd);
-        let hook_entry = serde_json::json!({ "hooks": serde_json::Value::Object(hook_map) });
-        write_file(
-            &settings_path,
-            &serde_json::to_string_pretty(&hook_entry).unwrap_or_default(),
-        );
-    } else if let Ok(mut existing) = lean_ctx::core::jsonc::parse_jsonc(&settings_content) {
-        let before = serde_json::to_string_pretty(&existing).unwrap_or_default();
-        if let Some(root) = existing.as_object_mut() {
-            let hooks = root
-                .entry("hooks".to_string())
-                .or_insert_with(|| serde_json::json!({}));
-            if let Some(hooks_obj) = hooks.as_object_mut() {
-                let pre = hooks_obj
-                    .entry("PreToolUse".to_string())
-                    .or_insert_with(|| serde_json::json!([]));
-                if let Some(pre_arr) = pre.as_array_mut() {
-                    ensure_bash_rewrite_hook(pre_arr, bash_matcher, &rewrite_cmd, home);
-                    ensure_command_hook(pre_arr, REDIRECT_MATCHER, &redirect_cmd);
-                    fail_open_pre_hooks(pre_arr);
-                }
-                super::governor_hosts::ensure_write_guard(
-                    hooks_obj,
-                    "PreToolUse",
-                    super::governor_hosts::CLAUDE_WRITE_MATCHER,
-                    None,
-                );
-                ensure_claude_observe_hooks(hooks_obj, &observe_cmd);
-                ensure_read_dedup_hook(hooks_obj, &read_dedup_cmd);
-            }
+    let merged = read_agent_json_config(&settings_path, "claude").and_then(|before| {
+        let mut root = before.clone();
+        if before.as_object().is_some_and(serde_json::Map::is_empty) {
+            let mut hook_map = serde_json::Map::new();
+            hook_map.insert("PreToolUse".to_string(), desired_pretooluse);
+            super::governor_hosts::ensure_write_guard(
+                &mut hook_map,
+                "PreToolUse",
+                super::governor_hosts::CLAUDE_WRITE_MATCHER,
+                None,
+            );
+            ensure_claude_observe_hooks(&mut hook_map, &observe_cmd);
+            ensure_read_dedup_hook(&mut hook_map, &read_dedup_cmd);
+            root["hooks"] = serde_json::Value::Object(hook_map);
+        } else if let Some(hooks) = hooks_object(&mut root) {
+            let pre_arr = event_array(hooks, "PreToolUse");
+            ensure_bash_rewrite_hook(pre_arr, bash_matcher, &rewrite_cmd, home);
+            ensure_command_hook(pre_arr, REDIRECT_MATCHER, &redirect_cmd);
+            fail_open_pre_hooks(pre_arr);
+            super::governor_hosts::ensure_write_guard(
+                hooks,
+                "PreToolUse",
+                super::governor_hosts::CLAUDE_WRITE_MATCHER,
+                None,
+            );
+            ensure_claude_observe_hooks(hooks, &observe_cmd);
+            ensure_read_dedup_hook(hooks, &read_dedup_cmd);
         }
-        // Only rewrite (with backup) when the merge actually changed something, so a
-        // no-op `update` doesn't churn the user's settings.json or pile up backups.
-        let after = serde_json::to_string_pretty(&existing).unwrap_or_default();
-        if after != before {
-            write_file(&settings_path, &after);
-        }
+        // Written (with backup) only when the merge changed something, so a no-op
+        // `update` does not churn the user's settings or pile up backups.
+        write_agent_json_config(&settings_path, "claude", &before, &root)
+    });
+    if let Err(error) = merged {
+        return report_unreadable_settings(&error);
     }
     if !mcp_server_quiet_mode() {
         eprintln!("Installed Claude Code hooks at {}", hooks_dir.display());
@@ -807,7 +751,6 @@ pub(crate) fn install_claude_project_hooks(cwd: &std::path::Path) {
     let settings_path = cwd.join(".claude").join("settings.local.json");
     let _ = std::fs::create_dir_all(cwd.join(".claude"));
 
-    let existing = std::fs::read_to_string(&settings_path).unwrap_or_default();
     let bash_matcher = if cfg!(windows) {
         "Bash|PowerShell"
     } else {
@@ -816,47 +759,31 @@ pub(crate) fn install_claude_project_hooks(cwd: &std::path::Path) {
 
     let desired_pretooluse = desired_pretooluse(bash_matcher, &rewrite_cmd, &redirect_cmd);
 
-    if !existing.trim().is_empty()
-        && let Err(error) = lean_ctx::core::jsonc::parse_jsonc(&existing)
-    {
-        return report_unreadable_settings(&unparseable_settings(&settings_path, &error));
-    }
-    if existing.trim().is_empty() {
-        let mut hook_map = serde_json::Map::new();
-        hook_map.insert("PreToolUse".to_string(), desired_pretooluse);
-        ensure_claude_project_observe_hooks(&mut hook_map, &observe_cmd);
-        ensure_read_dedup_hook(&mut hook_map, &read_dedup_cmd);
-        let hook_entry = serde_json::json!({ "hooks": serde_json::Value::Object(hook_map) });
-        write_file(
-            &settings_path,
-            &serde_json::to_string_pretty(&hook_entry).unwrap_or_default(),
-        );
-    } else if let Ok(mut json) = lean_ctx::core::jsonc::parse_jsonc(&existing) {
-        let before = serde_json::to_string_pretty(&json).unwrap_or_default();
-        if let Some(root) = json.as_object_mut() {
-            let hooks = root
-                .entry("hooks".to_string())
-                .or_insert_with(|| serde_json::json!({}));
-            if let Some(hooks_obj) = hooks.as_object_mut() {
-                let pre = hooks_obj
-                    .entry("PreToolUse".to_string())
-                    .or_insert_with(|| serde_json::json!([]));
-                if let Some(pre_arr) = pre.as_array_mut() {
-                    // Project wrappers reference `~/…` scripts too; without a resolvable home
-                    // only inline delegation is detected.
-                    let home = lean_ctx::core::home::resolve_home_dir().unwrap_or_default();
-                    ensure_bash_rewrite_hook(pre_arr, bash_matcher, &rewrite_cmd, &home);
-                    ensure_command_hook(pre_arr, REDIRECT_MATCHER, &redirect_cmd);
-                    fail_open_pre_hooks(pre_arr);
-                }
-                ensure_claude_project_observe_hooks(hooks_obj, &observe_cmd);
-                ensure_read_dedup_hook(hooks_obj, &read_dedup_cmd);
-            }
+    let merged = read_agent_json_config(&settings_path, "claude").and_then(|before| {
+        let mut root = before.clone();
+        if before.as_object().is_some_and(serde_json::Map::is_empty) {
+            let mut hook_map = serde_json::Map::new();
+            hook_map.insert("PreToolUse".to_string(), desired_pretooluse);
+            ensure_claude_project_observe_hooks(&mut hook_map, &observe_cmd);
+            ensure_read_dedup_hook(&mut hook_map, &read_dedup_cmd);
+            root["hooks"] = serde_json::Value::Object(hook_map);
+        } else if let Some(hooks) = hooks_object(&mut root) {
+            // Project wrappers reference `~/…` scripts too; without a resolvable home
+            // only inline delegation is detected.
+            let home = lean_ctx::core::home::resolve_home_dir().unwrap_or_default();
+            let pre_arr = event_array(hooks, "PreToolUse");
+            ensure_bash_rewrite_hook(pre_arr, bash_matcher, &rewrite_cmd, &home);
+            ensure_command_hook(pre_arr, REDIRECT_MATCHER, &redirect_cmd);
+            fail_open_pre_hooks(pre_arr);
+            ensure_claude_project_observe_hooks(hooks, &observe_cmd);
+            ensure_read_dedup_hook(hooks, &read_dedup_cmd);
         }
-        let after = serde_json::to_string_pretty(&json).unwrap_or_default();
-        if after != before {
-            write_file(&settings_path, &after);
-        }
+        // Written (with backup) only when the merge changed something, so a no-op
+        // `update` does not churn the user's settings or pile up backups.
+        write_agent_json_config(&settings_path, "claude", &before, &root)
+    });
+    if let Err(error) = merged {
+        return report_unreadable_settings(&error);
     }
     if !mcp_server_quiet_mode() {
         eprintln!("Created .claude/settings.local.json (project-local hooks with observe).");

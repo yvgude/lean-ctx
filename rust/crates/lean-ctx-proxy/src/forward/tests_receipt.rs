@@ -668,5 +668,180 @@ async fn prefix_replay_keeps_the_prefix_byte_stable_for_an_unchanged_frame() {
     );
 }
 
+/// One request whose model alias targets `foundry`, an OpenAI-shape registry
+/// provider; returns the answer and what the default provider and the alias
+/// target received.
+async fn forward_aliased(
+    label: &'static str,
+    path: &'static str,
+    body: &serde_json::Value,
+) -> (Response, Vec<Vec<u8>>, Vec<Vec<u8>>) {
+    let mut config = lean_ctx::core::config::Config::default();
+    config.proxy.proxy_mode = Some("cache".into());
+    config.proxy.routing.enabled = Some(true);
+    config
+        .proxy
+        .routing
+        .aliases
+        .insert("acme/fast".into(), "foundry:gpt-4o-mini".into());
+    config.save().expect("alias config");
+    let (default_upstream, default_server) = recording_upstream(vec![200], || {}).await;
+    let (target, target_server) = recording_upstream(vec![200], || {}).await;
+    let mut state = proxy_test_state(&default_upstream);
+    let mut upstreams = (*state.upstream_snapshot()).clone();
+    upstreams.providers = vec![lean_ctx::core::config::ResolvedProvider {
+        id: "foundry".into(),
+        shape: lean_ctx::core::config::WireShape::OpenAi,
+        base_url: target,
+        api_key_env: None,
+        aws_region: None,
+        account_ref: None,
+        region: None,
+        local: true,
+        credential: lean_ctx::core::config::CredentialSource::Configured,
+    }];
+    let (_sender, routed) = tokio::sync::watch::channel(std::sync::Arc::new(upstreams));
+    state.upstreams = routed;
+    let request = Request::builder()
+        .method("POST")
+        .uri(path)
+        .header(CONTENT_TYPE, "application/json")
+        .body(Body::from(serde_json::to_vec(body).unwrap()))
+        .unwrap();
+    let response = tokio::time::timeout(
+        Duration::from_secs(30),
+        forward_request(
+            State(state),
+            request,
+            &default_upstream,
+            path,
+            add_test_marker,
+            label,
+            &[],
+        ),
+    )
+    .await
+    .expect("bounded forward")
+    .expect("a forwarded or typed answer");
+    (
+        response,
+        default_server.bodies().await,
+        target_server.bodies().await,
+    )
+}
+
+/// A determinism revert undoes LeanCTX's rewrites, not the operator's alias:
+/// the request reaches the alias target with its model name and the caller's
+/// messages, and the default provider never sees it.
+#[tokio::test]
+#[serial_test::serial(cache_telemetry)]
+async fn determinism_revert_keeps_the_alias_target() {
+    let _data = lean_ctx::core::data_dir::isolated_data_dir();
+    let _community = lean_ctx::core::policy::runtime::TestPolicyOverride::set(None);
+    let body = serde_json::json!({
+        "model": "acme/fast",
+        "messages": [{"role": "user", "content": "revert keeps the alias target"}]
+    });
+    record_conflicting_turn(&body);
+    let (response, default, target) =
+        forward_aliased("OpenAI", "/v1/chat/completions", &body).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["x-leanctx-determinism"], "unstable");
+    assert!(default.is_empty(), "the default provider got the request");
+    assert_eq!(target.len(), 1, "the alias target gets the request once");
+    let received: serde_json::Value = serde_json::from_slice(&target[0]).unwrap();
+    assert_eq!(received["model"], "gpt-4o-mini");
+    assert_eq!(received["messages"], body["messages"]);
+    assert!(
+        received.get("lean_ctx_touched").is_none(),
+        "the rewrite was reverted"
+    );
+}
+
+/// The same revert on a cross-shape alias: the target receives its own wire
+/// shape, never the caller's Anthropic body.
+#[cfg(feature = "shape-xlat")]
+#[tokio::test]
+#[serial_test::serial(cache_telemetry)]
+async fn determinism_revert_keeps_the_translated_alias_target() {
+    let _data = lean_ctx::core::data_dir::isolated_data_dir();
+    let _community = lean_ctx::core::policy::runtime::TestPolicyOverride::set(None);
+    let body = serde_json::json!({
+        "model": "acme/fast", "max_tokens": 16, "stop_sequences": ["END"],
+        "messages": [{"role": "user", "content": "revert keeps the translated target"}]
+    });
+    record_conflicting_turn(&body);
+    let (response, default, target) = forward_aliased("Anthropic", "/v1/messages", &body).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["x-leanctx-determinism"], "unstable");
+    assert!(default.is_empty(), "the default provider got the request");
+    assert_eq!(target.len(), 1, "the alias target gets the request once");
+    let received: serde_json::Value = serde_json::from_slice(&target[0]).unwrap();
+    assert_eq!(received["model"], "gpt-4o-mini");
+    assert_eq!(received["messages"], body["messages"]);
+    assert_eq!(received["stop"], serde_json::json!(["END"]));
+    assert!(received.get("stop_sequences").is_none());
+}
+
+/// A body with no valid form for the alias target is refused, with or without
+/// a revert; it never falls back to the default provider.
+#[cfg(feature = "shape-xlat")]
+#[tokio::test]
+#[serial_test::serial(cache_telemetry)]
+async fn untranslatable_alias_request_is_refused() {
+    let _data = lean_ctx::core::data_dir::isolated_data_dir();
+    let _community = lean_ctx::core::policy::runtime::TestPolicyOverride::set(None);
+    let body = serde_json::json!({
+        "model": "acme/fast", "max_tokens": 16,
+        "messages": [
+            {"role": "user", "content": "untranslatable alias request"},
+            {"role": "assistant", "content": null}
+        ]
+    });
+    for reverted in [false, true] {
+        if reverted {
+            record_conflicting_turn(&body);
+        }
+        let (response, default, target) = forward_aliased("Anthropic", "/v1/messages", &body).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            response.headers()[crate::admitted::REASON_CODES_HEADER],
+            ROUTE_UNAVAILABLE
+        );
+        assert!(default.is_empty(), "the default provider got the request");
+        assert!(target.is_empty(), "the target got an untranslated request");
+    }
+}
+
+/// An alias whose target speaks another wire shape on a path that is never
+/// translated is refused; the default provider never sees the content.
+#[tokio::test]
+#[serial_test::serial(cache_telemetry)]
+async fn alias_request_without_a_usable_target_is_refused() {
+    let _data = lean_ctx::core::data_dir::isolated_data_dir();
+    let _community = lean_ctx::core::policy::runtime::TestPolicyOverride::set(None);
+    let call = serde_json::json!({
+        "model": "acme/fast",
+        "messages": [{"role": "user", "content": "only for the alias target"}]
+    });
+    let plain = serde_json::json!({ "model": "claude-sonnet-4-5", "messages": [] });
+    let batch = serde_json::json!({ "requests": [
+        {"custom_id": "a", "params": plain}, {"custom_id": "b", "params": call}
+    ]});
+    for (path, body) in [
+        ("/v1/messages/count_tokens", call),
+        ("/v1/messages/batches", batch),
+    ] {
+        let (response, default, target) = forward_aliased("Anthropic", path, &body).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{path}");
+        assert_eq!(
+            response.headers()[crate::admitted::REASON_CODES_HEADER],
+            ROUTE_UNAVAILABLE
+        );
+        assert!(default.is_empty(), "{path}: the default provider got it");
+        assert!(target.is_empty(), "{path}: the target cannot read it");
+    }
+}
+
 #[path = "tests_sealed.rs"]
 mod sealed;

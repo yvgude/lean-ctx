@@ -4,9 +4,11 @@ use super::super::{
     mcp_server_quiet_mode, resolve_binary_path_for_bash, resolve_hook_command_binary,
     shell_quoted_binary, write_file, write_wrapper_file,
 };
+use super::governor_hosts::{event_array, hooks_object};
 use super::shared::{
     contains_managed_md_block, managed_md_is_current, read_agent_json_config,
-    remove_managed_md_blocks, report_unreadable_agent_config,
+    read_agent_text_config, remove_managed_md_blocks, report_unreadable_agent_config,
+    save_agent_json_config, write_agent_config,
 };
 
 /// CodeBuddy shares Claude Code's `permissions.deny` contract: a listed tool
@@ -18,13 +20,11 @@ pub(crate) fn install_codebuddy_permissions_deny_replace(home: &std::path::Path,
     let settings_path =
         lean_ctx::core::editor_registry::codebuddy_state_dir(home).join("settings.json");
 
-    if !settings_path.exists() {
-        let _ = std::fs::create_dir_all(settings_path.parent().unwrap_or(home.as_ref()));
-    }
-    let mut json = match read_agent_json_config(&settings_path, "codebuddy") {
+    let before = match read_agent_json_config(&settings_path, "codebuddy") {
         Ok(json) => json,
         Err(error) => return report_unreadable_agent_config("CodeBuddy", &error),
     };
+    let mut json = before.clone();
 
     let Some(obj) = json.as_object_mut() else {
         return;
@@ -72,15 +72,14 @@ pub(crate) fn install_codebuddy_permissions_deny_replace(home: &std::path::Path,
         }
     }
 
-    if changed {
-        if let Ok(out) = serde_json::to_string_pretty(&json) {
-            let _ = std::fs::write(&settings_path, out);
-        }
-        if !mcp_server_quiet_mode() {
-            eprintln!(
-                "  \x1b[32m✓\x1b[0m CodeBuddy permissions.deny updated (native Grep/Glob hidden; Read kept for auto memory)"
-            );
-        }
+    if changed
+        && save_agent_json_config("CodeBuddy", "codebuddy", &settings_path, &before, &json)
+            == Some(true)
+        && !mcp_server_quiet_mode()
+    {
+        eprintln!(
+            "  \x1b[32m✓\x1b[0m CodeBuddy permissions.deny updated (native Grep/Glob hidden; Read kept for auto memory)"
+        );
     }
 }
 
@@ -129,41 +128,18 @@ fn install_codebuddy_mcp_server(home: &std::path::Path) {
     let config_path = lean_ctx::core::editor_registry::codebuddy_mcp_json_path(home);
     let binary = super::super::resolve_binary_path();
 
-    let existing = std::fs::read_to_string(&config_path).unwrap_or_default();
-    if existing.contains("\"lean-ctx\"") && existing.contains("mcpServers") {
-        return;
-    }
-
-    let parsed: Result<serde_json::Value, _> = if existing.trim().is_empty() {
-        Ok(serde_json::json!({}))
-    } else {
-        lean_ctx::core::jsonc::parse_jsonc(&existing)
-    };
-
-    if let Ok(mut root) = parsed
-        && let Some(obj) = root.as_object_mut()
-    {
-        let servers = obj
-            .entry("mcpServers")
-            .or_insert_with(|| serde_json::json!({}));
-        if let Some(servers_obj) = servers.as_object_mut()
-            && !servers_obj.contains_key("lean-ctx")
-        {
-            servers_obj.insert(
-                "lean-ctx".to_string(),
-                serde_json::json!({
-                    "command": binary,
-                    "args": []
-                }),
-            );
-            write_file(
-                &config_path,
-                &serde_json::to_string_pretty(&root).unwrap_or_default(),
-            );
-            if !super::super::mcp_server_quiet_mode() {
-                eprintln!("Added lean-ctx MCP server to {}", config_path.display());
-            }
+    let entry = serde_json::json!({ "command": binary, "args": [] });
+    match super::super::support::upsert_named_json_server(
+        &config_path,
+        "codebuddy",
+        "mcpServers",
+        entry,
+    ) {
+        Ok(true) if !mcp_server_quiet_mode() => {
+            eprintln!("Added lean-ctx MCP server to {}", config_path.display());
         }
+        Ok(_) => {}
+        Err(error) => report_unreadable_agent_config("CodeBuddy", &error),
     }
 }
 
@@ -247,7 +223,10 @@ fn install_codebuddy_global_codebuddy_md_for_mode(home: &std::path::Path, mode: 
         return;
     }
 
-    let existing = std::fs::read_to_string(&codebuddy_md_path).unwrap_or_default();
+    let existing = match read_agent_text_config(&codebuddy_md_path) {
+        Ok(existing) => existing,
+        Err(error) => return report_unreadable_agent_config("CodeBuddy", &error),
+    };
     let base_block = match mode {
         HookMode::Replace => CODEBUDDY_MD_BLOCK_CONTENT_REPLACE,
         HookMode::Mcp | HookMode::Hybrid => CODEBUDDY_MD_BLOCK_CONTENT_MCP,
@@ -278,7 +257,9 @@ fn install_codebuddy_global_codebuddy_md_for_mode(home: &std::path::Path, mode: 
     } else {
         format!("{cleaned}\n\n{block}\n")
     };
-    write_file(&codebuddy_md_path, &updated);
+    if let Err(error) = write_agent_config(&codebuddy_md_path, &existing, &updated) {
+        report_unreadable_agent_config("CodeBuddy", &error);
+    }
 }
 
 fn strip_codebuddy_md_block(codebuddy_md_path: &std::path::Path) {
@@ -293,7 +274,10 @@ fn strip_codebuddy_md_block(codebuddy_md_path: &std::path::Path) {
     if cleaned.trim().is_empty() {
         let _ = std::fs::remove_file(codebuddy_md_path);
     } else {
-        write_file(codebuddy_md_path, &format!("{}\n", cleaned.trim_end()));
+        let updated = format!("{}\n", cleaned.trim_end());
+        if let Err(error) = write_agent_config(codebuddy_md_path, &existing, &updated) {
+            report_unreadable_agent_config("CodeBuddy", &error);
+        }
     }
 }
 
@@ -556,165 +540,62 @@ fn ensure_codebuddy_observe_hooks(
 }
 
 pub(crate) fn install_codebuddy_hook_config(home: &std::path::Path) {
-    let hooks_dir = lean_ctx::core::editor_registry::codebuddy_state_dir(home).join("hooks");
-    let binary = resolve_hook_command_binary();
-
-    let rewrite_cmd = crate::hooks::hook_shell_command(&binary, "rewrite");
-    let redirect_cmd = crate::hooks::hook_shell_command(&binary, "redirect");
-    let observe_cmd = crate::hooks::hook_shell_command(&binary, "observe");
-    let read_dedup_cmd = crate::hooks::hook_shell_command(&binary, "read-dedup");
-
-    let settings_path =
-        lean_ctx::core::editor_registry::codebuddy_state_dir(home).join("settings.json");
-    let settings_content = if settings_path.exists() {
-        std::fs::read_to_string(&settings_path).unwrap_or_default()
-    } else {
-        String::new()
-    };
-
-    let bash_matcher = if cfg!(windows) {
-        "Bash|bash|PowerShell|powershell"
-    } else {
-        "Bash|bash"
-    };
-
-    let desired_pretooluse = serde_json::json!([
-        {
-            "matcher": bash_matcher,
-            "hooks": [{
-                "type": "command",
-                "command": rewrite_cmd
-            }]
-        },
-        {
-            "matcher": REDIRECT_MATCHER,
-            "hooks": [{
-                "type": "command",
-                "command": redirect_cmd
-            }]
-        }
-    ]);
-
-    if settings_content.is_empty() {
-        let mut hook_map = serde_json::Map::new();
-        hook_map.insert("PreToolUse".to_string(), desired_pretooluse);
+    let state_dir = lean_ctx::core::editor_registry::codebuddy_state_dir(home);
+    let saved = merge_codebuddy_hooks(&state_dir.join("settings.json"), |hooks, observe_cmd| {
         super::governor_hosts::ensure_write_guard(
-            &mut hook_map,
+            hooks,
             "PreToolUse",
             super::governor_hosts::CLAUDE_WRITE_MATCHER,
             None,
         );
-        ensure_codebuddy_observe_hooks(&mut hook_map, &observe_cmd);
-        ensure_read_dedup_hook(&mut hook_map, &read_dedup_cmd);
-        let hook_entry = serde_json::json!({ "hooks": serde_json::Value::Object(hook_map) });
-        write_file(
-            &settings_path,
-            &serde_json::to_string_pretty(&hook_entry).unwrap_or_default(),
+        ensure_codebuddy_observe_hooks(hooks, observe_cmd);
+    });
+    if saved && !mcp_server_quiet_mode() {
+        eprintln!(
+            "Installed CodeBuddy hooks at {}",
+            state_dir.join("hooks").display()
         );
-    } else if let Ok(mut existing) = lean_ctx::core::jsonc::parse_jsonc(&settings_content) {
-        let before = serde_json::to_string_pretty(&existing).unwrap_or_default();
-        if let Some(root) = existing.as_object_mut() {
-            let hooks = root
-                .entry("hooks".to_string())
-                .or_insert_with(|| serde_json::json!({}));
-            if let Some(hooks_obj) = hooks.as_object_mut() {
-                let pre = hooks_obj
-                    .entry("PreToolUse".to_string())
-                    .or_insert_with(|| serde_json::json!([]));
-                if let Some(pre_arr) = pre.as_array_mut() {
-                    ensure_command_hook(pre_arr, bash_matcher, &rewrite_cmd);
-                    ensure_command_hook(pre_arr, REDIRECT_MATCHER, &redirect_cmd);
-                }
-                super::governor_hosts::ensure_write_guard(
-                    hooks_obj,
-                    "PreToolUse",
-                    super::governor_hosts::CLAUDE_WRITE_MATCHER,
-                    None,
-                );
-                ensure_codebuddy_observe_hooks(hooks_obj, &observe_cmd);
-                ensure_read_dedup_hook(hooks_obj, &read_dedup_cmd);
-            }
-        }
-        let after = serde_json::to_string_pretty(&existing).unwrap_or_default();
-        if after != before {
-            write_file(&settings_path, &after);
-        }
-    }
-    if !mcp_server_quiet_mode() {
-        eprintln!("Installed CodeBuddy hooks at {}", hooks_dir.display());
     }
 }
 
 pub(crate) fn install_codebuddy_project_hooks(cwd: &std::path::Path) {
-    let binary = resolve_hook_command_binary();
-    let rewrite_cmd = crate::hooks::hook_shell_command(&binary, "rewrite");
-    let redirect_cmd = crate::hooks::hook_shell_command(&binary, "redirect");
-    let observe_cmd = crate::hooks::hook_shell_command(&binary, "observe");
-    let read_dedup_cmd = crate::hooks::hook_shell_command(&binary, "read-dedup");
-
     let settings_path = cwd.join(".codebuddy").join("settings.local.json");
-    let _ = std::fs::create_dir_all(cwd.join(".codebuddy"));
+    let saved = merge_codebuddy_hooks(&settings_path, ensure_codebuddy_project_observe_hooks);
+    if saved && !mcp_server_quiet_mode() {
+        eprintln!("Created .codebuddy/settings.local.json (project-local hooks with observe).");
+    }
+}
 
-    let existing = std::fs::read_to_string(&settings_path).unwrap_or_default();
+/// Merges LeanCTX's hooks into a CodeBuddy settings file; `ensure_scope_hooks`
+/// adds the ones that differ per scope. False when the file was not updated.
+fn merge_codebuddy_hooks(
+    settings_path: &std::path::Path,
+    ensure_scope_hooks: impl Fn(&mut serde_json::Map<String, serde_json::Value>, &str),
+) -> bool {
+    let binary = resolve_hook_command_binary();
+    let command = |action| crate::hooks::hook_shell_command(&binary, action);
     let bash_matcher = if cfg!(windows) {
         "Bash|bash|PowerShell|powershell"
     } else {
         "Bash|bash"
     };
 
-    let desired_pretooluse = serde_json::json!([
-        {
-            "matcher": bash_matcher,
-            "hooks": [{
-                "type": "command",
-                "command": rewrite_cmd
-            }]
-        },
-        {
-            "matcher": REDIRECT_MATCHER,
-            "hooks": [{
-                "type": "command",
-                "command": redirect_cmd
-            }]
+    let before = match read_agent_json_config(settings_path, "codebuddy") {
+        Ok(before) => before,
+        Err(error) => {
+            report_unreadable_agent_config("CodeBuddy", &error);
+            return false;
         }
-    ]);
-
-    if existing.is_empty() {
-        let mut hook_map = serde_json::Map::new();
-        hook_map.insert("PreToolUse".to_string(), desired_pretooluse);
-        ensure_codebuddy_project_observe_hooks(&mut hook_map, &observe_cmd);
-        ensure_read_dedup_hook(&mut hook_map, &read_dedup_cmd);
-        let hook_entry = serde_json::json!({ "hooks": serde_json::Value::Object(hook_map) });
-        write_file(
-            &settings_path,
-            &serde_json::to_string_pretty(&hook_entry).unwrap_or_default(),
-        );
-    } else if let Ok(mut json) = lean_ctx::core::jsonc::parse_jsonc(&existing) {
-        let before = serde_json::to_string_pretty(&json).unwrap_or_default();
-        if let Some(root) = json.as_object_mut() {
-            let hooks = root
-                .entry("hooks".to_string())
-                .or_insert_with(|| serde_json::json!({}));
-            if let Some(hooks_obj) = hooks.as_object_mut() {
-                let pre = hooks_obj
-                    .entry("PreToolUse".to_string())
-                    .or_insert_with(|| serde_json::json!([]));
-                if let Some(pre_arr) = pre.as_array_mut() {
-                    ensure_command_hook(pre_arr, bash_matcher, &rewrite_cmd);
-                    ensure_command_hook(pre_arr, REDIRECT_MATCHER, &redirect_cmd);
-                }
-                ensure_codebuddy_project_observe_hooks(hooks_obj, &observe_cmd);
-                ensure_read_dedup_hook(hooks_obj, &read_dedup_cmd);
-            }
-        }
-        let after = serde_json::to_string_pretty(&json).unwrap_or_default();
-        if after != before {
-            write_file(&settings_path, &after);
-        }
+    };
+    let mut settings = before.clone();
+    if let Some(hooks) = hooks_object(&mut settings) {
+        let pre = event_array(hooks, "PreToolUse");
+        ensure_command_hook(pre, bash_matcher, &command("rewrite"));
+        ensure_command_hook(pre, REDIRECT_MATCHER, &command("redirect"));
+        ensure_scope_hooks(hooks, &command("observe"));
+        ensure_read_dedup_hook(hooks, &command("read-dedup"));
     }
-    if !mcp_server_quiet_mode() {
-        eprintln!("Created .codebuddy/settings.local.json (project-local hooks with observe).");
-    }
+    save_agent_json_config("CodeBuddy", "codebuddy", settings_path, &before, &settings).is_some()
 }
 
 fn ensure_codebuddy_project_observe_hooks(

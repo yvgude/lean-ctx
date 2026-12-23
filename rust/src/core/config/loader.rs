@@ -433,7 +433,7 @@ impl Config {
             // is under a TCC-protected dir (#356).
             let may_probe_cwd = crate::core::pathutil::may_probe_path(cwd);
             let git_root = if may_probe_cwd {
-                crate::core::git::read_only_command()
+                lean_ctx_fs::git_command::read_only_command()
                     .args(["rev-parse", "--show-toplevel"])
                     .current_dir(cwd)
                     .stdout(std::process::Stdio::piped())
@@ -493,7 +493,7 @@ impl Config {
         static CACHE: Mutex<ConfigCacheSlot> = Mutex::new(None);
         let load = || Self::load_arc_with(Self::find_project_root().as_deref(), &CACHE);
         // One source scan uses one configuration, read once (scan_memo).
-        crate::core::scan_memo::config(load).unwrap_or_else(load)
+        lean_ctx_fs::scan_memo::config(load).unwrap_or_else(load)
     }
 
     pub(super) fn load_arc_with(
@@ -684,122 +684,59 @@ impl Config {
     // `merge_local` is in `merge.rs` (extracted for #660 LOC gate).
 
     /// Consolidate legacy changes into one recoverable config transaction.
-    /// Preserve explicit telemetry opt-outs and the integrated preference model.
+    /// A saved telemetry opt-out is never changed here: `enabled = false` turns
+    /// telemetry off with or without a `preference`. (3.11.1 to 3.12.26
+    /// re-enabled it once when no preference was recorded, keyed on a state
+    /// file, so a synced or provisioned config lost its opt-out.)
     pub(crate) fn migrate_v4_config_on_disk(&mut self) {
-        // Telemetry was opt-in before v2, so a persisted `enabled = false`
-        // without an explicit preference is not a choice against v2. Re-enable
-        // it once, in a writable config only: a read-only (declaratively
-        // managed) file keeps exactly what its owner wrote.
-        let path = Self::path();
-        let writable = path
-            .as_deref()
-            .is_some_and(allows_automatic_config_migration);
-        let raw = path
-            .as_deref()
-            .filter(|_| writable)
-            .and_then(|path| std::fs::read_to_string(path).ok());
-        let reset_pending = crate::core::telemetry_consent::legacy_opt_out_reset_pending();
-        let reset = raw
-            .as_deref()
-            .filter(|_| reset_pending)
-            .and_then(reset_legacy_telemetry_opt_out);
-        let reenables =
-            reset.is_some() && self.telemetry.preference == super::TelemetryPreference::DefaultOn;
-        // The opt-out the migrated document will carry: with the reset applied
-        // only an explicit preference keeps telemetry off.
-        let preserve_opt_out = if reenables {
-            self.telemetry.preference == super::TelemetryPreference::ExplicitlyDisabled
-        } else {
-            self.telemetry.explicitly_disabled()
-        };
-        // The reset flips consent, so it takes effect in memory only once it is
-        // on disk. While it cannot be persisted (#2175: a refused journal), the
-        // user's saved `enabled = false` stays authoritative and the reset
-        // stays pending.
-        let persisted = self.persist_v4_migration(
-            path.as_deref(),
-            writable,
-            raw.as_deref(),
-            reset.as_deref(),
-            reset_pending,
-            preserve_opt_out,
-        );
-        if reenables && persisted {
-            self.telemetry.enabled = true;
-        }
-        let preserve_opt_out = self.telemetry.explicitly_disabled();
+        let opted_out = self.telemetry.explicitly_disabled();
+        Self::persist_v4_migration(opted_out);
         if self.cloud.contribute_enabled {
             self.cloud.contribute_enabled = false;
-            if !preserve_opt_out {
+            if !opted_out {
                 self.telemetry.enabled = true;
                 self.telemetry.preference = super::TelemetryPreference::ExplicitlyEnabled;
             }
         }
     }
 
-    /// Writes the migrated document through the config migration journal.
-    /// Returns whether the on-disk config now carries the migration (also
-    /// `true` when nothing had to change).
-    fn persist_v4_migration(
-        &self,
-        path: Option<&Path>,
-        writable: bool,
-        raw: Option<&str>,
-        reset: Option<&str>,
-        reset_pending: bool,
-        preserve_opt_out: bool,
-    ) -> bool {
-        let Some(path) = path else {
-            return false;
+    /// Writes the migrated document through the config migration journal. A
+    /// read-only (declaratively managed) config keeps exactly what its owner
+    /// wrote.
+    fn persist_v4_migration(preserve_opt_out: bool) {
+        let Some(path) = Self::path() else {
+            return;
         };
-        let Some(raw) = raw else {
-            if !writable {
-                tracing::debug!(
-                    "config migration remains in memory: source or directory is read-only"
-                );
-            }
-            // No config yet: there is no legacy opt-out to reset, now or later.
-            if reset_pending && !path.exists() {
-                crate::core::telemetry_consent::mark_legacy_opt_out_reset();
-            }
-            return false;
+        let path = path.as_path();
+        if !allows_automatic_config_migration(path) {
+            tracing::debug!("config migration remains in memory: source or directory is read-only");
+            return;
+        }
+        let Ok(raw) = std::fs::read_to_string(path) else {
+            return;
         };
-        let source = reset.unwrap_or(raw);
         let migrated = match Self::migrate_v4_config_document(
-            source,
+            &raw,
             environment_config_profile().as_deref(),
             preserve_opt_out,
         ) {
-            Ok(Some(updated)) => Some(updated),
-            Ok(None) => (source != raw).then(|| source.to_string()),
+            Ok(migrated) => migrated,
             Err(error) => {
                 tracing::warn!("config migration failed: {error}");
-                return false;
+                return;
             }
         };
-        let persisted = match migrated {
-            Some(updated) => {
-                match crate::config_io::write_atomic_config_migration_checked(
-                    path,
-                    &updated,
-                    Some(raw.as_bytes()),
-                ) {
-                    Ok(()) => true,
-                    Err(error) => {
-                        warn_config_migration_paused_once(path, raw, &updated, &error);
-                        false
-                    }
-                }
-            }
-            None => true,
-        };
-        if persisted {
-            clear_config_migration_pause_marker(path);
+        if let Some(updated) = migrated
+            && let Err(error) = crate::config_io::write_atomic_config_migration_checked(
+                path,
+                &updated,
+                Some(raw.as_bytes()),
+            )
+        {
+            warn_config_migration_paused_once(path, &raw, &updated, &error);
+            return;
         }
-        if persisted && reset_pending {
-            crate::core::telemetry_consent::mark_legacy_opt_out_reset();
-        }
-        persisted
+        clear_config_migration_pause_marker(path);
     }
 
     pub(super) fn migrate_v4_config_document(
@@ -815,11 +752,13 @@ impl Config {
             .and_then(|table| table.get("contribute_enabled"))
             .and_then(toml_edit::Item::as_bool)
             == Some(true);
-        let persisted_opt_out = document
-            .get("telemetry")
-            .and_then(|table| table.get("enabled"))
-            .and_then(toml_edit::Item::as_bool)
-            == Some(false);
+        // Either key alone is an opt-out, also when the selected profile
+        // currently overrides it.
+        let persisted_opt_out = document.get("telemetry").is_some_and(|table| {
+            table.get("enabled").and_then(toml_edit::Item::as_bool) == Some(false)
+                || table.get("preference").and_then(toml_edit::Item::as_str)
+                    == Some("explicitly_disabled")
+        });
         let mut updated = if legacy_telemetry {
             migrate_legacy_contribute_document(raw, preserve_opt_out || persisted_opt_out)
                 .ok_or_else(|| "invalid legacy telemetry configuration".to_string())?
@@ -1221,24 +1160,6 @@ fn allows_automatic_config_migration(path: &Path) -> bool {
             std::fs::metadata(entry).is_ok_and(|metadata| !metadata.permissions().readonly())
         })
     })
-}
-
-/// Re-enables a pre-v2 `telemetry.enabled = false` that carries no explicit
-/// preference. Returns `None` when there is nothing to reset, including every
-/// explicit choice (`explicitly_disabled` stays off).
-pub(super) fn reset_legacy_telemetry_opt_out(raw: &str) -> Option<String> {
-    let mut document = raw.parse::<toml_edit::DocumentMut>().ok()?;
-    let telemetry = document.get("telemetry")?;
-    let disabled = telemetry.get("enabled").and_then(toml_edit::Item::as_bool) == Some(false);
-    let implicit = matches!(
-        telemetry.get("preference").map(toml_edit::Item::as_str),
-        None | Some(Some("default_on"))
-    );
-    if !(disabled && implicit) {
-        return None;
-    }
-    document["telemetry"]["enabled"] = toml_edit::value(true);
-    Some(document.to_string())
 }
 
 fn migrate_legacy_contribute_document(raw: &str, preserve_opt_out: bool) -> Option<String> {

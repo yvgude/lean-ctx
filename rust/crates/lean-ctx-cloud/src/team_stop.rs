@@ -365,6 +365,36 @@ pub fn keep(store: &CloudStore, stop: Option<&TeamStop>) {
     if let Ok(bytes) = serde_json::to_vec_pretty(&cache) {
         let _ = write_private(store.data_dir(), FILE, &bytes);
     }
+    if cache.stop.is_some_and(|stop| !stop.stopped) {
+        crate::throttle::team_released(store);
+    }
+}
+
+/// Before the queues are sent (#2212): what an older engine gave up because
+/// of a stop is queued again, and while a stop holds the queues the Cloud is
+/// asked whether the team runs again. So a release sends them in the same
+/// pass, and a lasting stop costs one read instead of a refused write.
+/// Without a held stop nothing is asked; a failed read leaves the hold.
+pub fn before_sending(session: &crate::auth::Session) {
+    let store = &session.store;
+    let requeued = crate::outbox::Outbox::at(store.data_dir()).requeue_team_stopped();
+    if requeued > 0 {
+        tracing::info!("cloud: {requeued} item(s) refused during a team stop are queued again");
+    }
+    let now = lean_ctx_time::UtcDateTime::now();
+    if crate::throttle::stop_hold(store, now).is_none() {
+        return;
+    }
+    if let Ok(Some(stop)) = refresh_with(store, session)
+        && stop.stopped
+    {
+        let _ = crate::throttle::note_on(
+            store,
+            None,
+            CloudError::TeamStopped { since: stop.since },
+            now,
+        );
+    }
 }
 
 impl Cache {
@@ -496,5 +526,156 @@ mod tests {
             CloudError::Forbidden
         );
         assert!(classify(200, &stopped()).unwrap().unwrap().stopped);
+    }
+}
+
+/// A Cloud on 127.0.0.1 whose team can be stopped and released, for the
+/// tests of every queue: while stopped it refuses each write with `423`,
+/// as the service does, and keeps answering reads.
+#[cfg(test)]
+pub(crate) mod stoppable {
+    use std::io::{BufRead as _, Read as _, Write as _};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    use serde_json::{Value, json};
+
+    use crate::auth::Session;
+
+    type Answer = fn(&str, &Value) -> Value;
+
+    #[derive(Default)]
+    struct State {
+        stopped: AtomicBool,
+        /// The path and body of every write, by what became of it.
+        taken: Mutex<Vec<(String, Value)>>,
+        refused: Mutex<Vec<(String, Value)>>,
+    }
+
+    #[derive(Clone)]
+    pub(crate) struct Cloud(Arc<State>);
+
+    impl Cloud {
+        /// A stopped Cloud and a session enrolled with it; `answer` is what
+        /// it says to a write it takes.
+        pub(crate) fn stopped(answer: Answer) -> (Self, tempfile::TempDir, Session) {
+            let cloud = Self(Arc::default());
+            cloud.0.stopped.store(true, Ordering::SeqCst);
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let origin = format!("http://{}", listener.local_addr().unwrap());
+            let served = cloud.clone();
+            std::thread::spawn(move || {
+                for stream in listener.incoming().flatten() {
+                    let served = served.clone();
+                    std::thread::spawn(move || served.serve(stream, answer));
+                }
+            });
+            let (dir, session) = crate::auth::fixture_session_at(&origin);
+            crate::instance_key::InstanceKeys::load_or_create(&session.store).unwrap();
+            crate::session_ref::record(&session.store, &origin, features()).unwrap();
+            (cloud, dir, session)
+        }
+
+        /// An owner released the team.
+        pub(crate) fn release(&self) {
+            self.0.stopped.store(false, Ordering::SeqCst);
+        }
+
+        pub(crate) fn taken(&self) -> Vec<(String, Value)> {
+            self.0.taken.lock().unwrap().clone()
+        }
+
+        pub(crate) fn refused(&self) -> usize {
+            self.0.refused.lock().unwrap().len()
+        }
+
+        fn serve(&self, stream: std::net::TcpStream, answer: Answer) {
+            let mut writer = stream.try_clone().unwrap();
+            let mut reader = std::io::BufReader::new(stream);
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                    return;
+                }
+                let mut words = line.split_whitespace().map(str::to_owned);
+                let method = words.next().unwrap_or_default();
+                let path = words.next().unwrap_or_default();
+                let mut length = 0usize;
+                loop {
+                    let mut header = String::new();
+                    reader.read_line(&mut header).unwrap();
+                    let header = header.trim_end();
+                    if header.is_empty() {
+                        break;
+                    }
+                    if let Some((name, value)) = header.split_once(':')
+                        && name.eq_ignore_ascii_case("content-length")
+                    {
+                        length = value.trim().parse().unwrap();
+                    }
+                }
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                let body = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                let (status, reply) = self.reply(&method, path, body, answer);
+                let text = reply.to_string();
+                let _ = write!(
+                    writer,
+                    "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{text}",
+                    text.len()
+                );
+            }
+        }
+
+        fn reply(&self, method: &str, path: String, body: Value, answer: Answer) -> (u16, Value) {
+            let stopped = self.0.stopped.load(Ordering::SeqCst);
+            if path.ends_with("/token") {
+                let token = json!({"schema": "leanctx.cloud.access-token/v1",
+                    "access_token": "test-access", "expires_in": 3600});
+                return (200, token);
+            }
+            if path == "/v1/capabilities" {
+                let schema = lean_ctx_protocol::cloud::CAPABILITIES_SCHEMA;
+                return (200, json!({"schema": schema, "features": features()}));
+            }
+            if path == "/v1/stop" {
+                let since = stopped.then_some("2026-11-19T10:00:00Z");
+                let state = json!({"team": "acme", "stopped": stopped, "since": since,
+                    "generation": 1, "role": "member"});
+                return (200, state);
+            }
+            if method == "GET" {
+                return (404, json!({"error": {"code": "not_found", "message": ""}}));
+            }
+            if stopped {
+                self.0.refused.lock().unwrap().push((path, body));
+                let refusal = json!({"error": {"code": "team_stopped",
+                    "message": "the team is stopped", "since": "2026-11-19T10:00:00Z"}});
+                return (423, refusal);
+            }
+            let reply = answer(&path, &body);
+            self.0.taken.lock().unwrap().push((path, body));
+            (200, reply)
+        }
+    }
+
+    fn features() -> Vec<String> {
+        vec![super::FEATURE.to_owned(), "change_trace".to_owned()]
+    }
+
+    /// The items of `channel`, all still queued as they were: none failed,
+    /// none waiting for a retry time, none with an attempt counted.
+    pub(crate) fn assert_untouched(session: &Session, channel: &str, ids: &[String]) {
+        let outbox = crate::outbox::Outbox::at(session.store.data_dir());
+        let items = outbox.list(channel);
+        let queued: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(queued, ids, "{channel}: queued in order");
+        assert!(
+            items
+                .iter()
+                .all(|i| i.attempts == 0 && i.next_attempt_at.is_none()),
+            "{channel}: a stop counts no attempt and sets no wait"
+        );
+        assert_eq!(outbox.depth(channel).failed, 0, "{channel}: nothing failed");
     }
 }

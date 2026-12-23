@@ -4,16 +4,15 @@
 use std::borrow::Cow;
 use std::path::Path;
 
-use super::util::is_proxy_reachable;
+use super::util::{is_proxy_reachable, read_agent_config, write_agent_toml};
 
 pub(crate) fn uninstall_codex_env(home: &Path, quiet: bool) {
     let codex_dir =
         lean_ctx::core::home::resolve_codex_dir().unwrap_or_else(|| home.join(".codex"));
     let config_path = lean_ctx::core::home::resolve_codex_config_path()
         .unwrap_or_else(|| codex_dir.join("config.toml"));
-    let existing = match std::fs::read_to_string(&config_path) {
-        Ok(s) if !s.trim().is_empty() => s,
-        _ => return,
+    let Some(existing) = read_agent_config("Codex CLI", &config_path) else {
+        return;
     };
 
     let has_local = codex_config_has_local_proxy_entry(&existing);
@@ -22,8 +21,7 @@ pub(crate) fn uninstall_codex_env(home: &Path, quiet: bool) {
     }
 
     let cleaned = strip_codex_proxy_entries(&existing);
-    let _ = std::fs::write(&config_path, &cleaned);
-    if !quiet {
+    if write_agent_toml("Codex CLI", &config_path, &existing, &cleaned) && !quiet {
         println!("  ✓ Removed Codex proxy URL(s) from Codex CLI config");
     }
 }
@@ -102,6 +100,9 @@ pub(crate) enum CodexEnvOutcome {
     SkippedProxyDown,
     /// Nothing written: no Codex config directory exists.
     NoConfigDir,
+    /// Nothing written: the config could not be read, parsed or written. The
+    /// installer already told the user why.
+    Failed,
 }
 
 fn install_codex_env_at_path(
@@ -156,7 +157,9 @@ fn install_codex_env_at_path(
         return CodexEnvOutcome::NoConfigDir;
     }
 
-    let existing = std::fs::read_to_string(config_path).unwrap_or_default();
+    let Some(existing) = read_agent_config("Codex CLI", config_path) else {
+        return CodexEnvOutcome::Failed;
+    };
     let updated = render_codex_config(&existing, &entries, provider_block.as_deref(), port);
 
     if updated == existing {
@@ -177,7 +180,9 @@ fn install_codex_env_at_path(
         };
     }
 
-    let _ = std::fs::write(config_path, &updated);
+    if !write_agent_toml("Codex CLI", config_path, &existing, &updated) {
+        return CodexEnvOutcome::Failed;
+    }
     if !quiet {
         match mode {
             CodexProxyMode::ApiKey => {

@@ -1008,6 +1008,155 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "fn new() {}\n");
     }
 
+    /// Runs one edit after an unknown read mode; the message, whether it was a
+    /// write, and the file afterwards.
+    fn edit(content: &str, old: &str, new: &str, replace_all: bool) -> (String, bool, String) {
+        let f = make_temp(content);
+        let (text, effect) = run_io(&mk_params(f.path(), old, new, replace_all, false), "");
+        let after = std::fs::read_to_string(f.path()).unwrap();
+        (text, matches!(effect, CacheEffect::Invalidate), after)
+    }
+
+    #[test]
+    fn trailing_whitespace_variants_of_a_block_are_ambiguous() {
+        let content = "f() { \n  x;\n}\nmid\nf() {\n  x;  \n}\n";
+        let (text, written, after) = edit(content, "f() {\n  x;\n}", "g();", false);
+        assert!(!written);
+        assert!(text.starts_with("ERROR: old_string found 2 times"), "{text}");
+        assert!(text.contains("(lines 1, 5)"), "{text}");
+        assert_eq!(after, content);
+    }
+
+    #[test]
+    fn replace_all_covers_every_trailing_whitespace_variant() {
+        let content = "f() { \n  x;\n}\nmid \nf() {\n  x;  \n}\n";
+        let (text, written, after) = edit(content, "f() {\n  x;\n}\n", "g();\n", true);
+        assert!(written, "{text}");
+        assert!(text.contains("2 replacements"), "{text}");
+        assert_eq!(after, "g();\nmid \ng();\n");
+    }
+
+    #[test]
+    fn trailing_whitespace_match_adds_no_blank_line() {
+        for (content, old, new, expected) in [
+            ("a  \nc\n", "a\n", "b\n", "b\nc\n"),
+            ("a  \r\nc\r\n", "a\n", "b\n", "b\r\nc\r\n"),
+            ("a  \nc\n", "a\n", "", "c\n"),
+            // The blank line old_string quotes is part of the match.
+            ("a  \n\nc\n", "a\n\n", "b\n", "b\nc\n"),
+            // A file without a final newline does not gain one.
+            ("c\na", "a\n", "b\n", "c\nb"),
+        ] {
+            let (text, written, after) = edit(content, old, new, false);
+            assert!(written, "{content:?}: {text}");
+            assert_eq!(after, expected, "{content:?}");
+        }
+    }
+
+    #[test]
+    fn mixed_line_endings_are_edited_in_place_and_kept_elsewhere() {
+        // The matched block uses LF, the rest of the file CRLF — and reverse.
+        let (text, written, after) =
+            edit("h \r\na  \nb\nt\r\n", "a\nb\n", "x\ny\n", false);
+        assert!(written, "{text}");
+        assert_eq!(after, "h \r\nx\ny\nt\r\n");
+        let (text, written, after) = edit("h \na  \r\nb\r\nt\n", "a\nb", "x\ny", false);
+        assert!(written, "{text}");
+        assert_eq!(after, "h \nx\r\ny\r\nt\n");
+    }
+
+    #[test]
+    fn reindented_match_replaces_only_its_own_line() {
+        // The matched line's text also occurs inside an earlier line.
+        let (text, written, after) = edit("a.go()\ngo()\n", "    go()", "    run()", true);
+        assert!(written, "{text}");
+        assert_eq!(after, "a.go()\nrun()\n");
+        // Mixed endings and a missing final newline follow the same rules.
+        let (text, written, after) = edit("h\r\n  a\n  b", "a\nb\n", "x\ny\n", false);
+        assert!(written, "{text}");
+        assert_eq!(after, "h\r\n  x\n  y");
+    }
+
+    #[test]
+    fn an_edit_that_changes_no_byte_is_not_reported_as_patched() {
+        let (text, written, after) = edit("a  \nb\n", "a\nb", "a  \nb", false);
+        assert!(!written);
+        assert!(text.starts_with(NO_CHANGE_PREFIX), "{text}");
+        assert_eq!(after, "a  \nb\n");
+        let (text, written, after) = edit("a\r\nb\r\n", "a\nb", "a\r\nb", false);
+        assert!(!written);
+        assert!(text.starts_with(NO_CHANGE_PREFIX), "{text}");
+        assert_eq!(after, "a\r\nb\r\n");
+    }
+
+    #[test]
+    fn blank_lines_alone_match_no_place_approximately() {
+        let content = "a\n  \n\t\nb\n";
+        let (text, written, after) = edit(content, "\n\n\n", "x\n", false);
+        assert!(!written);
+        assert!(text.starts_with("ERROR: old_string not found"), "{text}");
+        assert_eq!(after, content);
+    }
+
+    /// A failed edit that shows only the head and tail of a long file must not
+    /// make the next full read answer `[unchanged …]`.
+    #[test]
+    fn a_shortened_reread_is_not_a_full_delivery() {
+        let _data = lean_ctx::core::data_dir::isolated_data_dir();
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("long.txt");
+        let lines: Vec<String> = (1..=400).map(|i| format!("entry {i}\n")).collect();
+        let content = lines.concat();
+        std::fs::write(&file, &content).unwrap();
+        let path = file.to_string_lossy().to_string();
+
+        let mut cache = SessionCache::new();
+        cache.store(&path, &content);
+        // An earlier full delivery is superseded by the partial view as well.
+        cache.mark_full_delivered(&path);
+        cache.get_mut(&path).unwrap().last_mode = "map".to_string();
+
+        let text = handle(&mut cache, &mk_params(&file, "not in there", "x", false, false));
+        assert!(text.contains("[... 100 lines omitted ...]"), "{text}");
+        assert!(!text.contains("Full content"), "{text}");
+        assert!(text.contains("mode=\"lines:151-250\""), "{text}");
+        assert!(text.contains("entry 150\n") && text.contains("entry 251\n"));
+        assert!(!text.contains("entry 151\n") && !text.contains("entry 250\n"));
+        assert!(!cache.is_full_delivered(&path));
+
+        let read = crate::tools::ctx_read::handle(
+            &mut cache,
+            &path,
+            "full",
+            crate::tools::CrpMode::Off,
+        );
+        assert!(read.contains("entry 200"), "{read}");
+    }
+
+    /// A complete re-read still counts as delivered, unless its few lines are so
+    /// long that the reply is cut on the way out.
+    #[test]
+    fn only_a_reread_within_the_turn_budget_is_a_full_delivery() {
+        let _data = lean_ctx::core::data_dir::isolated_data_dir();
+        let dir = tempfile::tempdir().unwrap();
+        let limit = lean_ctx::core::config::Config::load_arc().turn_fresh_limit_effective();
+        assert!(limit > 0, "the default turn budget is bounded");
+        for (name, content, delivered) in [
+            ("short.txt", "one\ntwo\n".to_string(), true),
+            ("wide.txt", format!("{}\nend\n", "word ".repeat(limit * 2)), false),
+        ] {
+            let file = dir.path().join(name);
+            std::fs::write(&file, &content).unwrap();
+            let path = file.to_string_lossy().to_string();
+            let mut cache = SessionCache::new();
+            cache.store(&path, &content);
+            cache.get_mut(&path).unwrap().last_mode = "map".to_string();
+            let text = handle(&mut cache, &mk_params(&file, "not in there", "x", false, false));
+            assert_eq!(text.contains("Full content"), delivered, "{name}");
+            assert_eq!(cache.is_full_delivered(&path), delivered, "{name}");
+        }
+    }
+
     /// F13: after a lossy read, an old_string that only matches approximately
     /// (trailing whitespace, indentation) is refused with a re-read hint and
     /// nothing is written; after a full read the same edit applies.

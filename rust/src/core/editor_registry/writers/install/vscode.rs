@@ -59,7 +59,7 @@ pub(crate) fn write_vscode_mcp(
         servers_obj.insert("lean-ctx".to_string(), desired);
 
         let formatted = serde_json::to_string_pretty(&json).map_err(|e| e.to_string())?;
-        crate::config_io::write_atomic_with_backup(&target.config_path, &formatted)?;
+        crate::config_io::write_edited(&target.config_path, Some(&content), &formatted)?;
         return Ok(WriteResult {
             action: WriteAction::Updated,
             note: None,
@@ -78,7 +78,7 @@ pub(crate) fn write_vscode_mcp_fresh(
         "servers": { "lean-ctx": vscode_mcp_entry(binary) }
     }))
     .map_err(|e| e.to_string())?;
-    crate::config_io::write_atomic_with_backup(path, &content)?;
+    crate::config_io::write_edited(path, None, &content)?;
     Ok(WriteResult {
         action: if note.is_some() {
             WriteAction::Updated
@@ -116,14 +116,13 @@ pub(crate) fn lean_ctx_augment_vscode_entry(binary: &str) -> Value {
 pub(crate) fn write_augment_vscode(
     target: &EditorTarget,
     binary: &str,
-    opts: WriteOptions,
 ) -> Result<WriteResult, String> {
     let desired = lean_ctx_augment_vscode_entry(binary);
 
     if !target.config_path.exists() {
         let arr = serde_json::Value::Array(vec![desired]);
         let content = serde_json::to_string_pretty(&arr).map_err(|e| e.to_string())?;
-        crate::config_io::write_atomic_with_backup(&target.config_path, &content)?;
+        crate::config_io::write_edited(&target.config_path, None, &content)?;
         return Ok(WriteResult {
             action: WriteAction::Created,
             note: None,
@@ -131,26 +130,14 @@ pub(crate) fn write_augment_vscode(
     }
 
     let content = std::fs::read_to_string(&target.config_path).map_err(|e| e.to_string())?;
-    let mut json: Value = match crate::core::jsonc::parse_jsonc(&content) {
-        Ok(v) => v,
-        Err(e) => {
-            if !opts.overwrite_invalid {
-                return Err(e.to_string());
-            }
-            eprintln!(
-                "\x1b[33m⚠\x1b[0m  {} has JSON syntax errors — replacing with a clean array.",
-                target.config_path.display()
-            );
-            backup_invalid_file(&target.config_path)?;
-            let arr = serde_json::Value::Array(vec![desired]);
-            let content = serde_json::to_string_pretty(&arr).map_err(|e| e.to_string())?;
-            crate::config_io::write_atomic_with_backup(&target.config_path, &content)?;
-            return Ok(WriteResult {
-                action: WriteAction::Updated,
-                note: Some("replaced invalid JSON with clean array".to_string()),
-            });
-        }
-    };
+    // Refused even with `overwrite_invalid`: a clean array would drop every
+    // other server in the list.
+    let mut json: Value = crate::core::jsonc::parse_jsonc(&content).map_err(|e| {
+        format!(
+            "{} contains invalid JSON ({e}). It was left unchanged; fix the syntax and re-run lean-ctx setup.",
+            target.config_path.display()
+        )
+    })?;
 
     let arr = json.as_array_mut().ok_or_else(|| {
         "augment vscode mcpServers.json must contain a top-level JSON array".to_string()
@@ -172,7 +159,7 @@ pub(crate) fn write_augment_vscode(
     }
 
     let formatted = serde_json::to_string_pretty(&json).map_err(|e| e.to_string())?;
-    crate::config_io::write_atomic_with_backup(&target.config_path, &formatted)?;
+    crate::config_io::write_edited(&target.config_path, Some(&content), &formatted)?;
     Ok(WriteResult {
         action: WriteAction::Updated,
         note: None,

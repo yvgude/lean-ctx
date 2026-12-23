@@ -120,6 +120,7 @@ fn tick_once(store: &CloudStore, config: &CloudConfig) -> TickOutcome {
     // channel (fails closed) and says so each pass; the policy pull that
     // may bring fixed rules goes on.
     let screen_problem = super::knowledge::screening::Screen::for_installation().problem();
+    crate::team_stop::before_sending(&session);
     if let Some(problem) = &screen_problem {
         store.record_error(problem);
     } else {

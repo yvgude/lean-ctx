@@ -1,51 +1,112 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Deterministic, loss-conscious compression for repetitive prose.
+//! Deterministic elision of repeated paragraphs in prose.
 //!
-//! This pass runs before section ranking. It never enters fenced code blocks,
-//! never rewrites a surviving sentence, and only removes later duplicates or
-//! explanatory detail that is already represented by a preserved error.
+//! The only change made here: a paragraph that is byte-identical to an earlier
+//! one is replaced, in its place, by a marker that names the earlier one.
+//! Everything else keeps every byte: other paragraphs, headings, blank lines,
+//! whitespace and fenced code. A paragraph that is merely similar is a
+//! different statement (another port, version or path) and is never removed.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 
-/// Result of the pre-ranking prose pattern pass.
+/// How much of a paragraph the marker quotes to name it.
+const OPENING_CHARS: usize = 60;
+
+/// Result of the repeated-paragraph pass.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PatternCompression {
     pub compressed: String,
+    /// Paragraphs replaced by a marker. `0`: `compressed` is the input.
     pub units_removed: usize,
 }
 
-/// Compress repeated prose while preserving code fences verbatim.
-pub fn compress_prose_patterns(content: &str) -> PatternCompression {
-    if content.trim().is_empty() {
-        return PatternCompression {
-            compressed: content.to_owned(),
-            units_removed: 0,
-        };
-    }
+/// The paragraphs read so far, by the opening a marker would quote. `None`:
+/// different paragraphs share that opening, so a marker could not name one.
+#[derive(Debug, Default)]
+pub struct SeenParagraphs(HashMap<String, Option<String>>);
 
-    let mut compressed = String::with_capacity(content.len());
-    let mut prose = Vec::new();
-    let mut in_fence = false;
-    let mut units_removed = 0usize;
-
-    for line in content.split_inclusive('\n') {
-        if is_fence(line) {
-            let result = compress_prose_segment(&prose.join(""));
-            compressed.push_str(&result.compressed);
-            units_removed += result.units_removed;
-            prose.clear();
-            compressed.push_str(line);
-            in_fence = !in_fence;
-        } else if in_fence {
-            compressed.push_str(line);
-        } else {
-            prose.push(line);
+impl SeenParagraphs {
+    /// Record `paragraph`; true if exactly this text was recorded before and
+    /// its opening names it alone.
+    fn repeats(&mut self, paragraph: &str) -> bool {
+        match self.0.entry(opening(paragraph)) {
+            Entry::Vacant(entry) => {
+                entry.insert(Some(paragraph.to_owned()));
+                false
+            }
+            Entry::Occupied(mut entry) => {
+                let same = entry.get().as_deref() == Some(paragraph);
+                if !same {
+                    entry.insert(None);
+                }
+                same
+            }
         }
     }
+}
 
-    let result = compress_prose_segment(&prose.join(""));
-    compressed.push_str(&result.compressed);
-    units_removed += result.units_removed;
+/// Replace paragraphs repeated within `content` by a marker.
+pub fn compress_prose_patterns(content: &str) -> PatternCompression {
+    elide_repeats(content, &mut SeenParagraphs::default(), |_| true)
+}
+
+/// Replace instruction paragraphs that an earlier conversation turn already
+/// carried by a marker.
+///
+/// The caller owns `seen`, so the scope is an individual request pipeline and
+/// cannot leak state between requests. Only paragraphs made of imperative
+/// lines alone are replaced; ordinary repeated prose stays.
+pub fn elide_seen_instructions(content: &str, seen: &mut SeenParagraphs) -> PatternCompression {
+    elide_repeats(content, seen, |paragraph| {
+        paragraph.lines().all(is_instruction_line)
+    })
+}
+
+fn elide_repeats(
+    content: &str,
+    seen: &mut SeenParagraphs,
+    eligible: impl Fn(&str) -> bool,
+) -> PatternCompression {
+    let mut compressed = String::with_capacity(content.len());
+    let mut units_removed = 0usize;
+    let mut paragraph = String::new();
+    let mut open_fence = None;
+
+    let mut flush = |paragraph: &mut String, compressed: &mut String| {
+        let body = paragraph.trim_end_matches(['\r', '\n']);
+        if !body.is_empty() && seen.repeats(body) && eligible(body) {
+            let marker = marker(body);
+            // A marker is not worth its place for a short paragraph.
+            if marker.len() * 2 <= body.len() {
+                compressed.push_str(&marker);
+                compressed.push_str(&paragraph[body.len()..]);
+                units_removed += 1;
+                paragraph.clear();
+                return;
+            }
+        }
+        compressed.push_str(paragraph);
+        paragraph.clear();
+    };
+
+    for line in content.split_inclusive('\n') {
+        if let Some(fence) = open_fence {
+            compressed.push_str(line);
+            if closes_fence(line, fence) {
+                open_fence = None;
+            }
+            continue;
+        }
+        open_fence = opens_fence(line);
+        if open_fence.is_some() || line.trim().is_empty() || is_heading(line) {
+            flush(&mut paragraph, &mut compressed);
+            compressed.push_str(line);
+        } else {
+            paragraph.push_str(line);
+        }
+    }
+    flush(&mut paragraph, &mut compressed);
 
     PatternCompression {
         compressed,
@@ -53,231 +114,44 @@ pub fn compress_prose_patterns(content: &str) -> PatternCompression {
     }
 }
 
-/// Remove instruction lines already emitted by an earlier conversation turn.
-///
-/// The caller owns `seen`, so the scope is an individual request pipeline and
-/// cannot leak state between requests. Only imperative boilerplate is removed;
-/// ordinary repeated prose remains available to the normal local pass.
-pub fn remove_seen_instruction_lines(content: &mut String, seen: &mut HashSet<String>) -> usize {
-    let mut retained = String::with_capacity(content.len());
-    let mut units_removed = 0;
-
-    for line in content.split_inclusive('\n') {
-        if is_instruction_line(line) {
-            let key = canonical(line);
-            if !key.is_empty() && !seen.insert(key) {
-                units_removed += 1;
-                continue;
-            }
-        }
-        retained.push_str(line);
-    }
-
-    if units_removed > 0 {
-        *content = retained;
-    }
-    units_removed
+/// A pure function of the paragraph it stands for (#498).
+fn marker(paragraph: &str) -> String {
+    format!(
+        "[lean-ctx: omitted {} characters, identical to the earlier paragraph starting \"{}…\"]",
+        paragraph.chars().count(),
+        opening(paragraph)
+    )
 }
 
-fn compress_prose_segment(segment: &str) -> PatternCompression {
-    if segment.trim().is_empty() {
-        return PatternCompression {
-            compressed: segment.to_owned(),
-            units_removed: 0,
-        };
-    }
-
-    let mut seen_headings = HashSet::new();
-    let mut seen_paragraphs = HashSet::new();
-    let mut seen_instruction_lines = HashSet::new();
-    let mut retained = Vec::new();
-    let mut paragraph = Vec::new();
-    let mut units_removed = 0usize;
-
-    let flush_paragraph = |paragraph: &mut Vec<&str>,
-                           retained: &mut Vec<String>,
-                           seen_paragraphs: &mut HashSet<String>,
-                           units_removed: &mut usize| {
-        if paragraph.is_empty() {
-            return;
-        }
-        let original = paragraph.join("");
-        paragraph.clear();
-        let result = compress_paragraph(&original);
-        let key = canonical(&result.compressed);
-        if !key.is_empty() && !seen_paragraphs.insert(key) {
-            *units_removed += 1;
-            return;
-        }
-        *units_removed += result.units_removed;
-        retained.push(result.compressed);
-    };
-
-    for line in segment.split_inclusive('\n') {
-        if line.trim().is_empty() {
-            flush_paragraph(
-                &mut paragraph,
-                &mut retained,
-                &mut seen_paragraphs,
-                &mut units_removed,
-            );
-            retained.push(line.to_owned());
-            continue;
-        }
-
-        if is_heading(line) {
-            flush_paragraph(
-                &mut paragraph,
-                &mut retained,
-                &mut seen_paragraphs,
-                &mut units_removed,
-            );
-            let key = canonical(line.trim_start_matches('#').trim());
-            if key.is_empty() || seen_headings.insert(key) {
-                retained.push(line.to_owned());
-            } else {
-                units_removed += 1;
-            }
-            continue;
-        }
-
-        if is_instruction_line(line) {
-            flush_paragraph(
-                &mut paragraph,
-                &mut retained,
-                &mut seen_paragraphs,
-                &mut units_removed,
-            );
-            let key = canonical(line);
-            if key.is_empty() || seen_instruction_lines.insert(key) {
-                retained.push(line.to_owned());
-            } else {
-                units_removed += 1;
-            }
-            continue;
-        }
-
-        paragraph.push(line);
-    }
-
-    flush_paragraph(
-        &mut paragraph,
-        &mut retained,
-        &mut seen_paragraphs,
-        &mut units_removed,
-    );
-
-    PatternCompression {
-        compressed: retained.concat(),
-        units_removed,
-    }
-}
-
-fn compress_paragraph(paragraph: &str) -> PatternCompression {
-    let sentences = sentences(paragraph);
-    if sentences.len() < 2 {
-        return PatternCompression {
-            compressed: paragraph.to_owned(),
-            units_removed: 0,
-        };
-    }
-
-    let error = paragraph_has_error(paragraph);
-    let mut retained = Vec::new();
-    let mut previous = Vec::<HashSet<String>>::new();
-    let mut units_removed = 0usize;
-
-    for (index, sentence) in sentences.iter().enumerate() {
-        let words = word_set(sentence);
-        let duplicate = words.len() >= 6
-            && previous
-                .iter()
-                .any(|candidate| overlap_ratio(&words, candidate) >= 0.82);
-        let verbose_error_detail = error
-            && index > 0
-            && index + 1 < sentences.len()
-            && words.len() >= 12
-            && !contains_remediation(sentence);
-
-        if duplicate || verbose_error_detail {
-            units_removed += 1;
-            continue;
-        }
-
-        previous.push(words);
-        retained.push(*sentence);
-    }
-
-    if retained.is_empty() {
-        return PatternCompression {
-            compressed: sentences[0].to_owned(),
-            units_removed: units_removed.saturating_sub(1),
-        };
-    }
-
-    PatternCompression {
-        compressed: retained.join(" "),
-        units_removed,
-    }
-}
-
-fn sentences(paragraph: &str) -> Vec<&str> {
-    let mut result = Vec::new();
-    let mut start = 0;
-    for (index, character) in paragraph.char_indices() {
-        if matches!(character, '.' | '!' | '?') {
-            let end = index + character.len_utf8();
-            if let Some(sentence) = paragraph.get(start..end) {
-                if !sentence.trim().is_empty() {
-                    result.push(sentence.trim());
-                }
-            }
-            start = end;
-        }
-    }
-    if let Some(tail) = paragraph.get(start..) {
-        if !tail.trim().is_empty() {
-            result.push(tail.trim());
-        }
-    }
-    result
-}
-
-fn canonical(text: &str) -> String {
-    text.chars()
-        .flat_map(char::to_lowercase)
-        .map(|character| {
-            if character.is_alphanumeric() {
-                character
-            } else {
-                ' '
-            }
-        })
-        .collect::<String>()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-fn word_set(text: &str) -> HashSet<String> {
-    canonical(text)
-        .split_whitespace()
-        .filter(|word| word.len() > 2)
-        .map(ToOwned::to_owned)
+fn opening(paragraph: &str) -> String {
+    paragraph
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .take(OPENING_CHARS)
         .collect()
 }
 
-fn overlap_ratio(left: &HashSet<String>, right: &HashSet<String>) -> f32 {
-    let union = left.union(right).count();
-    if union == 0 {
-        return 0.0;
-    }
-    left.intersection(right).count() as f32 / union as f32
+/// The fence character and length if `line` opens a code fence.
+fn opens_fence(line: &str) -> Option<(char, usize)> {
+    let (fence, info) = fence_run(line)?;
+    // "```x```" on one line is inline code, not an open fence.
+    (fence.0 != '`' || !info.contains('`')).then_some(fence)
 }
 
-fn is_fence(line: &str) -> bool {
+fn closes_fence(line: &str, open: (char, usize)) -> bool {
+    fence_run(line).is_some_and(|((character, length), rest)| {
+        character == open.0 && length >= open.1 && rest.trim().is_empty()
+    })
+}
+
+fn fence_run(line: &str) -> Option<((char, usize), &str)> {
     let trimmed = line.trim_start();
-    trimmed.starts_with("```") || trimmed.starts_with("~~~")
+    let character = trimmed.chars().next().filter(|c| matches!(c, '`' | '~'))?;
+    let rest = trimmed.trim_start_matches(character);
+    let length = trimmed.len() - rest.len();
+    (length >= 3).then_some(((character, length), rest))
 }
 
 fn is_heading(line: &str) -> bool {
@@ -286,8 +160,13 @@ fn is_heading(line: &str) -> bool {
 }
 
 fn is_instruction_line(line: &str) -> bool {
-    let words = canonical(line);
-    let instruction_prefixes = [
+    let words = line
+        .split(|character: char| !character.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_lowercase)
+        .collect::<Vec<_>>()
+        .join(" ");
+    [
         "please ",
         "always ",
         "never ",
@@ -296,100 +175,107 @@ fn is_instruction_line(line: &str) -> bool {
         "remember to ",
         "make sure ",
         "follow ",
-    ];
-    instruction_prefixes
-        .iter()
-        .any(|prefix| words.starts_with(prefix))
-}
-
-fn paragraph_has_error(paragraph: &str) -> bool {
-    sentence_has_error(paragraph)
-}
-
-fn sentence_has_error(sentence: &str) -> bool {
-    let lower = canonical(sentence);
-    [
-        "error",
-        "exception",
-        "failed",
-        "failure",
-        "panic",
-        "traceback",
     ]
     .iter()
-    .any(|marker| lower.split_whitespace().any(|word| word == *marker))
-}
-
-fn contains_remediation(sentence: &str) -> bool {
-    let lower = canonical(sentence);
-    [
-        "fix ", "retry ", "resolve ", "run ", "use ", "change ", "set ", "remove ",
-    ]
-    .iter()
-    .any(|prefix| lower.starts_with(prefix))
+    .any(|prefix| words.starts_with(prefix))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::compress_prose_patterns;
+    use super::{SeenParagraphs, compress_prose_patterns, elide_seen_instructions, marker};
 
-    #[test]
-    fn removes_repeated_explanations_but_keeps_the_first_one() {
-        let source = "The cache stores normalized keys before lookup. The cache stores normalized keys before lookup. Keep the key format stable.";
+    const LONG: &str = "The cache in src/cache.rs v1.2.3 stores normalized keys before lookup, \
+        e.g. https://example.com/a?b=c.  Two spaces stay.\nA second line explains why the key \
+        format must stay stable between releases, and what happens to old entries when it changes.\n\
+        A third line names the owner of the format, who approves every change to it before a release.";
+
+    fn assert_unchanged(source: &str) {
         let result = compress_prose_patterns(source);
-        assert_eq!(
-            result.compressed,
-            "The cache stores normalized keys before lookup. Keep the key format stable."
-        );
-        assert_eq!(result.units_removed, 1);
+        assert_eq!(result.compressed, source);
+        assert_eq!(result.units_removed, 0);
     }
 
     #[test]
-    fn collapses_repeated_markdown_headings_and_instruction_lines() {
-        let source = "# Rules\nAlways run tests before merging.\n# Rules\nAlways run tests before merging.\n";
-        let result = compress_prose_patterns(source);
-        assert_eq!(
-            result.compressed,
-            "# Rules\nAlways run tests before merging.\n"
-        );
-        assert_eq!(result.units_removed, 2);
+    fn text_without_a_repeated_paragraph_is_byte_identical() {
+        for source in [
+            "See src/main.rs v1.2.3. Done now.",
+            "Open https://a.com/x?y=1.2!  Then, e.g. at 10.30 a.m., run it.\r\n\r\n\tTabbed. \n",
+            "Voir le fichier config.toml. C'est-à-dire, p. ex. v2.0 ! D'accord ?\n",
+            "请看 src/main.rs。然后运行 v1.2.3！好吗？\n\n\n結果は 3.14 です。",
+            "- one. two\n- one. two\n\n---\n<!-- note. kept -->\n  indented.  \n",
+            "# Dev\nport 80\n\n# Prod\nport 80\n# Dev\nAlways test.\nAlways test.\n",
+        ] {
+            assert_unchanged(source);
+        }
     }
 
     #[test]
-    fn keeps_the_error_and_remediation_while_dropping_verbose_detail() {
-        let source = "Error: cache write failed. The worker attempted every available fallback and recorded extensive retry diagnostics for each failed filesystem operation. Retry after freeing disk space.";
-        let result = compress_prose_patterns(source);
+    fn error_detail_and_similar_sentences_are_kept() {
+        assert_unchanged(
+            "Error: cache write failed. The worker attempted every available fallback and \
+             recorded extensive retry diagnostics for each failed filesystem operation. Retry \
+             after freeing disk space.",
+        );
+        assert_unchanged(
+            "The staging server listens for incoming connections on port 80. The staging \
+             server listens for incoming connections on port 81.",
+        );
+    }
+
+    #[test]
+    fn a_repeated_paragraph_becomes_a_marker_and_the_rest_keeps_its_bytes() {
+        let source = format!("Intro v1.2.  \n\n{LONG}\n\n## Again\n{LONG}\r\n\r\nEnd a.b.");
+        let result = compress_prose_patterns(&source);
         assert_eq!(
             result.compressed,
-            "Error: cache write failed. Retry after freeing disk space."
+            format!(
+                "Intro v1.2.  \n\n{LONG}\n\n## Again\n{}\r\n\r\nEnd a.b.",
+                marker(LONG)
+            )
         );
         assert_eq!(result.units_removed, 1);
+        assert_eq!(result, compress_prose_patterns(&source), "deterministic");
+    }
+
+    #[test]
+    fn paragraphs_that_differ_in_one_character_are_both_kept() {
+        assert_unchanged(&format!("{LONG}\n\n{}\n", LONG.replace("1.2.3", "1.2.4")));
+        // Same opening, other text: a marker could not say which one it means.
+        let other = LONG.replace("old entries", "new entries");
+        assert_unchanged(&format!("{LONG}\n\n{other}\n\n{LONG}\n\n{other}\n"));
     }
 
     #[test]
     fn code_fences_are_byte_preserved() {
-        let source = "Repeat this explanation. Repeat this explanation.\n```rust\nlet value = \"Repeat this explanation.\";\n```\n";
-        let result = compress_prose_patterns(source);
-        assert!(
-            result
-                .compressed
-                .contains("let value = \"Repeat this explanation.\";")
-        );
+        assert_unchanged(&format!(
+            "````md\n```\n{LONG}\n```\n\n{LONG}\n````\n~~~\n{LONG}\n\n{LONG}\n"
+        ));
     }
 
     #[test]
-    fn removes_boilerplate_instruction_lines_seen_in_earlier_turns() {
-        let mut seen = std::collections::HashSet::new();
-        let mut first = "Always run tests before merging.\nKeep the failure output.\n".to_owned();
-        let mut second = "Always run tests before merging.\nKeep the failure output.\n".to_owned();
+    fn instructions_seen_in_an_earlier_turn_become_a_marker() {
+        let rules = "Always run the whole test suite before merging into the main branch.\n\
+            Never push generated files, and do not edit src/lib.rs v1.2 by hand.\n\
+            Please keep the failure output of every run in the final report.\n\
+            Make sure that every change of the public schema is reviewed by its owner before a release.\n\
+            Do not retry a failed pipeline for the same commit more than once without a stated reason.";
+        let mut seen = SeenParagraphs::default();
+        let first = format!("{rules}\n\n{LONG}\n");
+        let kept = elide_seen_instructions(&first, &mut seen);
+        assert_eq!((kept.compressed, kept.units_removed), (first, 0));
+
+        let second = format!("{rules}\n\n{LONG}\n");
+        let result = elide_seen_instructions(&second, &mut seen);
         assert_eq!(
-            super::remove_seen_instruction_lines(&mut first, &mut seen),
-            0
+            result.compressed,
+            format!("{}\n\n{LONG}\n", marker(rules)),
+            "ordinary prose stays"
         );
-        assert_eq!(
-            super::remove_seen_instruction_lines(&mut second, &mut seen),
-            1
-        );
-        assert_eq!(second, "Keep the failure output.\n");
+        assert_eq!(result.units_removed, 1);
+
+        // Another case, sign or number is another instruction.
+        let changed = rules.replace("v1.2", "v1-2");
+        let result = elide_seen_instructions(&changed, &mut seen);
+        assert_eq!((result.compressed, result.units_removed), (changed, 0));
     }
 }

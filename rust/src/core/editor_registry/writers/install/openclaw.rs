@@ -102,7 +102,7 @@ pub(crate) fn write_openclaw_config(
             "mcp": { "servers": { "lean-ctx": desired } }
         }))
         .map_err(|e| e.to_string())?;
-        crate::config_io::write_atomic_with_backup(&target.config_path, &content)?;
+        crate::config_io::write_edited(&target.config_path, None, &content)?;
         return Ok(WriteResult {
             action: WriteAction::Created,
             note: None,
@@ -148,7 +148,7 @@ pub(crate) fn write_openclaw_config(
         }
         servers_obj.insert("lean-ctx".to_string(), desired);
         let formatted = serde_json::to_string_pretty(&json).map_err(|e| e.to_string())?;
-        crate::config_io::write_atomic_with_backup(&target.config_path, &formatted)?;
+        crate::config_io::write_edited(&target.config_path, Some(&content), &formatted)?;
         return Ok(WriteResult {
             action: WriteAction::Updated,
             note: Some("legacy mcpServers schema (OpenClaw < 2026.6.1)".to_string()),
@@ -178,7 +178,7 @@ pub(crate) fn write_openclaw_config(
     servers_obj.insert("lean-ctx".to_string(), desired);
 
     let formatted = serde_json::to_string_pretty(&json).map_err(|e| e.to_string())?;
-    crate::config_io::write_atomic_with_backup(&target.config_path, &formatted)?;
+    crate::config_io::write_edited(&target.config_path, Some(&content), &formatted)?;
     Ok(WriteResult {
         action: WriteAction::Updated,
         note: migrated_legacy

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
-use super::super::{
-    install_mcp_json_agent, mcp_server_quiet_mode, resolve_hook_command_binary, write_file,
-};
+use super::super::{install_mcp_json_agent, mcp_server_quiet_mode, resolve_hook_command_binary};
+use super::governor_hosts::{event_array, hooks_object};
 use super::shared::{
-    prepare_project_rules_path, read_agent_json_config, report_unreadable_agent_config,
+    is_own_hook_command, prepare_project_rules_path, read_agent_json_config,
+    report_unreadable_agent_config, save_agent_json_config, write_project_rules,
 };
 
 pub(crate) fn install_windsurf_rules(global: bool) {
@@ -28,8 +28,7 @@ pub(crate) fn install_windsurf_rules(global: bool) {
     };
 
     let rules = lean_ctx::core::agent_templates::WINDSURF_RULES;
-    write_file(&rules_path, rules);
-    if !mcp_server_quiet_mode() {
+    if write_project_rules("Windsurf", &rules_path, rules) && !mcp_server_quiet_mode() {
         eprintln!("Installed .windsurfrules in current project.");
     }
 }
@@ -41,26 +40,12 @@ pub(crate) fn install_windsurf_hooks(home: &std::path::Path) {
     let rewrite_cmd = crate::hooks::hook_shell_command(&binary, "rewrite");
     let redirect_cmd = crate::hooks::hook_shell_command(&binary, "redirect");
 
-    let mut root = match read_agent_json_config(&hooks_json, "windsurf") {
-        Ok(root) => root,
+    let before = match read_agent_json_config(&hooks_json, "windsurf") {
+        Ok(before) => before,
         Err(error) => return report_unreadable_agent_config("Windsurf", &error),
     };
-
-    if !root.is_object() {
-        root = serde_json::json!({});
-    }
-
-    let Some(root_obj) = root.as_object_mut() else {
-        return;
-    };
-
-    let hooks = root_obj
-        .entry("hooks".to_string())
-        .or_insert_with(|| serde_json::json!({}));
-    if !hooks.is_object() {
-        *hooks = serde_json::json!({});
-    }
-    let Some(hooks_obj) = hooks.as_object_mut() else {
+    let mut root = before.clone();
+    let Some(hooks_obj) = hooks_object(&mut root) else {
         return;
     };
 
@@ -83,11 +68,8 @@ pub(crate) fn install_windsurf_hooks(home: &std::path::Path) {
         ensure_windsurf_hook_entry(hooks_obj, event, &observe_cmd, "hook observe");
     }
 
-    let formatted = serde_json::to_string_pretty(&root).unwrap_or_default();
-    let _ = std::fs::create_dir_all(hooks_json.parent().unwrap_or(home));
-    write_file(&hooks_json, &formatted);
-
-    if !mcp_server_quiet_mode() {
+    let saved = save_agent_json_config("Windsurf", "windsurf", &hooks_json, &before, &root);
+    if saved.is_some() && !mcp_server_quiet_mode() {
         eprintln!("Installed Windsurf hooks at {}", hooks_json.display());
     }
 }
@@ -124,54 +106,35 @@ pub(crate) fn install_windsurf_deny_hook(home: &std::path::Path) {
     let binary = resolve_hook_command_binary();
     let deny_cmd = crate::hooks::hook_shell_command(&binary, "deny");
 
-    let mut root = match read_agent_json_config(&hooks_json, "windsurf") {
-        Ok(root) => root,
+    let before = match read_agent_json_config(&hooks_json, "windsurf") {
+        Ok(before) => before,
         Err(error) => return report_unreadable_agent_config("Windsurf", &error),
     };
-
-    if !root.is_object() {
-        root = serde_json::json!({});
-    }
-
-    let Some(root_obj) = root.as_object_mut() else {
-        return;
-    };
-
-    let hooks = root_obj
-        .entry("hooks".to_string())
-        .or_insert_with(|| serde_json::json!({}));
-    if !hooks.is_object() {
-        *hooks = serde_json::json!({});
-    }
-    let Some(hooks_obj) = hooks.as_object_mut() else {
+    let mut root = before.clone();
+    let Some(hooks_obj) = hooks_object(&mut root) else {
         return;
     };
 
     // Replace the redirect hook with deny
-    let entries = hooks_obj
-        .entry("pre_mcp_tool_use".to_string())
-        .or_insert_with(|| serde_json::json!([]));
-    if let Some(arr) = entries.as_array_mut() {
-        arr.retain(|e| {
-            !e.get("command")
-                .and_then(|c| c.as_str())
-                .is_some_and(|c| c.contains("hook redirect"))
-        });
-        let has_deny = arr.iter().any(|e| {
-            e.get("command")
-                .and_then(|c| c.as_str())
-                .is_some_and(|c| c.contains("hook deny"))
-        });
-        if !has_deny {
-            arr.push(serde_json::json!({ "command": deny_cmd }));
-        }
+    let entries = event_array(hooks_obj, "pre_mcp_tool_use");
+    let command_of = |entry: &serde_json::Value| {
+        entry
+            .get("command")
+            .and_then(|c| c.as_str())
+            .unwrap_or_default()
+            .to_string()
+    };
+    entries.retain(|e| {
+        let command = command_of(e);
+        !(is_own_hook_command(&command, &["hook redirect"])
+            || command.contains("hook redirect") && crate::hooks::is_split_hook_command(&command))
+    });
+    if !entries.iter().any(|e| command_of(e).contains("hook deny")) {
+        entries.push(serde_json::json!({ "command": deny_cmd }));
     }
 
-    let formatted = serde_json::to_string_pretty(&root).unwrap_or_default();
-    let _ = std::fs::create_dir_all(hooks_json.parent().unwrap_or(home));
-    write_file(&hooks_json, &formatted);
-
-    if !mcp_server_quiet_mode() {
+    let saved = save_agent_json_config("Windsurf", "windsurf", &hooks_json, &before, &root);
+    if saved.is_some() && !mcp_server_quiet_mode() {
         eprintln!("  \x1b[32m✓\x1b[0m Windsurf deny hook installed (Replace mode)");
     }
 }

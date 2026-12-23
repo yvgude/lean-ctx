@@ -279,8 +279,8 @@ pub fn isolated_data_dir() -> IsolatedDataDir {
 /// points at it. A test that holds the env lock still shares the process env
 /// with tests that do not take it; one of those that loads the config while
 /// the isolated directory is empty treats it as a fresh install and writes
-/// first-run state there (the legacy telemetry reset marker, for one). Files
-/// written here exist before any other thread can resolve the directory.
+/// first-run state there. Files written here exist before any other thread can
+/// resolve the directory.
 #[cfg(any(test, feature = "test-support"))]
 pub fn isolated_data_dir_with(prepare: impl FnOnce(&std::path::Path)) -> IsolatedDataDir {
     let guard = test_env_lock();

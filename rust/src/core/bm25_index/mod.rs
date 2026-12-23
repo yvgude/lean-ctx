@@ -14,6 +14,9 @@ mod evict;
 mod markdown;
 pub mod near_duplicate;
 pub mod page_fields;
+mod persist;
+pub(crate) use persist::persist_lock;
+pub use persist::{INCOMPLETE_INDEX_NOTE, StoredBuild};
 // pub only for lean-ctx-engine-ext; not public API
 #[doc(hidden)]
 pub mod external_origin;
@@ -139,8 +142,11 @@ pub struct IndexedFileState {
 }
 
 impl IndexedFileState {
-    fn from_path(path: &Path) -> Option<Self> {
-        let meta = path.metadata().ok()?;
+    pub(crate) fn from_path(path: &Path) -> Option<Self> {
+        Self::from_metadata(&path.metadata().ok()?)
+    }
+
+    fn from_metadata(meta: &std::fs::Metadata) -> Option<Self> {
         let size_bytes = meta.len();
         let mtime_ms = meta
             .modified()
@@ -194,8 +200,8 @@ pub struct BM25Index {
     pub page_fields: std::collections::BTreeMap<String, page_fields::PageFields>,
     /// True once `shrink_resident_content_to_snippet` has trimmed each chunk's
     /// `content` down to the snippet lines. Resident-only RAM-saving state: never
-    /// persisted (`skip`) so the on-disk index keeps full content, and a reload
-    /// always starts as `false`. Guards the embedding pass against re-embedding
+    /// persisted (`skip`) so the on-disk index keeps the stored snippets, and a
+    /// reload always starts as `false`. Guards the embedding pass against re-embedding
     /// truncated bodies (see `ensure_embeddings`).
     #[serde(default, skip)]
     pub content_truncated: bool,
@@ -220,11 +226,72 @@ pub struct BM25Index {
 
 /// Key in [`BM25Index::dirs`] that a build which walked every file of its
 /// corpus records, with the number of files the walk listed (#2301). It is not
-/// a directory: `dirs_look_stale` skips it. An empty index carrying it is fresh
-/// while its directories are unchanged and (full check) the walk still lists
-/// that many files; one without it (a build stopped at file 0, or saved before
-/// this key existed) is checked against the corpus walk.
+/// a directory: `dirs_look_stale` skips it. An index carrying it that tracks no
+/// file is fresh while its directories are unchanged and (full check) the walk
+/// still lists that many files. An index without it (a stopped build, or one
+/// saved before this key existed) is stale unless the corpus is empty.
 pub(crate) const WALK_COMPLETE_KEY: &str = "\0walk-complete";
+
+/// Prefix of the keys in [`BM25Index::dirs`] under which a build records the
+/// files it listed but did not index (over the size limit, undecodable, empty
+/// after extraction, not admitted, minified), each with its [`file_stamp`].
+/// Without the record the full staleness check took such a file for a new one
+/// and rebuilt on every call. An unchanged one is not read again; rules that
+/// would now accept it come with a new [`CHUNKER_VERSION`] or policy digest.
+const SKIPPED_FILE_PREFIX: &str = "\0skipped\0";
+
+/// Prefix of the keys in [`BM25Index::dirs`] for those skipped files whose read
+/// failed, each with the number of failed reads. The cause (too many open
+/// files, a network mount) can end without the file changing, so such a file
+/// is read again after a pause; at [`MAX_FAILED_READS`] the record goes and the
+/// file counts as any other skipped one.
+const FAILED_READS_PREFIX: &str = "\0failed-reads\0";
+const MAX_FAILED_READS: u64 = 5;
+
+/// Why a listed file gave no text to index.
+enum NoText {
+    /// Read, but there is nothing to index or it is not admitted.
+    Refused,
+    /// The read itself failed.
+    ReadFailed,
+}
+
+impl NoText {
+    fn failed_reads(&self) -> u64 {
+        u64::from(matches!(self, Self::ReadFailed))
+    }
+}
+
+impl From<std::io::Error> for NoText {
+    fn from(error: std::io::Error) -> Self {
+        // `read_text_checked` reports binary content this way.
+        if error.kind() == std::io::ErrorKind::InvalidData {
+            Self::Refused
+        } else {
+            Self::ReadFailed
+        }
+    }
+}
+
+/// The admitted text of `abs`, read from disk.
+fn read_admitted(
+    abs: &Path,
+    admission: &crate::core::context_admission::stores::StoreAdmission,
+) -> Result<String, NoText> {
+    let text = if crate::core::extractors::is_binary_document(abs) {
+        // Binary document (PDF, …): clean text from the raw bytes, if any.
+        let text = crate::core::extractors::extract(abs, &std::fs::read(abs)?).text;
+        (!text.is_empty()).then_some(text)
+    } else {
+        // An incompletely decoded source (replaced or dropped bytes) is never
+        // a complete source: it does not enter the index.
+        let decoded = crate::core::text_decode::read_text_checked(abs)?;
+        decoded.complete().then_some(decoded.text)
+    };
+    // Derived store: only admitted text, never restricted (E3).
+    text.and_then(|text| admission.admit(&text, abs, None))
+        .ok_or(NoText::Refused)
+}
 
 /// Version of the chunking rules (`chunking.rs`). Bump it whenever the chunks
 /// cut from unchanged content change, so incremental rebuilds re-cut every
@@ -338,18 +405,6 @@ impl Default for BM25Index {
     }
 }
 
-/// One load–change–save of a persisted index at a time in this process. Two
-/// writers (two provider ingests a moment apart, an eviction after a search)
-/// otherwise each saved their own copy through the one temp file and could
-/// leave an index no reader loads, or drop the other's chunks.
-static PERSIST: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-pub(crate) fn persist_lock() -> std::sync::MutexGuard<'static, ()> {
-    PERSIST
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
 impl BM25Index {
     pub fn new() -> Self {
         Self {
@@ -377,6 +432,42 @@ impl BM25Index {
             self.dirs
                 .insert(WALK_COMPLETE_KEY.to_owned(), walked as u64);
         }
+    }
+
+    /// Records that `rel` is part of the corpus but was not indexed, with its
+    /// stamp from before it was read (see `SKIPPED_FILE_PREFIX`) and how many
+    /// reads of it failed so far (see `FAILED_READS_PREFIX`).
+    fn record_skipped(&mut self, rel: &str, stamp: u64, failed_reads: u64) {
+        self.dirs
+            .insert(format!("{SKIPPED_FILE_PREFIX}{rel}"), stamp);
+        if (1..MAX_FAILED_READS).contains(&failed_reads) {
+            self.dirs
+                .insert(format!("{FAILED_READS_PREFIX}{rel}"), failed_reads);
+        }
+    }
+
+    /// The failed reads recorded for `rel`; `None` when it was not skipped or
+    /// has changed since.
+    fn failed_reads(&self, rel: &str, stamp: u64) -> Option<u64> {
+        (self.skipped_stamp(rel) == Some(stamp)).then(|| {
+            self.dirs
+                .get(&format!("{FAILED_READS_PREFIX}{rel}"))
+                .copied()
+                .unwrap_or(0)
+        })
+    }
+
+    /// Whether a file is to be read again because its last read failed.
+    fn has_failed_reads(&self) -> bool {
+        self.dirs
+            .keys()
+            .any(|key| key.starts_with(FAILED_READS_PREFIX))
+    }
+
+    fn skipped_stamp(&self, rel: &str) -> Option<u64> {
+        self.dirs
+            .get(&format!("{SKIPPED_FILE_PREFIX}{rel}"))
+            .copied()
     }
 
     /// Approximate heap memory used by this index in bytes.
@@ -524,13 +615,13 @@ impl BM25Index {
             .parallel_ok
         {
             let mut index = Self::build_parallel(root, content_hint, &files, &admission);
-            index.dirs = dirs;
+            index.dirs.extend(dirs);
             index.mark_walk_complete(files.len());
             index.admission_policy = Some(admission.digest().to_owned());
             return index;
         }
         let mut index = Self::build_sequential(root, content_hint, &files, &admission);
-        index.dirs = dirs;
+        index.dirs.extend(dirs);
         index.mark_walk_complete(files.len());
         index.admission_policy = Some(admission.digest().to_owned());
         index
@@ -611,14 +702,14 @@ impl BM25Index {
         {
             let mut index =
                 Self::rebuild_incremental_parallel(root, prev, &old_by_file, &files, &admission);
-            index.dirs = dirs;
+            index.dirs.extend(dirs);
             index.mark_walk_complete(files.len());
             index.admission_policy = Some(admission.digest().to_owned());
             return index;
         }
         let mut index =
             Self::rebuild_incremental_sequential(root, prev, &old_by_file, &files, &admission);
-        index.dirs = dirs;
+        index.dirs.extend(dirs);
         index.mark_walk_complete(files.len());
         index.admission_policy = Some(admission.digest().to_owned());
         index
@@ -636,6 +727,7 @@ impl BM25Index {
     ) -> Self {
         let mut index = Self::new();
         const MAX_FILE_SIZE_BYTES: u64 = 2 * 1024 * 1024;
+        let read_again = failed_reads_are_due(root);
         let root_key = root.to_string_lossy().to_string();
         let total = files.len() as u64;
         crate::core::index_progress::report_bm25(&root_key, 0, total);
@@ -653,8 +745,18 @@ impl BM25Index {
                 break;
             }
 
+            if crate::core::memory_guard::abort_requested() {
+                tracing::warn!(
+                    "[bm25: aborting incremental rebuild due to critical memory pressure]"
+                );
+                index.build_stopped = true;
+                break;
+            }
+
             let abs = root.join(rel);
-            let Some(state) = IndexedFileState::from_path(&abs) else {
+            let (state, stamp) = file_stamp(&abs);
+            let Some(state) = state else {
+                index.record_skipped(rel, stamp, 0);
                 continue;
             };
 
@@ -670,32 +772,32 @@ impl BM25Index {
                 continue;
             }
 
+            let failed_reads = prev.failed_reads(rel, stamp);
+            if let Some(failed) = failed_reads.filter(|failed| *failed == 0 || !read_again) {
+                index.record_skipped(rel, stamp, failed);
+                continue;
+            }
             if state.size_bytes > MAX_FILE_SIZE_BYTES {
+                index.record_skipped(rel, stamp, 0);
                 continue;
             }
-            let content = if crate::core::extractors::is_binary_document(&abs) {
-                match std::fs::read(&abs) {
-                    Ok(bytes) => crate::core::extractors::extract(&abs, &bytes).text,
-                    Err(_) => continue,
+            let content = match read_admitted(&abs, admission) {
+                Ok(content) => content,
+                Err(why) => {
+                    let failed = why.failed_reads();
+                    let before = if failed == 0 {
+                        0
+                    } else {
+                        failed_reads.unwrap_or(0)
+                    };
+                    index.record_skipped(rel, stamp, before + failed);
+                    continue;
                 }
-            } else {
-                // An incompletely decoded source (replaced or dropped bytes)
-                // is never a complete source: it does not enter the index.
-                match crate::core::text_decode::read_text_checked(&abs) {
-                    Ok(decoded) if decoded.complete() => decoded.text,
-                    _ => continue,
-                }
-            };
-            if content.is_empty() {
-                continue;
-            }
-            // Derived store: only admitted text, never restricted (E3).
-            let Some(content) = admission.admit(&content, &abs, None) else {
-                continue;
             };
             // #1739: see `build::prepare_file` — same predicate, same position.
             if looks_minified(&content) {
                 tracing::debug!("[bm25: skipping minified payload {rel}]");
+                index.record_skipped(rel, stamp, 0);
                 continue;
             }
             let mut chunks = crate::core::derivation_cache::chunks(rel, &content);
@@ -910,209 +1012,6 @@ impl BM25Index {
         })
     }
 
-    pub fn save(&self, root: &Path) -> std::io::Result<SaveOutcome> {
-        if self.chunks.len() > CHUNK_COUNT_WARNING {
-            tracing::warn!(
-                "[bm25] index has {} chunks (threshold {}), consider adding extra_ignore_patterns",
-                self.chunks.len(),
-                CHUNK_COUNT_WARNING
-            );
-        }
-
-        let dir = index_dir(root);
-        std::fs::create_dir_all(&dir)?;
-
-        // #790: stream postcard → zstd → file to avoid holding the full
-        // serialized buffer in memory. Temp-file + rename for atomicity.
-        let target = dir.join("bm25_index.bin.zst");
-        let tmp = dir.join("bm25_index.bin.zst.tmp");
-        {
-            let file = std::fs::File::create(&tmp)?;
-            let buf_writer = std::io::BufWriter::new(file);
-            let mut encoder = zstd::Encoder::new(buf_writer, ZSTD_LEVEL)
-                .map_err(|e| std::io::Error::other(format!("zstd encoder init: {e}")))?;
-            postcard::to_io(self, &mut encoder)
-                .map_err(|e| std::io::Error::other(e.to_string()))?;
-            encoder.finish()?;
-        }
-
-        let compressed_bytes = std::fs::metadata(&tmp)?.len();
-        let max_bytes = max_bm25_cache_bytes();
-        if compressed_bytes > max_bytes {
-            let _ = std::fs::remove_file(&tmp);
-            tracing::warn!(
-                "[bm25] compressed index too large ({:.1} MB, limit {:.0} MB), refusing to persist: {}",
-                compressed_bytes as f64 / 1_048_576.0,
-                max_bytes / (1024 * 1024),
-                dir.display()
-            );
-            return Ok(SaveOutcome::SkippedTooLarge {
-                compressed_bytes,
-                limit_bytes: max_bytes,
-            });
-        }
-
-        tracing::info!(
-            "[bm25] index: {:.1} MB zstd compressed",
-            compressed_bytes as f64 / 1_048_576.0,
-        );
-
-        std::fs::rename(&tmp, &target)?;
-
-        let _ = std::fs::remove_file(dir.join("bm25_index.bin"));
-        let _ = std::fs::remove_file(dir.join("bm25_index.json"));
-
-        let _ = std::fs::write(
-            dir.join("project_root.txt"),
-            root.to_string_lossy().as_bytes(),
-        );
-        self.save_provider_origins(&dir);
-
-        Ok(SaveOutcome::Persisted { compressed_bytes })
-    }
-
-    /// The persisted index, only when it was admitted under the current
-    /// admission policy: chunks admitted under another policy (or a legacy
-    /// index built from raw sources) are never served or reused (G5, E3).
-    pub fn load(root: &Path) -> Option<Self> {
-        let admission = crate::core::context_admission::stores::StoreAdmission::current();
-        // The directory name is a hash of this checkout; the root recorded at
-        // save is the authority. An index recorded for another root is
-        // rebuilt instead of served. (A restored hosted bundle carries no
-        // record; its directory is already this checkout's partition.)
-        let canonical = |path: &Path| crate::core::pathutil::safe_canonicalize_bounded(path, 2000);
-        if std::fs::read_to_string(index_dir(root).join("project_root.txt"))
-            .is_ok_and(|stored| canonical(Path::new(stored.trim())) != canonical(root))
-        {
-            return None;
-        }
-        Self::load_persisted(root)
-            .filter(|idx| idx.admission_policy.as_deref() == Some(admission.digest()))
-            .filter(|idx| idx.chunker_version == CHUNKER_VERSION)
-            .map(|idx| idx.rooted_at(root).with_provider_origins(&index_dir(root)))
-    }
-
-    fn load_persisted(root: &Path) -> Option<Self> {
-        let dir = index_dir(root);
-        let max_bytes = max_bm25_cache_bytes();
-
-        let zst_path = dir.join("bm25_index.bin.zst");
-        if zst_path.exists() {
-            let meta = std::fs::metadata(&zst_path).ok()?;
-            if meta.len() > max_bytes {
-                tracing::warn!(
-                    "[bm25] compressed index too large ({:.1} GB, limit {:.0} MB), quarantining: {}",
-                    meta.len() as f64 / 1_073_741_824.0,
-                    max_bytes / (1024 * 1024),
-                    zst_path.display()
-                );
-                let quarantined = zst_path.with_extension("zst.quarantined");
-                let _ = std::fs::rename(&zst_path, &quarantined);
-                return None;
-            }
-            let compressed = std::fs::read(&zst_path).ok()?;
-            let max_decompressed = max_decompressed_bytes(meta.len());
-            let data = bounded_zstd_decode(&compressed, max_decompressed)?;
-            let idx: Self = postcard::from_bytes(&data).ok()?;
-            return Some(idx);
-        }
-
-        let bin_path = dir.join("bm25_index.bin");
-        if bin_path.exists() {
-            let meta = std::fs::metadata(&bin_path).ok()?;
-            if meta.len() > max_bytes {
-                tracing::warn!(
-                    "[bm25] index too large ({:.1} GB, limit {:.0} MB), quarantining: {}",
-                    meta.len() as f64 / 1_073_741_824.0,
-                    max_bytes / (1024 * 1024),
-                    bin_path.display()
-                );
-                let quarantined = bin_path.with_extension("bin.quarantined");
-                let _ = std::fs::rename(&bin_path, &quarantined);
-                return None;
-            }
-            let data = std::fs::read(&bin_path).ok()?;
-            let idx: Self = postcard::from_bytes(&data).ok()?;
-            // Auto-migrate: compress legacy .bin to .bin.zst
-            if let Ok(compressed) = zstd::encode_all(data.as_slice(), ZSTD_LEVEL) {
-                let zst_tmp = zst_path.with_extension("zst.tmp");
-                if std::fs::write(&zst_tmp, &compressed).is_ok()
-                    && std::fs::rename(&zst_tmp, &zst_path).is_ok()
-                {
-                    tracing::info!(
-                        "[bm25] migrated {:.1} MB → {:.1} MB zstd",
-                        data.len() as f64 / 1_048_576.0,
-                        compressed.len() as f64 / 1_048_576.0
-                    );
-                    let _ = std::fs::remove_file(&bin_path);
-                }
-            }
-            return Some(idx);
-        }
-
-        let json_path = dir.join("bm25_index.json");
-        if json_path.exists() {
-            let meta = std::fs::metadata(&json_path).ok()?;
-            if meta.len() > max_bytes {
-                tracing::warn!(
-                    "[bm25] index too large ({:.1} GB, limit {:.0} MB), quarantining: {}",
-                    meta.len() as f64 / 1_073_741_824.0,
-                    max_bytes / (1024 * 1024),
-                    json_path.display()
-                );
-                let quarantined = json_path.with_extension("json.quarantined");
-                let _ = std::fs::rename(&json_path, &quarantined);
-                return None;
-            }
-            let data = std::fs::read_to_string(&json_path).ok()?;
-            return serde_json::from_str(&data).ok();
-        }
-
-        None
-    }
-
-    pub fn load_or_build(root: &Path) -> Self {
-        Self::load_or_build_inner(root, false)
-    }
-
-    /// Like `load_or_build` but uses a fast sentinel-sampling staleness check
-    /// that skips the expensive full directory walk for new-file detection.
-    pub fn load_or_build_fast(root: &Path) -> Self {
-        Self::load_or_build_inner(root, true)
-    }
-
-    fn load_or_build_inner(root: &Path, fast_stale: bool) -> Self {
-        if !is_safe_bm25_root(root) {
-            return Self::default();
-        }
-        if let Some(idx) = Self::load(root) {
-            let stale = if fast_stale {
-                bm25_index_looks_stale_fast(&idx, root)
-            } else {
-                bm25_index_looks_stale(&idx, root)
-            };
-            if !stale {
-                return idx;
-            }
-            tracing::debug!(
-                "[bm25_index: stale index detected for {}; rebuilding]",
-                root.display()
-            );
-            let rebuilt = if idx.files.is_empty() {
-                Self::build_from_directory(root)
-            } else {
-                Self::rebuild_incremental(root, &idx)
-            }
-            .carrying_external_from(&idx);
-            let _ = rebuilt.save(root);
-            return rebuilt.rooted_at(root);
-        }
-
-        let built = Self::build_from_directory(root);
-        let _ = built.save(root);
-        built.rooted_at(root)
-    }
-
     pub fn index_file_path(root: &Path) -> PathBuf {
         let dir = index_dir(root);
         let zst = dir.join("bm25_index.bin.zst");
@@ -1167,26 +1066,6 @@ pub fn bm25_index_looks_stale_fast(index: &BM25Index, root: &Path) -> bool {
 }
 
 fn bm25_index_looks_stale_inner(index: &BM25Index, root: &Path, fast: bool) -> bool {
-    // Before #2301 every empty index counted as fresh: one saved by a build that
-    // stopped at file 0 (memory pressure) then answered every later build with 0
-    // chunks for good. A complete empty build is fresh while its directories are
-    // unchanged; any other empty index is fresh only while the corpus walk finds
-    // no file. A populated index keeps its cheap checks.
-    if index.chunks.is_empty() && index.files.is_empty() {
-        if let Some(&walked) = index.dirs.get(WALK_COMPLETE_KEY) {
-            // A complete build admitted nothing (only skipped files, or none):
-            // fresh until a recorded directory gains or loses an entry. The
-            // full check also counts the corpus, which catches a file landing
-            // in a directory that held no listed file at build time (e.g. an
-            // empty scaffold folder); the count is stable, so no rebuild loop.
-            if dirs_look_stale(index, root) {
-                return true;
-            }
-            return !fast && list_code_files(root).len() as u64 != walked;
-        }
-        return !list_code_files(root).is_empty();
-    }
-
     // An index persisted before secret-like paths were excluded from the walk
     // must be rebuilt, which drops them (GHSA-rxv5-4c3x-g4q6 A).
     if index
@@ -1197,21 +1076,32 @@ fn bm25_index_looks_stale_inner(index: &BM25Index, root: &Path, fast: bool) -> b
         return true;
     }
 
+    // Before #2301 every empty index counted as fresh, and until every index was
+    // checked for this record a populated one still did: an index saved by a
+    // build that memory pressure stopped then stayed partial for good. Only a
+    // build that reached its last file is fresh; without the record an index is
+    // current only over an empty corpus.
+    let Some(&walked) = index.dirs.get(WALK_COMPLETE_KEY) else {
+        return !index.files.is_empty() || !list_code_files(root).is_empty();
+    };
+
+    if skipped_files_look_stale(index, root, fast)
+        || (index.has_failed_reads() && failed_reads_are_due(root))
+    {
+        return true;
+    }
+
     if index.files.is_empty() {
-        let mut seen = std::collections::HashSet::<&str>::new();
-        for chunk in &index.chunks {
-            let rel = chunk.file_path.trim_start_matches(['/', '\\']);
-            if rel.is_empty() {
-                continue;
-            }
-            if !seen.insert(rel) {
-                continue;
-            }
-            if !root.join(rel).exists() {
-                return true;
-            }
+        // A complete build admitted nothing (only skipped files, or none), or
+        // the index holds only external chunks: fresh until a recorded
+        // directory gains or loses an entry. The full check also counts the
+        // corpus, which catches a file landing in a directory that held no
+        // listed file at build time (e.g. an empty scaffold folder); the count
+        // is stable, so no rebuild loop.
+        if dirs_look_stale(index, root) {
+            return true;
         }
-        return false;
+        return !fast && list_code_files(root).len() as u64 != walked;
     }
 
     if fast {
@@ -1257,7 +1147,7 @@ fn bm25_index_looks_stale_inner(index: &BM25Index, root: &Path, fast: bool) -> b
     }
 
     for rel in list_code_files(root) {
-        if !index.files.contains_key(&rel) {
+        if !index.files.contains_key(&rel) && index.skipped_stamp(&rel).is_none() {
             return true;
         }
     }
@@ -1266,6 +1156,55 @@ fn bm25_index_looks_stale_inner(index: &BM25Index, root: &Path, fast: bool) -> b
 }
 
 const SENTINEL_SAMPLE_SIZE: usize = 10;
+
+/// True when a file the build skipped has changed since: it may be indexable
+/// now. The fast check samples, as it does for indexed files.
+fn skipped_files_look_stale(index: &BM25Index, root: &Path, fast: bool) -> bool {
+    let limit = if fast {
+        SENTINEL_SAMPLE_SIZE
+    } else {
+        usize::MAX
+    };
+    index
+        .dirs
+        .iter()
+        .filter_map(|(key, stamp)| Some((key.strip_prefix(SKIPPED_FILE_PREFIX)?, *stamp)))
+        .take(limit)
+        .any(|(rel, stamp)| {
+            let (state, now) = file_stamp(&root.join(rel));
+            // A file still over the size limit is skipped again, however often
+            // it changes (a log that is written all the time).
+            now != stamp && state.is_none_or(|s| s.size_bytes <= build::MAX_FILE_SIZE_BYTES)
+        })
+}
+
+/// Whether the files of `root` whose read failed may be read again now, i.e.
+/// the pause since the last failure is over.
+fn failed_reads_are_due(root: &Path) -> bool {
+    use crate::core::build_backoff::{IndexKind, may_build};
+    may_build(IndexKind::Bm25Reads, root)
+}
+
+/// The state recorded for an indexed file, and a stamp for a skipped one, both
+/// from one look at the file. The stamp exists for every path, also one that
+/// cannot be read (`0`), and covers the inode change time where there is one:
+/// a file skipped because it was unreadable counts as changed after a `chmod`.
+fn file_stamp(path: &Path) -> (Option<IndexedFileState>, u64) {
+    use std::hash::{Hash, Hasher};
+
+    let Ok(meta) = std::fs::metadata(path) else {
+        return (None, 0);
+    };
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    meta.len().hash(&mut hasher);
+    meta.modified().ok().hash(&mut hasher);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        (meta.ctime(), meta.ctime_nsec()).hash(&mut hasher);
+    }
+    (IndexedFileState::from_metadata(&meta), hasher.finish())
+}
 
 /// True when recorded directory fingerprints no longer match the filesystem —
 /// i.e. a file was added to (or removed from) the indexed tree.
@@ -1278,7 +1217,8 @@ fn dirs_look_stale(index: &BM25Index, root: &Path) -> bool {
         return true;
     }
     for (rel, recorded) in &index.dirs {
-        if rel == WALK_COMPLETE_KEY {
+        // Records that are not directories (`WALK_COMPLETE_KEY`, skipped files).
+        if rel.starts_with('\0') {
             continue;
         }
         let abs = if rel.is_empty() {

@@ -8,8 +8,8 @@
 
 use super::super::{
     mcp_server_env_pairs, mcp_server_quiet_mode, resolve_binary_path, should_register_mcp,
-    write_file,
 };
+use super::shared::{read_agent_toml_config, report_unreadable_agent_config, write_agent_config};
 
 pub(crate) fn install_grok_mcp() {
     if !should_register_mcp() {
@@ -23,14 +23,19 @@ pub(crate) fn install_grok_mcp() {
         .filter(|path| !path.is_empty())
         .map_or_else(|| home.join(".grok"), std::path::PathBuf::from);
     let path = grok_home.join("config.toml");
-    let existing = std::fs::read_to_string(&path).unwrap_or_default();
+    let existing = match read_agent_toml_config(&path, "grok") {
+        Ok(existing) => existing,
+        Err(error) => return report_unreadable_agent_config("Grok Build", &error),
+    };
     super::super::project_pins::migrate_extra_roots(&existing);
     let Some(updated) =
         ensure_grok_mcp_server(&existing, &resolve_binary_path(), &mcp_server_env_pairs())
     else {
         return;
     };
-    write_file(&path, &updated);
+    if let Err(error) = write_agent_config(&path, &existing, &updated) {
+        return report_unreadable_agent_config("Grok Build", &error);
+    }
     if !mcp_server_quiet_mode() {
         eprintln!("Installed Grok Build MCP server at {}", path.display());
     }

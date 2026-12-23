@@ -883,8 +883,12 @@ mod tests {
             .map(|i| format!("api response row {i:03}"))
             .collect::<Vec<_>>()
             .join("\n");
-        let tee_path =
-            lean_ctx::shell::save_tee("gh api /repos/foo/bar", &original).expect("shell tee saved");
+        let tee_path = lean_ctx::shell::save_tee(
+            "gh api /repos/foo/bar",
+            std::path::Path::new("/project"),
+            &original,
+        )
+        .expect("shell tee saved");
         let name = std::path::Path::new(&tee_path)
             .file_name()
             .and_then(|n| n.to_str())

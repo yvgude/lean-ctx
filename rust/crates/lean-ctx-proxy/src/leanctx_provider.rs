@@ -185,7 +185,7 @@ pub(super) async fn handle(
     serve(state, rest, &mut req, source).await
 }
 
-async fn serve(
+pub(super) async fn serve(
     state: ProxyState,
     rest: &str,
     req: &mut Request<Body>,

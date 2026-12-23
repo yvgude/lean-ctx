@@ -394,6 +394,13 @@ fn run_build_worker_in_project(root: &str) {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Ok(()) = graph_result {
                 finish_ok(&mut s.graph);
+                s.graph.note = graph_index::is_incomplete(&graph_index::normalize_project_root(
+                    &graph_root,
+                ))
+                .then(|| {
+                    "graph index incomplete: the last scan stopped early; it is retried later"
+                        .to_string()
+                });
             } else {
                 finish_err(&mut s.graph, "graph index build panicked".to_string());
             }
@@ -429,9 +436,15 @@ fn run_build_worker_in_project(root: &str) {
                 let idx = BM25Index::load(root_pb).unwrap_or_default();
                 return (idx.doc_count, None);
             }
-            let idx = BM25Index::load_or_build(root_pb);
-            let outcome = idx.save(root_pb);
-            (idx.doc_count, Some(outcome))
+            let (idx, saved) = BM25Index::load_or_build_stored(root_pb);
+            // Nothing written: the stored index answered (or the root is refused).
+            let outcome = saved.unwrap_or_else(|| {
+                let file = BM25Index::index_file_path(root_pb);
+                Ok(crate::core::bm25_index::SaveOutcome::Persisted {
+                    compressed_bytes: std::fs::metadata(file).map_or(0, |meta| meta.len()),
+                })
+            });
+            (idx.doc_count, Some((outcome, idx.incomplete_note())))
         }));
         // A build another process owns is not counted here; that one counts it.
         if !matches!(bm, Ok((_, None))) {
@@ -445,9 +458,17 @@ fn run_build_worker_in_project(root: &str) {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Ok((doc_count, save_res)) = bm {
-                finish_ok(&mut s.bm25);
+                match &save_res {
+                    Some((Err(e), _)) => {
+                        finish_err(&mut s.bm25, format!("bm25 index could not be saved: {e}"));
+                    }
+                    _ => finish_ok(&mut s.bm25),
+                }
                 s.bm25.note = Some(match save_res {
-                    Some(outcome) => bm25_build_note(doc_count, &outcome),
+                    Some((outcome, incomplete)) => {
+                        let note = bm25_build_note(doc_count, &outcome);
+                        incomplete.map_or(note.clone(), |hint| format!("{note} {hint}"))
+                    }
                     None => format!(
                         "loaded shared BM25 index ({doc_count} chunks) — build in progress in another process"
                     ),

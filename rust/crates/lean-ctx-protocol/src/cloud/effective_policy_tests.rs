@@ -241,6 +241,30 @@ fn the_ent2_members_validate_and_are_acked_unenforced_until_enforced() {
     assert!(typed.policy.effective.agents.is_none());
 }
 
+/// A limit per person or per project cannot be decided by one instance: the
+/// ack must say so instead of letting the team believe it holds.
+#[test]
+fn person_and_project_limits_are_acked_as_unenforced() {
+    let limits = [
+        "max_cost_cents_per_person_per_day",
+        "max_cost_cents_per_project_per_month",
+        "max_requests_per_minute_per_person",
+    ];
+    let mut raw = bundle_raw();
+    let effective = &mut raw["policy"]["effective"];
+    for limit in limits {
+        effective["context"][limit] = json!(5);
+    }
+    effective["security"]["allowed_models"] = json!([["claude-*"]]);
+    let bundle: EffectivePolicyBundleV1 = serde_json::from_value(raw).unwrap();
+    bundle.validate().unwrap();
+    let unenforced = bundle.ack().unenforced;
+    for limit in limits {
+        assert!(unenforced.contains(&format!("context.{limit}")), "{limit}");
+    }
+    assert!(!unenforced.contains(&"security.allowed_models".to_string()));
+}
+
 #[test]
 fn the_ack_never_reports_server_members() {
     // Cloud enforces a server member at its `x-server` point whatever the

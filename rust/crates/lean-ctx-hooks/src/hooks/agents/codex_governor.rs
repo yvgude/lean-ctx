@@ -24,6 +24,7 @@ use super::governor_hosts::{
     GovernorClass, GovernorHostSpec, ensure_group_hook, has_group_hook, load_json,
     load_json_strict, mcp_file_has_lean_ctx, remove_mcp_entry, save_if_changed, strip_group_hooks,
 };
+use super::shared::{read_agent_toml_config, report_unreadable_agent_config, write_agent_config};
 
 pub(crate) const SPEC: GovernorHostSpec = GovernorHostSpec {
     key: "codex",
@@ -124,12 +125,14 @@ fn apply_config(home: &Path) {
         path.clone(),
         lean_ctx::core::editor_registry::ConfigType::Codex,
     );
-    let content = std::fs::read_to_string(&path).unwrap_or_default();
-    if let Some(updated) = super::super::ensure_codex_hooks_enabled(&content) {
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
+    let result = read_agent_toml_config(&path, "codex").and_then(|content| {
+        match super::super::ensure_codex_hooks_enabled(&content) {
+            Some(updated) => write_agent_config(&path, &content, &updated),
+            None => Ok(false),
         }
-        super::super::write_file(&path, &updated);
+    });
+    if let Err(error) = result {
+        report_unreadable_agent_config("Codex", &error);
     }
 }
 

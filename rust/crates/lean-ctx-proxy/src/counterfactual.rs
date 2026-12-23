@@ -156,6 +156,11 @@ pub(crate) fn maybe_spawn_probe(
         model: probe_doc.get("model").and_then(Value::as_str),
         upstream_base,
     };
+    // The probe names the model the caller asked for before routing; the team
+    // policy may not allow that one.
+    if super::forward::model_rule::turn_refusal(upstream_base, &probe_doc).is_some() {
+        return None;
+    }
     let mut admission = admitted::admit(
         Payload::Document(&probe_doc),
         &target,

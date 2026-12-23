@@ -294,6 +294,11 @@ fn send_drafts(resolver: &mut Resolver<'_>, report: &mut SyncReport) {
         if !item.due(now) {
             continue;
         }
+        // A stopped team: this draft and the rest wait, in their order;
+        // the pull below goes on.
+        if crate::throttle::stop_hold(&resolver.session.store, now).is_some() {
+            return;
+        }
         let Some(mut queued_draft) = queued(&item.payload) else {
             let _ = outbox.fail(&mut item, "damaged draft");
             continue;
@@ -302,6 +307,10 @@ fn send_drafts(resolver: &mut Resolver<'_>, report: &mut SyncReport) {
             .resolve(&queued_draft.stable_identity, Path::new(&queued_draft.root))
         {
             Ok(record) => record,
+            Err(MapError::Cloud(error @ CloudError::TeamStopped { .. })) => {
+                let _ = outbox.hold_for_stop(&mut item, &error);
+                return;
+            }
             Err(error) => {
                 report.problems.push(format!("draft {}: {error}", item.id));
                 // A first share waits for the person: look again soon,
@@ -354,6 +363,10 @@ fn send_drafts(resolver: &mut Resolver<'_>, report: &mut SyncReport) {
             Err(error @ (CloudError::Unauthorized | CloudError::LeaseLapsed)) => {
                 report.problems.push(error.to_string());
                 let _ = outbox.retry_later(&mut item, &error.to_string(), None, now);
+                return;
+            }
+            Err(error @ CloudError::TeamStopped { .. }) => {
+                let _ = outbox.hold_for_stop(&mut item, &error);
                 return;
             }
             Err(CloudError::RateLimited { retry_after }) => {
@@ -715,6 +728,73 @@ mod tests {
         send_drafts(&mut resolver, &mut again);
         assert!(again.problems.is_empty(), "{:?}", again.problems);
         assert_eq!(outbox.list(CHANNEL_KNOWLEDGE)[0].attempts, 1);
+    }
+
+    /// #2212: a stopped team holds the drafts in their order, one refused
+    /// request at most and no problem reported as a failure; after the
+    /// release all of them go, once.
+    #[test]
+    fn drafts_wait_for_a_stopped_team_and_go_after_the_release() {
+        use crate::team_stop::stoppable::{Cloud, assert_untouched};
+        let (cloud, _dir, session) = Cloud::stopped(|_, body| {
+            let first = body["context_patch"]["ops"][0].to_string();
+            serde_json::json!({
+                "schema": "leanctx.cloud.proposal-ack/v1",
+                "number": if first.contains("statement a") { 11 } else { 12 },
+                "state": "draft",
+            })
+        });
+        let data = session.store.data_dir().to_path_buf();
+        let checkout = tempfile::tempdir().unwrap();
+        let root = checkout.path().to_string_lossy().into_owned();
+        let outbox = Outbox::at(&data);
+        let mut ids = Vec::new();
+        // Items of one millisecond have no order: queue them a second apart.
+        let now = UtcDateTime::now();
+        for (name, age) in [("a", 1), ("b", 0)] {
+            let mut draft = queued_with(&[name], 0);
+            draft.root.clone_from(&root);
+            draft.ref_keyed = true;
+            let payload = serde_json::to_value(draft).unwrap();
+            let queued_at = now - lean_ctx_time::Duration::seconds(age);
+            let id = outbox.enqueue(CHANNEL_KNOWLEDGE, payload, queued_at);
+            ids.push(id.unwrap());
+        }
+        let mut map = VaultMap::default();
+        map.vaults.insert(
+            "a".repeat(64),
+            VaultRecord {
+                vault_id: "3f1c2b6a-8d4e-4a7b-9c10-5e2f6a7b8c01".into(),
+                ns: "acme".into(),
+                name: "payments".into(),
+                sealed: false,
+                roots: vec![root],
+            },
+        );
+        let config = CloudConfig::default();
+        let mut resolver = Resolver {
+            session: &session,
+            salt: None,
+            map,
+            config: &config,
+            explicit_link: false,
+        };
+        for _ in 0..3 {
+            let mut report = SyncReport::default();
+            send_drafts(&mut resolver, &mut report);
+            assert!(report.drafts_sent.is_empty());
+            assert!(report.problems.is_empty(), "{:?}", report.problems);
+            assert_untouched(&session, CHANNEL_KNOWLEDGE, &ids);
+        }
+        assert_eq!(cloud.refused(), 1, "held after the first refusal");
+
+        cloud.release();
+        crate::team_stop::before_sending(&session);
+        let mut report = SyncReport::default();
+        send_drafts(&mut resolver, &mut report);
+        assert_eq!(report.drafts_sent, [11, 12], "{:?}", report.problems);
+        assert_eq!(cloud.taken().len(), 2, "each once");
+        assert!(outbox.list(CHANNEL_KNOWLEDGE).is_empty());
     }
 
     /// bd 40158: only the share of an explicit `cloud link` maps a folder

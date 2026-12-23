@@ -1211,6 +1211,7 @@ mod tests {
     #[cfg(not(feature = "no-jail"))]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[allow(clippy::await_holding_lock)]
+    #[cfg_attr(windows, ignore = "sets HOME, which Windows ignores")]
     async fn a_session_in_home_adopts_its_first_project_writable_and_once() {
         let _iso = lean_ctx::core::data_dir::isolated_data_dir();
         let tmp = lean_ctx::core::pathjail_autobind::adoption_fixture_tempdir();
@@ -1255,6 +1256,7 @@ mod tests {
     #[cfg(not(feature = "no-jail"))]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[allow(clippy::await_holding_lock)]
+    #[cfg_attr(windows, ignore = "sets HOME, which Windows ignores")]
     async fn a_first_write_from_an_agent_dir_adopts_the_project_and_writes() {
         let _iso = lean_ctx::core::data_dir::isolated_data_dir();
         let tmp = lean_ctx::core::pathjail_autobind::adoption_fixture_tempdir();
@@ -1298,6 +1300,7 @@ mod tests {
     #[cfg(not(feature = "no-jail"))]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[allow(clippy::await_holding_lock)]
+    #[cfg_attr(windows, ignore = "sets HOME, which Windows ignores")]
     async fn an_adopted_project_keeps_its_hooks_closed_to_writes() {
         let _iso = lean_ctx::core::data_dir::isolated_data_dir();
         let tmp = lean_ctx::core::pathjail_autobind::adoption_fixture_tempdir();
@@ -1345,6 +1348,7 @@ mod tests {
     #[cfg(not(feature = "no-jail"))]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[allow(clippy::await_holding_lock)]
+    #[cfg_attr(windows, ignore = "sets HOME, which Windows ignores")]
     async fn a_refused_first_write_leaves_the_session_on_home() {
         let _iso = lean_ctx::core::data_dir::isolated_data_dir();
         let tmp = lean_ctx::core::pathjail_autobind::adoption_fixture_tempdir();
@@ -1396,6 +1400,7 @@ mod tests {
     #[cfg(not(feature = "no-jail"))]
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     #[allow(clippy::await_holding_lock)]
+    #[cfg_attr(windows, ignore = "sets HOME, which Windows ignores")]
     async fn racing_first_calls_adopt_one_project_and_refuse_the_other() {
         let _iso = lean_ctx::core::data_dir::isolated_data_dir();
         let tmp = lean_ctx::core::pathjail_autobind::adoption_fixture_tempdir();
@@ -1439,6 +1444,7 @@ mod tests {
     #[cfg(not(feature = "no-jail"))]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[allow(clippy::await_holding_lock)]
+    #[cfg_attr(windows, ignore = "sets HOME, which Windows ignores")]
     async fn a_session_reset_to_home_after_adopting_never_adopts_again() {
         let _iso = lean_ctx::core::data_dir::isolated_data_dir();
         let tmp = lean_ctx::core::pathjail_autobind::adoption_fixture_tempdir();

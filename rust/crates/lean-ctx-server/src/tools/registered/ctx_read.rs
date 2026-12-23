@@ -45,8 +45,30 @@ impl PreparedRead {
         if let Some(delivery) = self.delivery {
             delivery.commit(ctx, &self.output, record_agent_budget);
         }
+        note_served_anchors(ctx, &self.output);
         self.output
     }
+}
+
+/// Tell the edit side which anchors this read showed, and to whom: `ctx_patch`
+/// needs it to tell a fresh anchor from a stale one on an equal line.
+fn note_served_anchors(ctx: &ToolContext, output: &ToolOutput) {
+    use crate::tools::ctx_patch::versions;
+    let Some(path) = output.path.as_deref() else {
+        return;
+    };
+    if !output.text.contains("[anchored: N:hh|line") {
+        return;
+    }
+    let rows: Vec<(usize, &str)> = output
+        .text
+        .lines()
+        .filter_map(versions::parse_anchor)
+        .filter(|(_, _, rest)| rest.starts_with('|'))
+        .map(|(line, hash, _)| (line, hash))
+        .collect();
+    let reader = crate::tools::claims_gate::editing_agent(ctx);
+    versions::serve_rows(path, &reader, &rows);
 }
 
 #[path = "ctx_read_dispatch.rs"]

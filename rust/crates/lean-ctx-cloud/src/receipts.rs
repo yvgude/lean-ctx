@@ -491,6 +491,8 @@ fn idempotency_key(bytes: &[u8]) -> String {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReceiptsRun {
     Off(&'static str),
+    /// The team is stopped: the receipts stay queued until the release.
+    TeamStopped,
     Sent {
         accepted: u64,
         duplicates: u64,
@@ -554,6 +556,9 @@ pub fn run(
             dropped,
         });
     }
+    if crate::throttle::stop_hold(store, now).is_some() {
+        return Ok(ReceiptsRun::TeamStopped);
+    }
     let keys = InstanceKeys::load(store)?;
     for batch in batches(ready) {
         let (wires, sent): (Vec<ReceiptItemV2>, Vec<OutboxItem>) = batch.into_iter().unzip();
@@ -593,6 +598,12 @@ pub fn run(
                 return Ok(ReceiptsRun::Off(
                     "switched off by the workspace (the Cloud refused the upload)",
                 ));
+            }
+            Err(error @ CloudError::TeamStopped { .. }) => {
+                for mut item in sent {
+                    outbox.hold_for_stop(&mut item, &error)?;
+                }
+                return Ok(ReceiptsRun::TeamStopped);
             }
             Err(error) if error.is_transient() => {
                 // 429: Retry-After / retry_after_s, or a quota's reset_at.

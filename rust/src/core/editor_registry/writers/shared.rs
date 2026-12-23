@@ -135,26 +135,6 @@ pub(super) fn supports_auto_approve(target: &EditorTarget) -> bool {
 /// own entry idempotently without colliding with user-added servers.
 pub(super) const LEAN_CTX_AUGMENT_VSCODE_ID: &str = "6c65616e-c747-4000-8000-6c65616e6374";
 
-pub(super) fn backup_invalid_file(path: &std::path::Path) -> Result<std::path::PathBuf, String> {
-    if !path.exists() {
-        return Ok(path.to_path_buf());
-    }
-    let parent = path
-        .parent()
-        .ok_or_else(|| "invalid path (no parent directory)".to_string())?;
-    let filename = path
-        .file_name()
-        .ok_or_else(|| "invalid path (no filename)".to_string())?
-        .to_string_lossy();
-    let pid = std::process::id();
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    let bak = parent.join(format!("{filename}.lean-ctx.invalid.{pid}.{nanos}.bak"));
-    std::fs::copy(path, &bak).map_err(|e| e.to_string())?;
-    Ok(bak)
-}
-
 /// Safe handler for invalid JSON config files. NEVER silently overwrites.
 /// Strategy:
 /// 1. If lean-ctx is already present in text → skip (no-op)
@@ -190,8 +170,8 @@ pub(super) fn handle_invalid_json_write(
 
     // Try text-based injection
     if let Some(patched) = try_text_inject_mcp_entry(content, container_key, entry_key, value) {
-        let bak = backup_invalid_file(path)?;
-        crate::config_io::write_atomic_with_backup(path, &patched)?;
+        crate::config_io::write_edited(path, Some(content), &patched)?;
+        let [_, bak] = crate::config_io::config_backup_paths(path)?;
         eprintln!(
             "\x1b[32m✓\x1b[0m  Added {entry_key} to {} (text-based; file has syntax errors).",
             path.display()

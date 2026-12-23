@@ -1,9 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::super::{
     mcp_server_quiet_mode, resolve_binary_path, resolve_hook_command_binary,
-    to_bash_compatible_path, write_file,
+    to_bash_compatible_path,
+};
+use super::governor_hosts::{event_array, hooks_object};
+use super::shared::{
+    read_agent_json_config, read_agent_text_config, report_unreadable_agent_config,
+    save_agent_json_config, upsert_marked_block, write_agent_config,
 };
 
 pub(crate) fn install_copilot_runtime_hook(global: bool) {
@@ -105,19 +110,20 @@ fn solution_aware_rules_block(base_block: String) -> String {
 }
 
 fn upsert_solution_rules(path: &std::path::Path, block: &str) {
-    let existing = std::fs::read_to_string(path).unwrap_or_default();
-    if existing.trim_end() == block.trim_end() {
-        return;
+    let result = read_agent_text_config(path).and_then(|existing| {
+        if existing.trim_end() == block.trim_end() {
+            return Ok(false);
+        }
+        upsert_marked_block(
+            path,
+            lean_ctx::core::rules_canonical::START_MARK,
+            lean_ctx::core::rules_canonical::END_MARK,
+            block,
+        )
+    });
+    if let Err(error) = result {
+        report_unreadable_agent_config("Copilot", &error);
     }
-
-    lean_ctx::marked_block::upsert(
-        path,
-        lean_ctx::core::rules_canonical::START_MARK,
-        lean_ctx::core::rules_canonical::END_MARK,
-        block,
-        true,
-        "Copilot rules",
-    );
 }
 
 /// Register lean-ctx in the Copilot CLI's global MCP config at
@@ -142,7 +148,7 @@ fn write_copilot_cli_home_mcp() {
         &target,
         &binary,
         lean_ctx::core::editor_registry::WriteOptions {
-            overwrite_invalid: true,
+            overwrite_invalid: false,
         },
     ) {
         Ok(result) => {
@@ -236,10 +242,11 @@ fn cleanup_legacy_global_hooks_at(legacy: &std::path::Path) -> bool {
         hooks.retain(|_, v| v.as_array().is_none_or(|a| !a.is_empty()));
     }
     if foreign_left {
-        write_file(
-            legacy,
-            &serde_json::to_string_pretty(&json).unwrap_or_default(),
-        );
+        let cleaned = serde_json::to_string_pretty(&json).unwrap_or_default();
+        if let Err(error) = write_agent_config(legacy, &content, &cleaned) {
+            report_unreadable_agent_config("Copilot", &error);
+            return false;
+        }
     } else {
         let _ = std::fs::remove_file(legacy);
     }
@@ -248,19 +255,6 @@ fn cleanup_legacy_global_hooks_at(legacy: &std::path::Path) -> bool {
 
 fn install_copilot_pretooluse_hook(global: bool) {
     let binary = resolve_hook_command_binary();
-
-    let hook_config = serde_json::json!({
-        "version": 1,
-        "hooks": {
-            "preToolUse": [
-                copilot_hook_entry(&binary, "rewrite", 15),
-                copilot_hook_entry(&binary, "redirect", 5)
-            ],
-            "postToolUse": [
-                copilot_hook_entry(&binary, "observe", 5)
-            ]
-        }
-    });
 
     let hook_path = if global {
         let Some(dir) = copilot_user_hooks_dir() else {
@@ -275,55 +269,52 @@ fn install_copilot_pretooluse_hook(global: bool) {
         dir.join("hooks.json")
     };
 
-    let needs_write = if hook_path.exists() {
-        let content = std::fs::read_to_string(&hook_path).unwrap_or_default();
-        !content.contains("hook rewrite")
-            || content.contains("\"PreToolUse\"")
-            || !content.contains("hook observe")
-            // Pre-#381 configs carry only a `bash` command — unusable on Windows.
-            || !content.contains("\"powershell\"")
-    } else {
-        true
+    let existed = hook_path.exists();
+    let (content, before) = match read_agent_text_config(&hook_path).and_then(|content| {
+        read_agent_json_config(&hook_path, "copilot").map(|config| (content, config))
+    }) {
+        Ok(read) => read,
+        Err(error) => return report_unreadable_agent_config("Copilot", &error),
     };
-
-    if !needs_write {
+    let current = content.contains("hook rewrite")
+        && !content.contains("\"PreToolUse\"")
+        && content.contains("hook observe")
+        // Pre-#381 configs carry only a `bash` command — unusable on Windows.
+        && content.contains("\"powershell\"");
+    if current {
         return;
     }
 
-    if hook_path.exists()
-        && let Ok(mut existing) = lean_ctx::core::jsonc::parse_jsonc(
-            &std::fs::read_to_string(&hook_path).unwrap_or_default(),
-        )
-        && let Some(obj) = existing.as_object_mut()
-    {
-        obj.insert("version".to_string(), serde_json::json!(1));
-        let hooks = obj
-            .entry("hooks".to_string())
-            .or_insert_with(|| serde_json::json!({}));
-        if let Some(hooks_obj) = hooks.as_object_mut()
-            && let Some(desired_hooks) = hook_config["hooks"].as_object()
-        {
-            for (event, entries) in desired_hooks {
-                hooks_obj.insert(event.clone(), entries.clone());
-            }
-        }
-        write_file(
-            &hook_path,
-            &serde_json::to_string_pretty(&existing).unwrap_or_default(),
-        );
-        if !mcp_server_quiet_mode() {
-            eprintln!("Updated Copilot hooks at {}", hook_path.display());
-        }
-        return;
+    let mut config = before.clone();
+    merge_copilot_hooks(&mut config, &binary);
+    let saved = save_agent_json_config("Copilot", "copilot", &hook_path, &before, &config);
+    if saved == Some(true) && !mcp_server_quiet_mode() {
+        let verb = if existed { "Updated" } else { "Installed" };
+        eprintln!("{verb} Copilot hooks at {}", hook_path.display());
     }
+}
 
-    write_file(
-        &hook_path,
-        &serde_json::to_string_pretty(&hook_config).unwrap_or_default(),
+/// Replaces LeanCTX's own standard hooks, in the current and the older
+/// `PreToolUse` layout, and leaves every hook the user added.
+fn merge_copilot_hooks(config: &mut serde_json::Value, binary: &str) {
+    const ACTIONS: &[&str] = &["rewrite", "redirect", "observe"];
+
+    if let Some(root) = config.as_object_mut() {
+        root.insert("version".to_string(), serde_json::json!(1));
+    }
+    let Some(hooks) = hooks_object(config) else {
+        return;
+    };
+    super::copilot_governor::strip_entries(hooks, ACTIONS);
+    super::governor_hosts::strip_group_hooks(
+        hooks,
+        &["hook rewrite", "hook redirect", "hook observe"],
     );
-    if !mcp_server_quiet_mode() {
-        eprintln!("Installed Copilot hooks at {}", hook_path.display());
-    }
+    event_array(hooks, "preToolUse").extend([
+        copilot_hook_entry(binary, "rewrite", 15),
+        copilot_hook_entry(binary, "redirect", 5),
+    ]);
+    event_array(hooks, "postToolUse").push(copilot_hook_entry(binary, "observe", 5));
 }
 
 fn server_entry(binary: &str) -> serde_json::Value {
@@ -336,12 +327,12 @@ fn server_entry(binary: &str) -> serde_json::Value {
 }
 
 /// VS Code uses `"servers"` as the top-level key (not `"mcpServers"`).
-fn write_vscode_mcp_file(mcp_path: &PathBuf, binary: &str, label: &str) {
+fn write_vscode_mcp_file(mcp_path: &Path, binary: &str, label: &str) {
     write_mcp_config(mcp_path, binary, label, "servers", server_entry(binary));
 }
 
 /// Copilot CLI uses `"mcpServers"` as the top-level key in `.github/mcp.json`.
-fn write_copilot_cli_mcp_file(mcp_path: &PathBuf, binary: &str, label: &str) {
+fn write_copilot_cli_mcp_file(mcp_path: &Path, binary: &str, label: &str) {
     let entry = serde_json::json!({
         "command": binary,
         "args": [],
@@ -351,66 +342,41 @@ fn write_copilot_cli_mcp_file(mcp_path: &PathBuf, binary: &str, label: &str) {
 }
 
 fn write_mcp_config(
-    mcp_path: &PathBuf,
+    mcp_path: &Path,
     binary: &str,
     label: &str,
     root_key: &str,
     desired: serde_json::Value,
 ) {
-    if mcp_path.exists() {
-        let content = std::fs::read_to_string(mcp_path).unwrap_or_default();
-        match lean_ctx::core::jsonc::parse_jsonc(&content) {
-            Ok(mut json) => {
-                if let Some(obj) = json.as_object_mut() {
-                    let servers = obj.entry(root_key).or_insert_with(|| serde_json::json!({}));
-                    if let Some(servers_obj) = servers.as_object_mut() {
-                        if servers_obj.get("lean-ctx") == Some(&desired) {
-                            if !mcp_server_quiet_mode() {
-                                eprintln!(
-                                    "  \x1b[32m✓\x1b[0m lean-ctx already configured in {label}"
-                                );
-                            }
-                            return;
-                        }
-                        servers_obj.insert("lean-ctx".to_string(), desired);
-                    }
-                    write_file(
-                        mcp_path,
-                        &serde_json::to_string_pretty(&json).unwrap_or_default(),
-                    );
-                    if !mcp_server_quiet_mode() {
-                        eprintln!("  \x1b[32m✓\x1b[0m Added lean-ctx to {label}");
-                    }
-                    return;
-                }
-            }
-            Err(e) => {
-                tracing::warn!(
-                    "Could not parse MCP config at {}: {e}\nAdd to \"{root_key}\": \"lean-ctx\": {{ \"command\": \"{}\", \"args\": [] }}",
-                    mcp_path.display(),
-                    binary
-                );
-                return;
-            }
+    let existed = mcp_path.exists();
+    let before = match read_agent_json_config(mcp_path, "copilot") {
+        Ok(before) => before,
+        Err(error) => {
+            let error = format!(
+                "{error}\n  Or add it yourself to \"{root_key}\": \"lean-ctx\": {{ \"command\": \"{binary}\", \"args\": [] }}"
+            );
+            return report_unreadable_agent_config("Copilot", &error);
         }
-    }
-
-    if let Some(parent) = mcp_path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-
-    let config = serde_json::json!({
-        root_key: {
-            "lean-ctx": desired
+    };
+    let mut config = before.clone();
+    if let Some(root) = config.as_object_mut() {
+        let servers = root
+            .entry(root_key)
+            .or_insert_with(|| serde_json::json!({}));
+        if !servers.is_object() {
+            // The writer refuses this: the user's value stays.
+            *servers = serde_json::json!({});
         }
-    });
-
-    write_file(
-        mcp_path,
-        &serde_json::to_string_pretty(&config).unwrap_or_default(),
-    );
+        servers["lean-ctx"] = desired;
+    }
+    let message = match save_agent_json_config("Copilot", "copilot", mcp_path, &before, &config) {
+        Some(true) if existed => format!("Added lean-ctx to {label}"),
+        Some(true) => format!("Created {label} with lean-ctx MCP server"),
+        Some(false) => format!("lean-ctx already configured in {label}"),
+        None => return,
+    };
     if !mcp_server_quiet_mode() {
-        eprintln!("  \x1b[32m✓\x1b[0m Created {label} with lean-ctx MCP server");
+        eprintln!("  \x1b[32m✓\x1b[0m {message}");
     }
 }
 

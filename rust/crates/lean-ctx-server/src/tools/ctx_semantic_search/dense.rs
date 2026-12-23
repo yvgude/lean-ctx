@@ -6,9 +6,9 @@ use std::path::Path;
 
 use lean_ctx::core::bm25_index::BM25Index;
 #[cfg(feature = "embeddings")]
-use lean_ctx::core::embedding_index::EmbeddingIndex;
+use lean_ctx::core::embedding_index::{EmbedPass, EmbeddingIndex, settle_touched_files};
 #[cfg(feature = "embeddings")]
-use lean_ctx::core::embeddings::EmbeddingEngine;
+use lean_ctx::core::embeddings::{EmbeddingEngine, windows::MAX_WINDOWS};
 #[cfg(feature = "embeddings")]
 use lean_ctx::core::hnsw::FlatEmbeddings;
 #[cfg(feature = "embeddings")]
@@ -49,16 +49,46 @@ pub(crate) fn exceeds_inline_embed_budget(pending: usize, max: usize) -> bool {
 /// A resident index shrunk to snippets after embedding never embeds inline:
 /// `ensure_embeddings` only re-aligns it. Its snippet bodies hash as changed,
 /// so counting them would refuse every search after the first (gh-2282).
+///
+/// The budget counts model inputs, not chunks: a chunk longer than the model's
+/// window is embedded in several. Files that were only touched (a checkout)
+/// are recognised by their text before the call degrades because of them.
 #[cfg(feature = "embeddings")]
 pub(crate) fn cold_start_embed_guard(
-    embed_idx: &EmbeddingIndex,
+    embed_idx: &mut EmbeddingIndex,
+    root: &Path,
     index: &BM25Index,
 ) -> Option<usize> {
     if index.content_truncated {
         return None;
     }
-    let pending = embed_idx.pending_chunk_count(&index.chunks);
-    exceeds_inline_embed_budget(pending, inline_embed_max_chunks()).then_some(pending)
+    let max = inline_embed_max_chunks();
+    let (mut pending, mut inputs) = pending_embeds(embed_idx, index);
+    if exceeds_inline_embed_budget(inputs, max) && settle_touched_files(embed_idx, root, index) {
+        if let Err(e) = embed_idx.save(root) {
+            tracing::warn!("saving settled embedding states failed: {e}");
+        }
+        (pending, inputs) = pending_embeds(embed_idx, index);
+    }
+    exceeds_inline_embed_budget(inputs, max).then_some(pending)
+}
+
+/// Chunks of stale files, and the model inputs they cost by estimate.
+#[cfg(feature = "embeddings")]
+fn pending_embeds(embed_idx: &EmbeddingIndex, index: &BM25Index) -> (usize, usize) {
+    /// Index terms per model input: below the smallest window (256 tokens),
+    /// since a term can take more than one token.
+    const TERMS_PER_INPUT: usize = 200;
+    let stale = embed_idx.stale_files(index);
+    let stale: std::collections::HashSet<&str> = stale.iter().map(String::as_str).collect();
+    index
+        .chunks
+        .iter()
+        .filter(|c| stale.contains(c.file_path.as_str()))
+        .fold((0, 0), |(chunks, inputs), c| {
+            let windows = c.token_count.div_ceil(TERMS_PER_INPUT);
+            (chunks + 1, inputs + windows.clamp(1, MAX_WINDOWS))
+        })
 }
 
 /// Outcome of one dense or hybrid run against a BM25 index. Only an `Aligned`
@@ -194,7 +224,7 @@ pub(crate) fn hybrid_search_mode(
         // fallback used when dense is disabled — and tell the user to build the
         // dense index once, out of band. Incremental embeds (few changed chunks
         // on a warm index) stay inline and fast.
-        if let Some(pending) = cold_start_embed_guard(&embed_idx, index) {
+        if let Some(pending) = cold_start_embed_guard(&mut embed_idx, root, index) {
             let base = bm25_graph_search(query, root, index, top_k, compact, filter, &cfg);
             return DenseRun::Unaligned(format!("{base}\n{}", dense_build_hint(pending, compact)));
         }
@@ -376,7 +406,7 @@ pub(crate) fn dense_hits(
         // with the same actionable hint rather than embed the whole corpus inline
         // under the watchdog (the cold-start runaway). A warm/incremental index
         // passes through untouched.
-        if let Some(pending) = cold_start_embed_guard(&embed_idx, index) {
+        if let Some(pending) = cold_start_embed_guard(&mut embed_idx, root, index) {
             return Err(DenseRun::Unaligned(dense_build_hint(pending, compact)));
         }
 
@@ -565,13 +595,13 @@ pub(crate) fn ensure_embeddings(
 ) -> Result<AlignedEmbeddings, String> {
     // A resident index whose bodies were shrunk to snippets (post-embedding RAM
     // reclaim) must NEVER drive re-embedding: `files_needing_update` hashes
-    // `c.content`, so truncated bodies would falsely flag every file as changed
-    // and re-embed 5-line snippets over the full-body vectors persisted earlier
-    // this session. Embeddings for exactly these chunks were already built and
-    // saved before truncation, and alignment is keyed by (path, start, end) —
-    // not content — so we just re-align here. If a file genuinely changed, the
-    // BM25 cache fingerprint goes stale and a fresh full-content index (reloaded
-    // from disk) replaces this one, restoring the normal re-embed path.
+    // `c.content`, so the shorter snippets would falsely flag every file as
+    // changed and replace vectors persisted earlier this session. Embeddings
+    // for exactly these chunks were already built and saved before truncation,
+    // and alignment is keyed by (path, start, end) — not content — so we just
+    // re-align here. If a file genuinely changed, the BM25 cache fingerprint
+    // goes stale and a fresh index (reloaded from disk) replaces this one,
+    // restoring the normal re-embed path.
     // The MCP modes check `truncated_resident_without_vectors` first and reload
     // a full-body index instead of reaching this refusal.
     if index.content_truncated {
@@ -585,37 +615,10 @@ pub(crate) fn ensure_embeddings(
     }
 
     let _phase = lean_ctx::core::phase_timing::enter("dense: embedding changed chunks");
-    let mut changed_files = embed_idx.files_needing_update(&index.chunks);
-    changed_files.sort();
-    changed_files.dedup();
-
-    if !changed_files.is_empty() {
-        let changed_set: std::collections::HashSet<&str> = changed_files
-            .iter()
-            .map(std::string::String::as_str)
-            .collect();
-
-        let mut changed_indices: Vec<usize> = Vec::new();
-        let mut changed_texts: Vec<&str> = Vec::new();
-        for (i, c) in index.chunks.iter().enumerate() {
-            if changed_set.contains(c.file_path.as_str()) {
-                changed_indices.push(i);
-                changed_texts.push(&c.content);
-            }
-        }
-
-        let batch_embeddings = engine
-            .embed_batch(&changed_texts)
-            .map_err(|e| format!("batch embed failed: {e}"))?;
-        reject_under_hard_pressure("embedding update")?;
-
-        let new_embeddings: Vec<(usize, Vec<f32>)> =
-            changed_indices.into_iter().zip(batch_embeddings).collect();
-
-        embed_idx.update(&index.chunks, &new_embeddings, &changed_files, None);
-        embed_idx
-            .save(root)
-            .map_err(|e| format!("save embeddings failed: {e}"))?;
+    let stale = embed_idx.stale_files(index);
+    let mut changed_files = Vec::new();
+    if !stale.is_empty() {
+        changed_files = embed_and_save(root, index, engine, embed_idx, &stale, false)?;
     }
 
     if let Some(aligned) = embed_idx.get_aligned_flat(&index.chunks) {
@@ -630,19 +633,7 @@ pub(crate) fn ensure_embeddings(
     let mut all_files: Vec<String> = index.chunks.iter().map(|c| c.file_path.clone()).collect();
     all_files.sort();
     all_files.dedup();
-
-    let all_texts: Vec<&str> = index.chunks.iter().map(|c| c.content.as_str()).collect();
-    let batch_embeddings = engine
-        .embed_batch(&all_texts)
-        .map_err(|e| format!("batch embed failed: {e}"))?;
-    reject_under_hard_pressure("embedding rebuild")?;
-
-    let new_embeddings: Vec<(usize, Vec<f32>)> = batch_embeddings.into_iter().enumerate().collect();
-
-    embed_idx.update(&index.chunks, &new_embeddings, &all_files, None);
-    embed_idx
-        .save(root)
-        .map_err(|e| format!("save embeddings failed: {e}"))?;
+    embed_and_save(root, index, engine, embed_idx, &all_files, true)?;
 
     let aligned = embed_idx
         .get_aligned_flat(&index.chunks)
@@ -650,4 +641,42 @@ pub(crate) fn ensure_embeddings(
     lean_ctx::core::embedding_index::clear_partial_marker(root);
     let coverage = embed_idx.coverage(index.chunks.len());
     Ok((aligned, coverage, all_files))
+}
+
+/// Embed the full chunk texts of `files` and persist the index; `force` embeds
+/// files whose text did not change, too. Returns the files whose vectors were
+/// replaced or removed: exactly those an external vector store has to sync.
+#[cfg(feature = "embeddings")]
+fn embed_and_save(
+    root: &Path,
+    index: &BM25Index,
+    engine: &EmbeddingEngine,
+    embed_idx: &mut EmbeddingIndex,
+    files: &[String],
+    force: bool,
+) -> Result<Vec<String>, String> {
+    let outcome = EmbedPass {
+        root,
+        bm25: index,
+        force,
+    }
+    .run(
+        embed_idx,
+        files,
+        &mut |texts| engine.embed_documents(texts),
+        &mut |_| {},
+        &mut |_| {},
+    )
+    .map_err(|e| format!("batch embed failed: {e}"))?;
+    if outcome.changed() {
+        reject_under_hard_pressure(if force {
+            "embedding rebuild"
+        } else {
+            "embedding update"
+        })?;
+        embed_idx
+            .save(root)
+            .map_err(|e| format!("save embeddings failed: {e}"))?;
+    }
+    Ok(outcome.embedded)
 }

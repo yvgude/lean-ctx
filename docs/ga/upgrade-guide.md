@@ -59,9 +59,9 @@ lean-ctx update --check
 ```
 
 Back up organization-approved configuration and the installed binary through the
-normal endpoint-management or artifact-retention process. lean-ctx creates
-`*.lean-ctx.bak` siblings before editing configuration, but these do not replace
-a rollback-ready binary or gateway data backup.
+normal endpoint-management or artifact-retention process. lean-ctx keeps
+its own copies of the configuration it edits in `config-backups/` in its data
+directory, but these do not replace a rollback-ready binary or gateway data backup.
 
 Review whether the proxy was enabled. The update refresh preserves that posture:
 it re-enables the proxy only when it was already active, and respects the

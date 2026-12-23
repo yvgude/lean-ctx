@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The agent, provider and routing members of the Cloud effective policy
-//! (ent2-2, ent2-4, N1): `agents.allowed`, `security.allowed_providers` and
-//! `security.require_proxy`.
+//! (ent2-2, ent2-4, N1): `agents.allowed`, `security.allowed_providers`,
+//! `security.allowed_models` and `security.require_proxy`.
 //!
 //! - `agents.allowed` (agent ids, `x-merge: intersect`, `"*"` = every
 //!   agent): the MCP server refuses every tool call of a client whose agent
@@ -17,6 +17,12 @@
 //!   is not in the table is refused while the member is set, unless the
 //!   policy lists that host. A listed host allows any port on it; an entry
 //!   (and so a listed host) is at most 64 bytes, the policy schema's limit.
+//! - `security.allowed_models` (`x-merge: conjoin_groups`): the proxy refuses
+//!   a request for a model that does not match an entry of every group
+//!   (`*` wildcards, as in `[routing].allowed_models`). It judges the name the
+//!   request asks for after routing; a request whose model it cannot read is
+//!   refused while the member is set. Like `allowed_providers` this covers
+//!   only requests that go through the LeanCTX proxy.
 //! - `security.require_proxy` (`x-merge: true_wins`): the MCP server refuses
 //!   every tool call of a client whose model traffic is not routed through
 //!   the LeanCTX proxy. Whether an agent is routed is answered by the probe
@@ -449,6 +455,46 @@ pub fn provider_refusal(upstream_base: &str) -> Result<Option<String>, String> {
     provider_refusal_in(&dir, upstream_base)
 }
 
+/// Why a request naming `models` (all of them must be allowed; none = the
+/// request's model could not be read) may not leave, or `None` when every
+/// policy of the floor allows them or none sets the member. `Err` when the
+/// floor cannot be trusted (fail closed).
+pub fn model_refusal_in(floor_dir: &Path, models: &[&str]) -> Result<Option<String>, String> {
+    let Some(policies) = policies_in(floor_dir, None)? else {
+        return Ok(None);
+    };
+    let mut rules = policies
+        .iter()
+        .filter_map(|policy| policy.security.allowed_models.as_deref())
+        .peekable();
+    if rules.peek().is_none() {
+        return Ok(None);
+    }
+    if models.is_empty() {
+        return Ok(Some(
+            "the request's model cannot be read, and the team policy allows only listed models (security.allowed_models)".to_string(),
+        ));
+    }
+    Ok(rules
+        .flat_map(|groups| {
+            models
+                .iter()
+                .filter(|model| !super::model_allowed_by_ceilings(&[], groups, model))
+        })
+        .next()
+        .map(|model| {
+            format!("model {model:?} is not allowed by the team policy (security.allowed_models)")
+        }))
+}
+
+/// [`model_refusal_in`] for the floor of this installation.
+pub fn model_refusal(models: &[&str]) -> Result<Option<String>, String> {
+    let Some(dir) = cloud_floor::floor_dir() else {
+        return Err(NO_DATA_DIR.to_string());
+    };
+    model_refusal_in(&dir, models)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -584,13 +630,48 @@ mod tests {
     }
 
     #[test]
-    fn a_damaged_floor_refuses_every_agent_and_provider() {
+    fn a_model_must_match_every_group_of_every_policy() {
+        let dir = tempfile::tempdir().unwrap();
+        let floor_dir = dir.path().join("cloud").join("policy").join("effective");
+        assert_eq!(model_refusal_in(&floor_dir, &["any"]), Ok(None));
+        install(&floor_dir, policy(json!({}), None), json!([]));
+        assert_eq!(model_refusal_in(&floor_dir, &[]), Ok(None), "no rule");
+        install(
+            &floor_dir,
+            policy(
+                json!({"allowed_models": [["*-sonnet", "gpt-*"], ["claude-*", "gpt-5"]]}),
+                None,
+            ),
+            json!([{
+                "vault_id": "0".repeat(32),
+                "effective": policy(json!({"allowed_models": [["claude-*"]]}), None)
+            }]),
+        );
+        let refused = |models: &[&str]| model_refusal_in(&floor_dir, models).unwrap();
+        assert_eq!(refused(&["claude-sonnet"]), None);
+        // The second group, then the vault's narrower list, refuse.
+        assert!(refused(&["claude-opus"]).is_some());
+        assert!(refused(&["gpt-5"]).unwrap().contains("\"gpt-5\""));
+        // One allowed name does not carry the others, and no name is no pass.
+        assert!(refused(&["claude-sonnet", "gpt-5"]).is_some());
+        assert!(refused(&[]).is_some());
+        install(
+            &floor_dir,
+            policy(json!({"allowed_models": [[]]}), None),
+            json!([]),
+        );
+        assert!(refused(&["claude-sonnet"]).is_some(), "empty group");
+    }
+
+    #[test]
+    fn a_damaged_floor_refuses_every_agent_provider_and_model() {
         let dir = tempfile::tempdir().unwrap();
         let floor_dir = dir.path().join("cloud").join("policy").join("effective");
         install(&floor_dir, policy(json!({}), None), json!([]));
         std::fs::write(floor_dir.join(cloud_floor::FLOOR_FILE), "{").unwrap();
         assert!(agent_refusal_in(&floor_dir, None, "claude-code").is_some());
         assert!(provider_refusal_in(&floor_dir, "https://api.anthropic.com").is_err());
+        assert!(model_refusal_in(&floor_dir, &["claude-sonnet"]).is_err());
         std::fs::remove_file(floor_dir.join(cloud_floor::FLOOR_FILE)).unwrap();
         assert!(agent_refusal_in(&floor_dir, None, "claude-code").is_some());
         assert!(provider_refusal_in(&floor_dir, "https://api.anthropic.com").is_err());

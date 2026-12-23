@@ -8,7 +8,8 @@
 
 use serde_json::Value;
 
-use super::super::{mcp_server_quiet_mode, resolve_hook_command_binary, write_file};
+use super::super::{mcp_server_quiet_mode, resolve_hook_command_binary};
+use super::shared::{read_agent_json_config, save_agent_json_config};
 use lean_ctx::core::config::{Config, ValueDisplayMode};
 
 /// What [`merge_statusline`] did to the settings object.
@@ -28,23 +29,16 @@ pub fn install_claude_statusline(home: &std::path::Path) {
     }
     let settings_path =
         lean_ctx::core::editor_registry::claude_state_dir(home).join("settings.json");
-    let content = std::fs::read_to_string(&settings_path).unwrap_or_default();
-    let mut settings = if content.trim().is_empty() {
-        serde_json::json!({})
-    } else {
-        match lean_ctx::core::jsonc::parse_jsonc(&content) {
-            Ok(v) if v.is_object() => v,
-            _ => return,
-        }
+    // A settings file that cannot be merged is reported by the hook installer.
+    let Ok(before) = read_agent_json_config(&settings_path, "claude") else {
+        return;
     };
+    let mut settings = before.clone();
     // Quoted when the path holds a space (Claude Code runs it through a shell).
     let binary = crate::hooks::hook_binary_token(&resolve_hook_command_binary());
     match merge_statusline(&mut settings, &binary) {
         StatuslineMerge::Set => {
-            write_file(
-                &settings_path,
-                &serde_json::to_string_pretty(&settings).unwrap_or_default(),
-            );
+            save_agent_json_config("Claude Code", "claude", &settings_path, &before, &settings);
         }
         StatuslineMerge::Unchanged => {}
         StatuslineMerge::Foreign(existing) => {

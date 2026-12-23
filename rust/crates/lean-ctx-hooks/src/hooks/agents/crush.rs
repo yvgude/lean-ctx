@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-use super::super::{
-    HookMode, hybrid_rules_content, replace_rules_content, resolve_binary_path, write_file,
+use super::super::{HookMode, hybrid_rules_content, replace_rules_content, resolve_binary_path};
+use super::shared::{
+    read_agent_json_config, read_agent_text_config, report_unreadable_agent_config,
+    write_agent_config, write_agent_json_config,
 };
 
 pub(crate) fn install_crush_hook() {
@@ -14,48 +16,24 @@ pub(crate) fn install_crush_hook() {
     let config_path = home.join(".config/crush/crush.json");
     let display_path = "~/.config/crush/crush.json";
 
-    if let Some(parent) = config_path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-
     let desired = serde_json::json!({
         "type": "stdio",
         "command": binary,
         "env": super::super::mcp_server_env_json()
     });
 
-    if config_path.exists() {
-        let content = std::fs::read_to_string(&config_path).unwrap_or_default();
-        if let Ok(mut json) = lean_ctx::core::jsonc::parse_jsonc(&content)
-            && let Some(obj) = json.as_object_mut()
-        {
-            let servers = obj.entry("mcp").or_insert_with(|| serde_json::json!({}));
-            if let Some(servers_obj) = servers.as_object_mut() {
-                if servers_obj.get("lean-ctx") == Some(&desired) {
-                    eprintln!("Crush MCP already configured at {display_path}");
-                    return;
-                }
-                servers_obj.insert("lean-ctx".to_string(), desired.clone());
-            }
-            if let Ok(formatted) = serde_json::to_string_pretty(&json) {
-                let _ = std::fs::write(&config_path, formatted);
-                eprintln!("  \x1b[32m✓\x1b[0m Crush MCP configured at {display_path}");
-                return;
-            }
+    let result = read_agent_json_config(&config_path, "crush").and_then(|before| {
+        let mut json = before.clone();
+        if !json["mcp"].is_object() {
+            json["mcp"] = serde_json::json!({});
         }
-    }
-
-    let content = serde_json::to_string_pretty(&serde_json::json!({
-        "mcp": {
-            "lean-ctx": desired
-        }
-    }));
-
-    if let Ok(json_str) = content {
-        let _ = std::fs::write(&config_path, json_str);
-        eprintln!("  \x1b[32m✓\x1b[0m Crush MCP configured at {display_path}");
-    } else {
-        tracing::error!("Failed to configure Crush");
+        json["mcp"]["lean-ctx"] = desired;
+        write_agent_json_config(&config_path, "crush", &before, &json)
+    });
+    match result {
+        Ok(true) => eprintln!("  \x1b[32m✓\x1b[0m Crush MCP configured at {display_path}"),
+        Ok(false) => eprintln!("Crush MCP already configured at {display_path}"),
+        Err(error) => report_unreadable_agent_config("Crush", &error),
     }
 }
 
@@ -83,7 +61,12 @@ fn install_crush_hybrid_rules(mode: HookMode) {
         HookMode::Mcp => return,
     };
 
-    write_file(&rules_path, &content);
+    let written = read_agent_text_config(&rules_path)
+        .and_then(|existing| write_agent_config(&rules_path, &existing, &content));
+    if let Err(error) = written {
+        report_unreadable_agent_config("Crush", &error);
+        return;
+    }
 
     let mode_name = match mode {
         HookMode::Hybrid => "hybrid",

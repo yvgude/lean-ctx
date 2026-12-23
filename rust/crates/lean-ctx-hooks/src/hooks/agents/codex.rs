@@ -2,7 +2,11 @@
 use super::super::{
     ensure_codex_hooks_enabled as shared_ensure_codex_hooks_enabled, ensure_state_dir,
     install_codex_instruction_docs, mcp_server_quiet_mode, resolve_hook_command_binary,
-    upsert_lean_ctx_codex_hook_entries, write_file,
+    upsert_lean_ctx_codex_hook_entries,
+};
+use super::shared::{
+    read_agent_json_config, read_agent_toml_config, report_unreadable_agent_config,
+    save_agent_json_config, write_agent_config,
 };
 
 pub(crate) fn install_codex_runtime_hook() {
@@ -92,36 +96,17 @@ fn install_codex_hook_config_with(codex_dir: &std::path::Path, register_mcp: boo
     let hooks_json_path = codex_dir.join("hooks.json");
 
     let mut changed = false;
-    let mut root = if hooks_json_path.exists() {
-        if let Some(parsed) = std::fs::read_to_string(&hooks_json_path)
-            .ok()
-            .and_then(|content| lean_ctx::core::jsonc::parse_jsonc(&content).ok())
-        {
-            parsed
-        } else {
-            changed = true;
-            serde_json::json!({ "hooks": {} })
+    match read_agent_json_config(&hooks_json_path, "codex") {
+        Ok(before) => {
+            let mut root = before.clone();
+            upsert_lean_ctx_codex_hook_entries(&mut root, &session_start_cmd, &pre_tool_use_cmd);
+            // Observe hooks for context awareness
+            let observe_cmd = crate::hooks::hook_shell_command(&binary, "observe");
+            ensure_codex_observe_hooks(&mut root, &observe_cmd);
+            changed = save_agent_json_config("Codex", "codex", &hooks_json_path, &before, &root)
+                .unwrap_or(false);
         }
-    } else {
-        changed = true;
-        serde_json::json!({ "hooks": {} })
-    };
-
-    if upsert_lean_ctx_codex_hook_entries(&mut root, &session_start_cmd, &pre_tool_use_cmd) {
-        changed = true;
-    }
-
-    // Observe hooks for context awareness
-    let observe_cmd = crate::hooks::hook_shell_command(&binary, "observe");
-    if ensure_codex_observe_hooks(&mut root, &observe_cmd) {
-        changed = true;
-    }
-
-    if changed {
-        write_file(
-            &hooks_json_path,
-            &serde_json::to_string_pretty(&root).unwrap_or_default(),
-        );
+        Err(error) => report_unreadable_agent_config("Codex", &error),
     }
 
     let rewrite_path = codex_dir.join("hooks").join("lean-ctx-rewrite-codex.sh");
@@ -131,7 +116,13 @@ fn install_codex_hook_config_with(codex_dir: &std::path::Path, register_mcp: boo
 
     let config_toml_path = lean_ctx::core::home::resolve_codex_config_path()
         .unwrap_or_else(|| codex_dir.join("config.toml"));
-    let config_content = std::fs::read_to_string(&config_toml_path).unwrap_or_default();
+    let config_content = match read_agent_toml_config(&config_toml_path, "codex") {
+        Ok(content) => content,
+        Err(error) => {
+            report_unreadable_agent_config("Codex", &error);
+            return changed;
+        }
+    };
     // The refresh below strips a global project pin; keep the extra roots.
     if register_mcp {
         crate::hooks::project_pins::migrate_extra_roots(&config_content);
@@ -157,7 +148,10 @@ fn install_codex_hook_config_with(codex_dir: &std::path::Path, register_mcp: boo
         .or(mcp_updated)
         .unwrap_or_else(|| config_content.clone());
     if final_content != config_content {
-        write_file(&config_toml_path, &final_content);
+        if let Err(error) = write_agent_config(&config_toml_path, &config_content, &final_content) {
+            report_unreadable_agent_config("Codex", &error);
+            return changed;
+        }
         changed = true;
         if !mcp_server_quiet_mode() {
             let what = if mcp_changed {

@@ -1247,31 +1247,39 @@ fn openclaw_preserves_unrelated_config_keys() {
 }
 
 #[test]
-fn openclaw_invalid_json_is_never_text_injected() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("openclaw.json");
-    let broken = r#"{ "mcp": { "servers": {, } }"#;
-    std::fs::write(&path, broken).unwrap();
-    let t = target("OpenClaw", path.clone(), ConfigType::OpenClaw);
+fn invalid_openclaw_and_augment_configs_are_never_rewritten() {
+    // Even with overwrite_invalid: a textual patch could take the OpenClaw
+    // gateway down on restart, a clean Augment array drops the user's servers.
+    for (name, config_type, broken) in [
+        (
+            "OpenClaw",
+            ConfigType::OpenClaw,
+            r#"{ "mcp": { "servers": {, } }"#,
+        ),
+        (
+            "Augment (VS Code)",
+            ConfigType::AugmentVsCode,
+            r#"[{ "name": "mine", "command": "my-server" }, , ]"#,
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        std::fs::write(&path, broken).unwrap();
+        let t = target(name, path.clone(), config_type);
 
-    // Even with overwrite_invalid the writer must refuse to patch openclaw.json
-    // textually — a malformed result would take the gateway down on restart.
-    let res = write_config_with_options(
-        &t,
-        "lean-ctx",
-        WriteOptions {
-            overwrite_invalid: true,
-        },
-    );
-    assert!(
-        res.is_err(),
-        "invalid openclaw.json must surface as an error"
-    );
-    assert_eq!(
-        std::fs::read_to_string(&path).unwrap(),
-        broken,
-        "file must remain untouched"
-    );
+        let res = write_config_with_options(
+            &t,
+            "lean-ctx",
+            WriteOptions {
+                overwrite_invalid: true,
+            },
+        );
+        assert!(
+            res.is_err(),
+            "{name}: invalid JSON must surface as an error"
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), broken, "{name}");
+    }
 }
 
 #[test]

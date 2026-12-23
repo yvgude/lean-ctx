@@ -17,9 +17,12 @@ const BLOCKED_ENV: &[&str] = &[
     "GIT_SSH",
     "GIT_SSH_COMMAND",
     "GIT_EDITOR",
+    "GIT_SEQUENCE_EDITOR",
     "GIT_EXTERNAL_DIFF",
     "GIT_PAGER",
     "SSH_ASKPASS",
+    "SUDO_ASKPASS",
+    "MANPAGER",
     "BASH_ENV",
     "ENV",
     "PROMPT_COMMAND",
@@ -29,6 +32,9 @@ const BLOCKED_ENV: &[&str] = &[
     "EDITOR",
     "VISUAL",
     "PAGER",
+    // Commands `less` runs before and after it shows a file, also in a pipe.
+    "LESSOPEN",
+    "LESSCLOSE",
     "NODE_OPTIONS",
     "PERL5OPT",
     "RUBYOPT",
@@ -199,7 +205,15 @@ fn assigned_name(token: &str) -> Option<&str> {
 
 /// Pager/editor variables whose value is a command line: these few values
 /// run nothing but a fixed, harmless program (`GIT_PAGER=cat git log`).
-const COMMAND_VALUED_ENV: &[&str] = &["GIT_EDITOR", "GIT_PAGER", "EDITOR", "VISUAL", "PAGER"];
+const COMMAND_VALUED_ENV: &[&str] = &[
+    "GIT_EDITOR",
+    "GIT_SEQUENCE_EDITOR",
+    "GIT_PAGER",
+    "EDITOR",
+    "VISUAL",
+    "PAGER",
+    "MANPAGER",
+];
 const HARMLESS_COMMAND_VALUES: &[&str] = &["", "cat", "true", ":", "less", "more"];
 
 /// A variable name assembled at run time (`$v`, `${N}`, a glob): it can
@@ -221,8 +235,9 @@ fn is_blocked_assignment(entry: &str) -> bool {
         None => (entry, None),
     };
     // Emptying an options variable (`RIPGREP_CONFIG_PATH= rg …`) adds none;
-    // appending (`+=`) keeps whatever it held.
-    let emptied = OPTIONS_ENV.contains(&name)
+    // appending (`+=`) keeps whatever it held. An empty `LESSOPEN` is how one
+    // turns the input preprocessor of `less` off.
+    let emptied = (OPTIONS_ENV.contains(&name) || matches!(name, "LESSOPEN" | "LESSCLOSE"))
         && !entry.contains("+=")
         && value.is_some_and(|v| matches!(v, "" | "''" | "\"\""));
     is_dynamic_name(name)

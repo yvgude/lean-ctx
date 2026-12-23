@@ -10,8 +10,10 @@
 
 use std::path::{Path, PathBuf};
 
+use lean_ctx::marked_block::{contains_marker_line, remove_blocks_where, upsert_in_place};
+
 use super::shell_init::{
-    backup_shell_config, config_artifact_dir, resolved_hook_dir_display, write_hook_file,
+    config_artifact_dir, resolved_hook_dir_display, write_hook_file, write_shell_config,
 };
 
 const BEGIN: &str = "# lean-ctx prompt — begin";
@@ -85,26 +87,26 @@ pub(crate) fn cmd_init_prompt(enable: bool, binary: &str) {
         std::process::exit(1);
     }
     let rc = shell.rc(&home);
-    let existing = std::fs::read_to_string(&rc).unwrap_or_default();
-    let updated = upsert_block(&existing, &rc_block(shell, &resolved_dir()));
-    if updated != existing {
-        backup_shell_config(&rc);
-        if let Some(parent) = rc.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        if let Err(e) = std::fs::write(&rc, &updated) {
-            eprintln!("Cannot write {}: {e}", rc.display());
-            eprintln!(
-                "Add this block yourself:\n\n{}",
-                rc_block(shell, &resolved_dir())
-            );
-            std::process::exit(1);
-        }
+    let block = rc_block(shell, &resolved_dir());
+    if let Err(e) = install_block(&rc, &block) {
+        eprintln!("Cannot write {}: {e}", rc.display());
+        eprintln!("Add this block yourself:\n\n{block}");
+        std::process::exit(1);
     }
     println!("◆ lean-ctx prompt segment added to {}", rc.display());
     println!("  Shows what lean-ctx did in the current project, e.g. `◆ −1.2M tok ⛨ 3`,");
     println!("  and nothing when there is nothing to show. Proof: lean-ctx value");
     println!("  Open a new shell to see it. Remove: lean-ctx init --prompt off");
+}
+
+fn install_block(rc: &Path, block: &str) -> Result<(), String> {
+    let base = lean_ctx::config_io::read_existing_config(rc)?;
+    let existing = base.as_deref().unwrap_or_default();
+    let updated = upsert_block(existing, block);
+    if updated == existing {
+        return Ok(());
+    }
+    write_shell_config(rc, base.as_deref(), &updated)
 }
 
 fn resolved_dir() -> String {
@@ -192,52 +194,12 @@ fn upsert_block(content: &str, block: &str) -> String {
     if content.contains(block) {
         return content.to_string();
     }
-    if content.contains(BEGIN) && content.contains(END) {
-        let mut out = String::new();
-        let mut in_block = false;
-        for line in content.lines() {
-            if !in_block && line.trim() == BEGIN {
-                in_block = true;
-                out.push_str(block);
-                continue;
-            }
-            if in_block {
-                in_block = line.trim() != END;
-                continue;
-            }
-            out.push_str(line);
-            out.push('\n');
-        }
-        return out;
-    }
-    let sep = if content.is_empty() || content.ends_with('\n') {
-        ""
-    } else {
-        "\n"
-    };
-    format!("{content}{sep}{block}")
+    upsert_in_place(content, BEGIN, END, block)
 }
 
 /// `content` without our block; everything else untouched.
 pub(crate) fn remove_block(content: &str) -> String {
-    if !content.contains(BEGIN) {
-        return content.to_string();
-    }
-    let mut out = String::new();
-    let mut in_block = false;
-    for line in content.lines() {
-        if !in_block && line.trim() == BEGIN {
-            in_block = true;
-            continue;
-        }
-        if in_block {
-            in_block = line.trim() != END;
-            continue;
-        }
-        out.push_str(line);
-        out.push('\n');
-    }
-    out
+    remove_blocks_where(content, |line| line == BEGIN, |line| line == END)
 }
 
 /// Removes the prompt block from every rc file and the prompt scripts.
@@ -251,9 +213,15 @@ pub(crate) fn uninstall(home: &Path, dry_run: bool) -> bool {
             continue;
         };
         let cleaned = remove_block(&content);
+        if contains_marker_line(&cleaned, BEGIN) {
+            crate::uninstall::report_leftover(&format!(
+                "Prompt segment in {} has no end line; remove the block by hand",
+                rc.display()
+            ));
+        }
         if cleaned != content {
-            if !dry_run && std::fs::write(&rc, &cleaned).is_err() {
-                eprintln!("  Cannot update {}", rc.display());
+            if !dry_run && let Err(e) = write_shell_config(&rc, Some(&content), &cleaned) {
+                crate::uninstall::report_leftover(&format!("Cannot update {}: {e}", rc.display()));
                 continue;
             }
             println!("  {verb} Prompt segment removed from {}", rc.display());
@@ -299,6 +267,9 @@ mod tests {
         let rc = format!("a\n{hook}{}b\n", rc_block(Shell::Bash, "/cfg"));
         assert_eq!(remove_block(&rc), format!("a\n{hook}b\n"));
         assert_eq!(remove_block("plain\n"), "plain\n");
+        // Without its end line the block swallowed the rest of the file.
+        let half = format!("a\n{BEGIN}\nalias mine=1\n");
+        assert_eq!(remove_block(&half), half);
     }
 
     #[test]

@@ -94,6 +94,14 @@ pub async fn backend_api_handler(
         .path_and_query()
         .map_or("/backend-api", axum::http::uri::PathAndQuery::as_str);
     let url = format!("{upstream}{path}");
+    let refusal = match admitted::decode_body(&parts, &body_bytes, forward::max_body_bytes()) {
+        Some(body) => forward::model_rule::passthrough_refusal(&upstream, &body),
+        None if body_bytes.is_empty() => None,
+        None => forward::model_rule::undecodable_refusal(),
+    };
+    if let Some(refusal) = refusal {
+        return Ok(refusal.response(BACKEND_PROVIDER));
+    }
 
     // The destination is the configured upstream; no caller header selects it.
     let target = EgressTarget {
@@ -399,6 +407,45 @@ mod tests {
             "the upstream received the raw value: {received}"
         );
         assert!(received.contains("deploy with"), "{received}");
+    }
+
+    /// While the team policy lists models, a body nobody can decode does not
+    /// leave: it could name any model.
+    #[tokio::test]
+    async fn backend_api_refuses_an_undecodable_body_under_a_model_rule() {
+        let data = lean_ctx::core::data_dir::isolated_data_dir();
+        let _community = lean_ctx::core::policy::runtime::TestPolicyOverride::set(None);
+        forward::model_rule::install_cloud_floor(
+            data.path(),
+            &serde_json::json!({"allowed_models": [["good-*"]]}),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream = format!("http://{}", listener.local_addr().unwrap());
+        let req = Request::builder()
+            .method("POST")
+            .uri("/backend-api/conversation")
+            .header("content-type", "application/json")
+            .header("content-encoding", "br")
+            .body(Body::from("opaque"))
+            .unwrap();
+        let response = tokio::time::timeout(
+            Duration::from_secs(5),
+            backend_api_handler(State(proxy_state(upstream)), req),
+        )
+        .await
+        .expect("a model refusal must not wait on upstream")
+        .expect("a gateway refusal is a typed response");
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            response.headers()[admitted::REASON_CODES_HEADER],
+            crate::outbound_model_policy::MODEL_NOT_ALLOWED
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), listener.accept())
+                .await
+                .is_err(),
+            "a refused body must not open an upstream connection"
+        );
     }
 
     #[tokio::test]

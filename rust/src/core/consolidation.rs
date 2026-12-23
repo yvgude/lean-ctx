@@ -351,8 +351,13 @@ pub(crate) fn apply_artifacts_to_stores_with_origins(
         let canonical =
             crate::core::pathutil::safe_canonicalize_or_self(std::path::Path::new(project_root));
         let root_path = canonical.as_path();
-        let _write = crate::core::bm25_index::persist_lock();
-        let mut index = crate::core::bm25_index::BM25Index::load_or_build(root_path);
+        // Bring the stored index up to date first, without the lock, so a long
+        // build does not block the other writers; then change what is stored
+        // now, under the lock.
+        drop(crate::core::bm25_index::BM25Index::load_or_build(root_path));
+        let _write = crate::core::bm25_index::persist_lock(root_path);
+        let mut index = crate::core::bm25_index::BM25Index::load(root_path)
+            .unwrap_or_else(|| crate::core::bm25_index::BM25Index::load_or_build(root_path));
         let mut removed = bm25_prefix.map_or(0, |p| index.remove_chunks_with_prefix(p));
         for prefix in &prune.uri_prefixes {
             removed += index.remove_chunks_with_prefix(prefix);
@@ -369,8 +374,20 @@ pub(crate) fn apply_artifacts_to_stores_with_origins(
         if ingested > 0 {
             index.bind_external_origins(origins);
         }
-        if (removed > 0 || ingested > 0) && index.save(root_path).is_err() {
-            tracing::warn!("[consolidation] BM25 save failed");
+        if removed > 0 || ingested > 0 {
+            // Without the lock another process is writing this index: saving
+            // over it would drop what it adds.
+            let saved = match &_write {
+                Ok(_) => index.save(root_path),
+                Err(e) => Err(std::io::Error::new(e.kind(), e.to_string())),
+            };
+            match saved {
+                Ok(crate::core::bm25_index::SaveOutcome::Persisted { .. }) => {}
+                Ok(crate::core::bm25_index::SaveOutcome::SkippedTooLarge { .. }) => tracing::warn!(
+                    "[consolidation] {ingested} provider chunks not stored: the search index is over its size limit"
+                ),
+                Err(e) => tracing::warn!("[consolidation] BM25 save failed: {e}"),
+            }
         }
         drop(_write);
         // The vectors of the pruned chunks go with them (a withdrawn or

@@ -8,6 +8,7 @@ pub mod setup_writer;
 mod support;
 pub(crate) use project_pins::strip_project_scoped_env_toml;
 
+use agents::shared::{read_agent_text_config, report_unreadable_agent_config, write_agent_config};
 use agents::{
     install_amp_hook, install_antigravity_cli_hook, install_antigravity_hook,
     install_claude_hook_config, install_claude_hook_scripts, install_claude_hook_with_mode,
@@ -699,27 +700,21 @@ pub fn install_project_rules_for_agents(agents: &[&str]) {
 
     if wants("cursor") || wants("windsurf") {
         let cursorrules = cwd.join(".cursorrules");
-        if !cursorrules.exists()
-            || !std::fs::read_to_string(&cursorrules)
-                .unwrap_or_default()
-                .contains("lean-ctx")
-        {
-            let content = cursorrules_content();
+        let result = read_agent_text_config(&cursorrules).and_then(|base| {
+            let mut existing = base.clone();
+            if existing.contains("lean-ctx") {
+                return Ok(false);
+            }
             if cursorrules.exists() {
-                let mut existing = std::fs::read_to_string(&cursorrules).unwrap_or_default();
                 if !existing.ends_with('\n') {
                     existing.push('\n');
                 }
                 existing.push('\n');
-                existing.push_str(&content);
-                write_file(&cursorrules, &existing);
-            } else {
-                write_file(&cursorrules, &content);
             }
-            if !mcp_server_quiet_mode() {
-                eprintln!("Created/updated .cursorrules in project root.");
-            }
-        }
+            existing.push_str(&cursorrules_content());
+            write_agent_config(&cursorrules, &base, &existing)
+        });
+        report_project_file(result, "Created/updated .cursorrules in project root.");
     }
 
     if wants("claude") {
@@ -827,51 +822,67 @@ Full rules: {PROJECT_LEAN_CTX_MD} (open on demand — do not auto-load).\n\
     let agents_md = cwd.join(PROJECT_AGENTS_MD);
     if !agents_md.exists() {
         let content = format!("# Agent Instructions\n\n{block}");
-        write_file(&agents_md, &content);
-        if !mcp_server_quiet_mode() {
-            eprintln!("Created AGENTS.md in project root (lean-ctx reference only).");
+        report_project_file(
+            write_agent_config(&agents_md, "", &content),
+            "Created AGENTS.md in project root (lean-ctx reference only).",
+        );
+        return;
+    }
+
+    let existing = match read_agent_text_config(&agents_md) {
+        Ok(existing) => existing,
+        Err(error) => return report_unreadable_agent_config("Project", &error),
+    };
+
+    // Marker checks are line-based (GL #1158): a prose mention of the marker
+    // (as this repo's own AGENTS.md carries) must not trigger block surgery.
+    let has_start = lean_ctx::marked_block::contains_marker_line(&existing, AGENTS_BLOCK_START);
+
+    if existing.contains("CLI-first Token Optimization for Pi") && !has_start {
+        let content = format!("# Agent Instructions\n\n{block}");
+        if let Err(error) = write_agent_config(&agents_md, &existing, &content) {
+            report_unreadable_agent_config("Project", &error);
         }
         return;
     }
 
-    let existing = std::fs::read_to_string(&agents_md).unwrap_or_default();
-
-    // Marker checks are line-based (GL #1158): a prose mention of the marker
-    // (as this repo's own AGENTS.md carries) must not trigger block surgery.
-    let has_block = lean_ctx::marked_block::contains_marker_line(&existing, AGENTS_BLOCK_START);
-
-    if existing.contains("CLI-first Token Optimization for Pi") && !has_block {
-        let content = format!("# Agent Instructions\n\n{block}");
-        write_file(&agents_md, &content);
-        return;
-    }
-
-    if has_block {
+    if lean_ctx::marked_block::block_span(&existing, AGENTS_BLOCK_START, AGENTS_BLOCK_END).is_some()
+    {
         let updated = lean_ctx::marked_block::replace_marked_block(
             &existing,
             AGENTS_BLOCK_START,
             AGENTS_BLOCK_END,
             &block,
         );
-        if updated != existing {
-            write_file(&agents_md, &updated);
+        if let Err(error) = write_agent_config(&agents_md, &existing, &updated) {
+            report_unreadable_agent_config("Project", &error);
         }
         return;
     }
 
-    if existing.contains("lean-ctx") && existing.contains(PROJECT_LEAN_CTX_MD) {
+    // A half-deleted block (start line only) gets a complete one beside it.
+    if !has_start && existing.contains("lean-ctx") && existing.contains(PROJECT_LEAN_CTX_MD) {
         return;
     }
 
-    let mut out = existing;
+    let mut out = existing.clone();
     if !out.ends_with('\n') {
         out.push('\n');
     }
     out.push('\n');
     out.push_str(&block);
-    write_file(&agents_md, &out);
-    if !mcp_server_quiet_mode() {
-        eprintln!("Updated AGENTS.md (added lean-ctx reference block).");
+    report_project_file(
+        write_agent_config(&agents_md, &existing, &out),
+        "Updated AGENTS.md (added lean-ctx reference block).",
+    );
+}
+
+/// Prints `done` only after a file really changed, or why it did not.
+fn report_project_file(result: Result<bool, String>, done: &str) {
+    match result {
+        Ok(true) if !mcp_server_quiet_mode() => eprintln!("{done}"),
+        Ok(_) => {}
+        Err(error) => report_unreadable_agent_config("Project", &error),
     }
 }
 
@@ -888,7 +899,10 @@ fn ensure_copilot_instructions(cwd: &std::path::Path) {
     let end = lean_ctx::core::rules_canonical::END_MARK;
     let owned = format!("{}\n", block.trim_end());
 
-    let existing = std::fs::read_to_string(&path).unwrap_or_default();
+    let existing = match read_agent_text_config(&path) {
+        Ok(existing) => existing,
+        Err(error) => return report_unreadable_agent_config("Copilot", &error),
+    };
     let desired = if existing.trim().is_empty() {
         owned
     } else if existing.contains(start) {
@@ -904,18 +918,10 @@ fn ensure_copilot_instructions(cwd: &std::path::Path) {
         format!("{}\n\n{}\n", existing.trim_end(), block.trim_end())
     };
 
-    if desired == existing {
-        return;
-    }
-    if let Some(parent) = path.parent()
-        && std::fs::create_dir_all(parent).is_err()
-    {
-        return;
-    }
-    write_file(&path, &desired);
-    if !mcp_server_quiet_mode() {
-        eprintln!("Created/updated .github/copilot-instructions.md (Copilot/VS Code rules).");
-    }
+    report_project_file(
+        write_agent_config(&path, &existing, &desired),
+        "Created/updated .github/copilot-instructions.md (Copilot/VS Code rules).",
+    );
 }
 
 /// #555 safety net: VS Code applies instruction files when
@@ -926,13 +932,15 @@ fn ensure_vscode_instruction_files_setting(cwd: &std::path::Path) {
     const KEY: &str = "github.copilot.chat.codeGeneration.useInstructionFiles";
     let path = cwd.join(".vscode").join("settings.json");
 
-    let existing = std::fs::read_to_string(&path).unwrap_or_default();
+    // Never clobber an unreadable, unparseable or non-object settings file.
+    let Ok(existing) = read_agent_text_config(&path) else {
+        return;
+    };
     let mut json = if existing.trim().is_empty() {
         serde_json::json!({})
     } else {
         match lean_ctx::core::jsonc::parse_jsonc(&existing) {
             Ok(v) if v.is_object() => v,
-            // Never clobber an unparseable or non-object settings file.
             _ => return,
         }
     };
@@ -952,9 +960,7 @@ fn ensure_vscode_instruction_files_setting(cwd: &std::path::Path) {
     let Ok(formatted) = serde_json::to_string_pretty(&json) else {
         return;
     };
-    if lean_ctx::config_io::write_atomic_with_backup(&path, &formatted).is_ok()
-        && !mcp_server_quiet_mode()
-    {
+    if write_agent_config(&path, &existing, &formatted).is_ok() && !mcp_server_quiet_mode() {
         eprintln!("Set {KEY} in .vscode/settings.json.");
     }
 }

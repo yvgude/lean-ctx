@@ -25,6 +25,8 @@ mod query_vectors;
 #[cfg(feature = "embeddings")]
 mod static_model;
 pub mod tokenizer;
+#[cfg(feature = "embeddings")]
+pub mod windows;
 
 use std::path::{Path, PathBuf};
 

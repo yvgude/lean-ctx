@@ -20,7 +20,7 @@
 //!
 //! Only lean-ctx-owned files and lean-ctx-marked blocks are ever touched.
 //! Unmarked user content is reported, never modified. Default is a dry-run
-//! report; `--apply` executes with `.bak` backups for partial edits.
+//! report; `--apply` executes partial edits with a backup in the data dir.
 
 use std::path::{Path, PathBuf};
 
@@ -42,20 +42,43 @@ pub enum Action {
     Report { path: PathBuf, note: String },
 }
 
-/// A file is "lean-ctx-owned" when lean-ctx wrote the whole file: dedicated
-/// rule files start with the canonical header and carry a rules-version
-/// marker, project LEAN-CTX.md carries its ownership marker.
+/// A file is "lean-ctx-owned" when lean-ctx wrote the whole file: a dedicated
+/// rule file is the canonical block and nothing else (CursorMdc puts YAML
+/// frontmatter before it). Text a user added around the block makes it theirs.
 fn is_owned_rules_file(content: &str) -> bool {
-    let starts_with_header = content
-        .trim_start()
-        .starts_with(crate::core::rules_canonical::START_MARK)
-        // CursorMdc has YAML frontmatter before the header.
-        || (content.trim_start().starts_with("---")
-            && content.contains(crate::core::rules_canonical::START_MARK));
-    if starts_with_header && content.contains("<!-- version:") {
-        return true;
+    let body = without_frontmatter(content.trim_start());
+    if body.starts_with(BLOCK_START) {
+        if crate::marked_block::block_span(body, BLOCK_START, BLOCK_END).is_some() {
+            return strip_lean_ctx_blocks(body).is_empty();
+        }
+        // Whole-file blocks of older versions were never closed.
+        if body.contains("<!-- version:") && !has_closing_marker(body) {
+            return true;
+        }
     }
-    is_owned_legacy_rules_file(content)
+    is_owned_legacy_rules_file(body)
+}
+
+/// `content` after its leading YAML frontmatter, if it has one.
+fn without_frontmatter(content: &str) -> &str {
+    let mut lines = content.split_inclusive('\n');
+    let Some(first) = lines.next().filter(|line| line.trim_end() == "---") else {
+        return content;
+    };
+    let mut offset = first.len();
+    for line in lines {
+        offset += line.len();
+        if line.trim_end() == "---" {
+            return content[offset..].trim_start();
+        }
+    }
+    content
+}
+
+fn has_closing_marker(content: &str) -> bool {
+    content
+        .lines()
+        .any(|line| line.trim_start().starts_with("<!-- /lean-ctx"))
 }
 
 /// #1289: older installs wrote dedicated rule files with versioned markers
@@ -64,8 +87,8 @@ fn is_owned_rules_file(content: &str) -> bool {
 /// (e.g. "Write, Delete, Glob → use normally" contradicting the shadow-mode
 /// Glob deny) survived every update and dedup run. A legacy file counts as
 /// owned when lean-ctx plausibly wrote all of it: a legacy rules marker sits
-/// in the first few lines and nothing but whitespace follows the last closing
-/// lean-ctx marker — user-extended files keep getting the Report instead.
+/// in the first few lines and only other lean-ctx blocks follow its closing
+/// marker — user-extended files keep getting the Report instead.
 fn is_owned_legacy_rules_file(content: &str) -> bool {
     let mut lines = content.trim_start().lines();
     // Legacy files start with a `# lean-ctx …` heading (marker on the next
@@ -80,13 +103,23 @@ fn is_owned_legacy_rules_file(content: &str) -> bool {
     if !marker_line.starts_with(crate::core::rules_canonical::RULES_MARKER_PREFIX) {
         return false;
     }
-    let Some(idx) = content.rfind("<!-- /lean-ctx") else {
-        return false;
-    };
-    let Some(end) = content[idx..].find("-->") else {
-        return false;
-    };
-    content[idx + end + 3..].trim().is_empty()
+    // Nothing may be left beside lean-ctx's own regions: what follows the first
+    // one, or stands between two, is the user's.
+    let region = &content[content.find(marker_line).unwrap_or_default()..];
+    let mut offset = marker_line.len();
+    for line in region[offset..].split_inclusive('\n') {
+        offset += line.len();
+        let line = line.trim();
+        if line == BLOCK_START {
+            return false;
+        }
+        if line == crate::core::rules_canonical::AGENTS_BLOCK_END
+            || line.starts_with("<!-- /lean-ctx-rules")
+        {
+            return strip_lean_ctx_blocks(&region[offset..]).is_empty();
+        }
+    }
+    false
 }
 
 /// #1289/A3: the lean-ctx-written region of a legacy versioned rules file
@@ -112,6 +145,10 @@ fn strip_legacy_owned_prefix(content: &str) -> Option<String> {
     for line in trimmed.split_inclusive('\n') {
         offset += line.len();
         let t = line.trim();
+        if t == BLOCK_START {
+            // The old block was never closed; the end line below is another's.
+            return None;
+        }
         if t == crate::core::rules_canonical::AGENTS_BLOCK_END
             || t.starts_with("<!-- /lean-ctx-rules")
         {
@@ -124,8 +161,7 @@ fn strip_legacy_owned_prefix(content: &str) -> Option<String> {
 /// Line-based marker pair detection (GL #1158): prose mentions of a marker
 /// must not count as a block.
 fn has_marker_pair(content: &str, start: &str, end: &str) -> bool {
-    crate::marked_block::contains_marker_line(content, start)
-        && crate::marked_block::contains_marker_line(content, end)
+    crate::marked_block::block_span(content, start, end).is_some()
 }
 
 fn has_marked_block(content: &str) -> bool {
@@ -135,26 +171,13 @@ fn has_marked_block(content: &str) -> bool {
 
 /// Strips every lean-ctx-marked block (rules + compression) from `content`.
 pub(crate) fn strip_lean_ctx_blocks(content: &str) -> String {
-    let mut out = strip_legacy_owned_prefix(content).unwrap_or_else(|| content.to_string());
-    // Repeat until stable — a file can contain both block kinds (and in
-    // pathological cases several of the same kind).
-    loop {
-        let next = if has_marker_pair(&out, BLOCK_START, BLOCK_END) {
-            crate::marked_block::remove_content(&out, BLOCK_START, BLOCK_END)
-        } else if has_marker_pair(&out, COMPRESSION_BLOCK_START, COMPRESSION_BLOCK_END) {
-            crate::marked_block::remove_content(
-                &out,
-                COMPRESSION_BLOCK_START,
-                COMPRESSION_BLOCK_END,
-            )
-        } else {
-            break;
-        };
-        if next == out {
-            break;
-        }
-        out = next;
-    }
+    let out = strip_legacy_owned_prefix(content).unwrap_or_else(|| content.to_string());
+    let out = crate::marked_block::remove_all_content(&out, BLOCK_START, BLOCK_END);
+    let out = crate::marked_block::remove_all_content(
+        &out,
+        COMPRESSION_BLOCK_START,
+        COMPRESSION_BLOCK_END,
+    );
     let trimmed = out.trim();
     if trimmed.is_empty() {
         String::new()
@@ -174,9 +197,7 @@ fn is_whole_lean_ctx_file(content: &str) -> bool {
     content
         .trim_start()
         .starts_with(crate::core::rules_canonical::RULES_MARKER_PREFIX)
-        && !content
-            .lines()
-            .any(|l| l.trim_start().starts_with("<!-- /lean-ctx"))
+        && !has_closing_marker(content)
 }
 
 /// True when `content` holds lean-ctx-written text that [`strip_lean_ctx_blocks`]
@@ -187,7 +208,7 @@ fn has_strippable_region(content: &str) -> bool {
 
 /// Retire a lean-ctx rules file that duplicates a host's single rules channel
 /// (A3): a wholly lean-ctx-owned file is deleted; a file a user extended keeps
-/// every line outside the lean-ctx markers (backup at `<file>.bak`). Returns a
+/// every line outside the lean-ctx markers (backup: [`crate::config_io::backup_config`]). Returns a
 /// result line when something changed. Shared by `setup`/`init` writers and
 /// `rules dedup`, so no path ever deletes user text.
 pub fn retire_rules_file(path: &Path) -> Option<String> {
@@ -364,13 +385,34 @@ pub fn plan(home: &Path, project: &Path) -> Vec<Action> {
     actions
 }
 
+/// Replaces `content` with `stripped` and returns the result line.
+fn rewrite(done: &str, path: &Path, content: &str, stripped: &str) -> String {
+    match crate::config_io::write_edited_keep_mode(path, Some(content), stripped) {
+        Ok(bak) => format!(
+            "{done} {} (backup: {})",
+            path.display(),
+            bak.unwrap_or_default().display()
+        ),
+        Err(e) => format!("FAILED    {} ({e})", path.display()),
+    }
+}
+
 /// Executes one action. Returns a human-readable result line.
 pub fn apply(action: &Action) -> String {
     match action {
-        Action::DeleteFile { path, .. } => match std::fs::remove_file(path) {
-            Ok(()) => format!("deleted   {}", path.display()),
-            Err(e) => format!("FAILED    {} ({e})", path.display()),
-        },
+        Action::DeleteFile { path, .. } => {
+            let Ok(content) = std::fs::read_to_string(path) else {
+                return format!("FAILED    {} (unreadable)", path.display());
+            };
+            // It may have been edited since it was planned.
+            if !is_whole_lean_ctx_file(&content) {
+                return format!("unchanged {}", path.display());
+            }
+            match crate::config_io::remove_edited(path, &content) {
+                Ok(bak) => format!("deleted   {} (backup: {})", path.display(), bak.display()),
+                Err(e) => format!("FAILED    {} ({e})", path.display()),
+            }
+        }
         Action::StripBlocks { path, .. } => {
             let Ok(content) = std::fs::read_to_string(path) else {
                 return format!("FAILED    {} (unreadable)", path.display());
@@ -379,14 +421,9 @@ pub fn apply(action: &Action) -> String {
             if stripped == content {
                 return format!("unchanged {}", path.display());
             }
-            let bak = path.with_extension("bak");
-            if let Err(e) = crate::config_io::write_backup_nofollow(path, &bak, content.as_bytes())
-            {
-                return format!("FAILED    {} (backup: {e})", path.display());
-            }
             if stripped.is_empty() {
-                match std::fs::remove_file(path) {
-                    Ok(()) => format!(
+                match crate::config_io::remove_edited(path, &content) {
+                    Ok(bak) => format!(
                         "deleted   {} (only lean-ctx blocks, backup: {})",
                         path.display(),
                         bak.display()
@@ -394,10 +431,7 @@ pub fn apply(action: &Action) -> String {
                     Err(e) => format!("FAILED    {} ({e})", path.display()),
                 }
             } else {
-                match std::fs::write(path, &stripped) {
-                    Ok(()) => format!("stripped  {} (backup: {})", path.display(), bak.display()),
-                    Err(e) => format!("FAILED    {} ({e})", path.display()),
-                }
+                rewrite("stripped ", path, &content, &stripped)
             }
         }
         Action::StripCompression { path, .. } => {
@@ -408,15 +442,7 @@ pub fn apply(action: &Action) -> String {
             if stripped == content {
                 return format!("unchanged {}", path.display());
             }
-            let bak = path.with_extension("bak");
-            if let Err(e) = crate::config_io::write_backup_nofollow(path, &bak, content.as_bytes())
-            {
-                return format!("FAILED    {} (backup: {e})", path.display());
-            }
-            match std::fs::write(path, &stripped) {
-                Ok(()) => format!("thinned   {} (backup: {})", path.display(), bak.display()),
-                Err(e) => format!("FAILED    {} ({e})", path.display()),
-            }
+            rewrite("thinned  ", path, &content, &stripped)
         }
         Action::Report { path, note } => format!("info      {} — {note}", path.display()),
     }
@@ -424,7 +450,7 @@ pub fn apply(action: &Action) -> String {
 
 /// Non-interactive auto-heal used by `lean-ctx setup` and `doctor --fix`
 /// (#578): applies every *fixable* dedup action (owned duplicates deleted,
-/// marked blocks stripped with `.bak` backups) and returns one result line per
+/// marked blocks stripped after a backup) and returns one result line per
 /// action. `Report`-only findings (user-maintained content) are never touched.
 pub fn auto_apply(home: &Path, project: &Path) -> Vec<String> {
     plan(home, project)
@@ -452,6 +478,33 @@ mod tests {
             "{}\n<!-- version: 1 -->\nbody\n",
             crate::core::rules_canonical::START_MARK
         )));
+        // With the closing marker, as the writers emit it; a user's text
+        // around the block, in front of or behind it, is kept.
+        let current = format!("{BLOCK_START}\n<!-- version: 9 -->\n\nbody\n{BLOCK_END}\n");
+        let compression = format!("{COMPRESSION_BLOCK_START}\nx\n{COMPRESSION_BLOCK_END}\n");
+        let mdc = format!("---\nalwaysApply: true\n---\n\n{current}");
+        for pristine in [&current, &mdc] {
+            assert!(is_whole_lean_ctx_file(pristine), "{pristine}");
+            for extended in [
+                format!("{pristine}\n## Mine\nkeep me\n"),
+                format!("{pristine}keep me\n{compression}"),
+            ] {
+                assert!(!is_whole_lean_ctx_file(&extended), "{extended}");
+                let kept = strip_lean_ctx_blocks(&extended);
+                assert!(kept.contains("keep me") && !kept.contains("body"), "{kept}");
+            }
+        }
+        let half_old = format!("<!-- lean-ctx-rules-v9 -->\nhalf\nkeep me\n{current}");
+        assert!(strip_lean_ctx_blocks(&half_old).contains("keep me"));
+        let old = "<!-- lean-ctx-rules-v9 -->\nold\n<!-- /lean-ctx -->\n";
+        assert!(is_whole_lean_ctx_file(&format!("{old}{compression}")));
+        for mixed in [
+            half_old,
+            format!("{old}keep me\n{current}"),
+            format!("{BLOCK_START}\n<!-- version: 9 -->\nbody\nkeep me\n{compression}"),
+        ] {
+            assert!(!is_whole_lean_ctx_file(&mixed), "{mixed}");
+        }
         // User file mentioning lean-ctx is NOT owned.
         assert!(!is_owned_rules_file("# My rules\nuse lean-ctx tools\n"));
         // Marker buried mid-file (user prepended content) is NOT owned.
@@ -464,6 +517,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn retire_does_not_follow_a_planted_backup_symlink() {
+        let _iso = crate::core::data_dir::isolated_data_dir();
         let dir = tempfile::tempdir().unwrap();
         let rules = dir.path().join("project/.claude/rules");
         std::fs::create_dir_all(&rules).unwrap();
@@ -478,13 +532,9 @@ mod tests {
 
         let line = retire_rules_file(&file).unwrap();
 
-        assert!(line.starts_with("FAILED"), "{line}");
+        assert!(!line.starts_with("FAILED"), "{line}");
         assert!(!outside.exists());
-        assert!(
-            std::fs::read_to_string(&file)
-                .unwrap()
-                .contains("our rules")
-        );
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "user line\n");
     }
 
     #[test]
@@ -623,6 +673,7 @@ mod tests {
 
     #[test]
     fn apply_strip_writes_backup_and_keeps_user_content() {
+        let _iso = crate::core::data_dir::isolated_data_dir();
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join(".cursorrules");
         std::fs::write(
@@ -638,7 +689,8 @@ mod tests {
         assert!(msg.starts_with("stripped"), "{msg}");
         let after = std::fs::read_to_string(&path).unwrap();
         assert_eq!(after, "my custom rule\n");
-        let bak = std::fs::read_to_string(path.with_extension("bak")).unwrap();
+        let [_, latest] = crate::config_io::config_backup_paths(&path).unwrap();
+        let bak = std::fs::read_to_string(latest).unwrap();
         assert!(bak.contains("ours"));
     }
 
@@ -734,6 +786,7 @@ mod tests {
 
     #[test]
     fn apply_strip_compression_thins_and_backs_up() {
+        let _iso = crate::core::data_dir::isolated_data_dir();
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("AGENTS.md");
         std::fs::write(
@@ -752,12 +805,14 @@ mod tests {
         let after = std::fs::read_to_string(&path).unwrap();
         assert!(after.contains(BLOCK_START));
         assert!(!after.contains("lean-ctx-compression"));
-        let bak = std::fs::read_to_string(path.with_extension("bak")).unwrap();
+        let [_, latest] = crate::config_io::config_backup_paths(&path).unwrap();
+        let bak = std::fs::read_to_string(latest).unwrap();
         assert!(bak.contains("lean-ctx-compression"));
     }
 
     #[test]
     fn apply_strip_deletes_file_that_was_only_ours() {
+        let _iso = crate::core::data_dir::isolated_data_dir();
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join(".cursorrules");
         std::fs::write(&path, format!("{BLOCK_START}\nours\n{BLOCK_END}\n")).unwrap();
@@ -768,6 +823,7 @@ mod tests {
         });
         assert!(msg.starts_with("deleted"), "{msg}");
         assert!(!path.exists());
-        assert!(path.with_extension("bak").exists());
+        let [_, latest] = crate::config_io::config_backup_paths(&path).unwrap();
+        assert!(latest.exists());
     }
 }

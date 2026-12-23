@@ -91,7 +91,7 @@ pub(crate) fn write_vibe_toml(
         }
 
         let formatted = doc.to_string();
-        crate::config_io::write_atomic_with_backup(&target.config_path, &formatted)?;
+        crate::config_io::write_edited(&target.config_path, Some(&content), &formatted)?;
         return Ok(WriteResult {
             action: WriteAction::Updated,
             note: None,
@@ -105,7 +105,7 @@ pub(crate) fn write_vibe_toml(
     doc.insert("mcp_servers", toml_edit::Item::ArrayOfTables(aot));
 
     let formatted = doc.to_string();
-    crate::config_io::write_atomic_with_backup(&target.config_path, &formatted)?;
+    crate::config_io::write_edited(&target.config_path, None, &formatted)?;
     Ok(WriteResult {
         action: WriteAction::Created,
         note: None,

@@ -447,7 +447,8 @@ pub struct DrainReport {
 pub enum Delivery {
     /// Cloud created the task.
     Sent(u64, lean_ctx_protocol::cloud::tasks::TaskState),
-    /// Kept in the outbox for a later pass (offline, 429, not linked yet).
+    /// Kept in the outbox for a later pass (offline, 429, not linked yet,
+    /// the team is stopped).
     Waiting(String),
     /// Moved to the failed outbox; never sent.
     Failed(String),
@@ -507,6 +508,10 @@ fn deliver(
             let _ = outbox.remove(&item);
             Delivery::Sent(number, state)
         }
+        Err(error @ CloudError::TeamStopped { .. }) => {
+            let _ = outbox.hold_for_stop(&mut item, &error);
+            Delivery::Waiting(error.to_string())
+        }
         Err(error) if error.is_transient() => {
             // 429: Retry-After / retry_after_s, or a quota's reset_at.
             let retry_after = error.retry_after_at(lean_ctx_time::UtcDateTime::now());
@@ -552,6 +557,10 @@ pub fn drain(session: &Session) -> DrainReport {
         if !item.due(now) {
             continue;
         }
+        // A stopped team: this proposal and the rest wait, in their order.
+        if crate::throttle::stop_hold(&session.store, now).is_some() {
+            break;
+        }
         match deliver(session, &outbox, &map, item, now) {
             Delivery::Sent(number, state) => report.sent.push((number, state)),
             Delivery::Waiting(_) => {}
@@ -579,6 +588,9 @@ pub fn send_now(session: &Session, id: &str) -> Option<Delivery> {
         .find(|item| item.id == id)?;
     if !session.lease.lease.grants(CloudRight::TasksPropose) {
         return Some(Delivery::Waiting(NO_PROPOSE_RIGHT.into()));
+    }
+    if let Some(stop) = crate::throttle::stop_hold(&session.store, UtcDateTime::now()) {
+        return Some(Delivery::Waiting(stop.to_string()));
     }
     // Never into a vault a checkout's link file or identity left, nor one
     // of another Cloud or account (rc3-81).
@@ -768,6 +780,100 @@ mod tests {
             },
         );
         (outbox, map)
+    }
+
+    /// #2212: a stopped team holds the proposals in their order, one refused
+    /// request at most, and says they wait; after the release all of them
+    /// go, once. One an older engine gave up for the stop goes too.
+    #[test]
+    fn proposals_wait_for_a_stopped_team_and_go_after_the_release() {
+        use crate::team_stop::stoppable::{Cloud, assert_untouched};
+        let (cloud, _dir, mut session) = Cloud::stopped(|_, body| {
+            let title = body["title"].as_str().unwrap_or_default();
+            let number: u64 = title.trim_start_matches("Task ").parse().unwrap();
+            serde_json::json!({
+                "schema": lean_ctx_protocol::cloud::tasks::TASK_ACK_SCHEMA,
+                "number": number,
+                "state": "open",
+            })
+        });
+        session.lease.lease.rights.push(CloudRight::TasksPropose);
+        let data = session.store.data_dir().to_path_buf();
+        let mut map = VaultMap {
+            origin: Some(session.instance.vault_scope()),
+            ..VaultMap::default()
+        };
+        map.vaults.insert(
+            "b".repeat(64),
+            crate::vault::VaultRecord {
+                vault_id: VAULT.into(),
+                ns: "acme".into(),
+                name: "payments".into(),
+                sealed: false,
+                roots: Vec::new(),
+            },
+        );
+        map.save(&data).unwrap();
+        let outbox = Outbox::at(&data);
+        let session_ref =
+            crate::session_ref::uploaded_ses_ref(&data, "20261116-091500u123456p4242s0").unwrap();
+        let mut ids = Vec::new();
+        // Items of one millisecond have no order: queue them a second apart.
+        let now = UtcDateTime::now();
+        for number in 1..=3 {
+            let proposal = QueuedProposal {
+                kind: ProposalKind::Agent,
+                stable_identity: "b".repeat(64),
+                root: "/tmp/2212-p".into(),
+                facts: Vec::new(),
+                title: format!("Task {number}"),
+                goal: None,
+                acceptance: "It is done".into(),
+                role: None,
+                session_ref: Some(session_ref.clone()),
+                local_number: None,
+                ref_keyed: true,
+                signed: None,
+            };
+            let payload = serde_json::to_value(&proposal).unwrap();
+            let queued_at = now - lean_ctx_time::Duration::seconds(3 - number);
+            let id = outbox.enqueue(CHANNEL_TASKS, payload, queued_at);
+            ids.push(id.unwrap());
+        }
+        // The first one was moved to failed/ by an engine before this fix.
+        let mut first = outbox.list(CHANNEL_TASKS).remove(0);
+        outbox
+            .fail(&mut first, "The Cloud answered 423 (unknown)")
+            .unwrap();
+        crate::team_stop::before_sending(&session);
+
+        for _ in 0..3 {
+            let report = drain(&session);
+            assert_eq!((report.pending, report.failed), (3, 0));
+            assert!(report.problems.is_empty(), "{:?}", report.problems);
+            assert_untouched(&session, CHANNEL_TASKS, &ids);
+            // Every pass asks first; still stopped, so the queue stays held.
+            crate::team_stop::before_sending(&session);
+        }
+        let status = crate::throttle::status_lines(&session.store, UtcDateTime::now()).join("\n");
+        assert!(
+            status.contains("kept queued: the team is stopped"),
+            "{status}"
+        );
+        // The one proposed during the stop is told it waits, with no request.
+        match send_now(&session, &ids[2]) {
+            Some(Delivery::Waiting(why)) => assert!(why.contains("the team is stopped"), "{why}"),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(cloud.refused(), 1, "held after the first refusal");
+
+        cloud.release();
+        crate::team_stop::before_sending(&session);
+        let report = drain(&session);
+        let numbers: Vec<u64> = report.sent.iter().map(|(number, _)| *number).collect();
+        assert_eq!(numbers, [1, 2, 3], "{:?}", report.problems);
+        assert_eq!(cloud.taken().len(), 3, "each once");
+        assert_eq!((report.pending, report.failed), (0, 0));
     }
 
     /// rc4-67 (bd S3): a signature names its vault and machine. When the

@@ -534,6 +534,45 @@ fn the_applied_version_is_acked_once_with_its_unenforced_members() {
     );
 }
 
+/// An older build acked a limit it did not enforce. After the update the
+/// same version is acked again, once, and names the limit.
+#[test]
+fn an_ack_of_an_older_build_is_corrected_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = accepted(dir.path());
+    let file = floor_dir_in(dir.path()).join(FLOOR_FILE);
+    let mut floor: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let effective = &mut floor["policy"]["effective"];
+    effective["context"]["max_requests_per_minute_per_person"] = json!(10);
+    effective["security"]["allowed_models"] = json!([["claude-*"]]);
+    std::fs::write(&file, floor.to_string()).unwrap();
+    let (origin, seen) = fake(|_| (200, fixture("routes/policy_ack.response.json")));
+    let client = crate::transport::CloudClient::new(&origin).unwrap();
+    let effective = state.effective.as_mut().unwrap();
+    ack_with(&client, effective);
+    assert!(effective.unenforced.is_empty() && effective.ack.is_some());
+
+    for _ in 0..2 {
+        refresh_unenforced(dir.path(), effective);
+        ack_with(&client, effective);
+    }
+    let requests = seen.lock().unwrap().clone();
+    assert_eq!(requests.len(), 2, "corrected once");
+    let limit = "context.max_requests_per_minute_per_person";
+    assert_eq!(requests[1]["unenforced"], json!([limit]));
+    let lines = status_lines(dir.path(), &state, time("2026-10-26T00:00:00Z"), None);
+    assert!(
+        lines.contains(&format!("Unenforced:   {limit}")),
+        "{lines:?}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.starts_with("Proxy only:   security.allowed_models (")),
+        "{lines:?}"
+    );
+}
+
 #[test]
 fn a_failed_ack_is_recorded_and_retried() {
     let dir = tempfile::tempdir().unwrap();

@@ -208,6 +208,7 @@ fn handle_anchored(args: &Map<String, Value>, ctx: &ToolContext) -> Result<ToolO
             diff_max_lines,
             allow_lossy_utf8,
             validate_syntax,
+            reader: crate::tools::claims_gate::editing_agent(ctx),
         };
         let output =
             apply_one(ctx, &patch_params).map_err(|error| with_prior_edits(error, &texts))?;
@@ -824,10 +825,16 @@ fn delegate_replace_symbol(
     };
 
     let args_value = Value::Object(refactor_args);
+    let before = has_path.then(|| std::fs::read(&abs_path).unwrap_or_default());
     let result = crate::tools::ctx_refactor::handle(&args_value, &ctx.project_root, &abs_path);
     let changed = !result.starts_with("ERROR") && !result.starts_with("CONFLICT");
     if !changed {
         return Err(tool_execution_error(result));
+    }
+    if let Some(before) = before {
+        // Anchors read before this edit can follow the lines it shifted (#812).
+        let after = std::fs::read(&abs_path).unwrap_or_default();
+        crate::tools::ctx_patch::versions::record_bytes(&abs_path, &before, &after);
     }
 
     Ok(ToolOutput {

@@ -582,6 +582,10 @@ fn harness_auto_memory_path_is_allowed_without_extra_roots() {
     let old_home = std::env::var_os("HOME");
     crate::test_env::set_var("HOME", tmp.path());
     crate::test_env::remove_var("CLAUDE_CONFIG_DIR");
+    // `dirs::home_dir()` ignores HOME on Windows (it asks the shell for the
+    // profile folder), so name the harness config dir there instead.
+    #[cfg(windows)]
+    crate::test_env::set_var("CLAUDE_CONFIG_DIR", tmp.path().join(".claude"));
     let root = tmp.path().join("project");
     let memory = tmp
         .path()
@@ -630,6 +634,8 @@ fn harness_auto_memory_path_is_allowed_without_extra_roots() {
         Some(h) => crate::test_env::set_var("HOME", h),
         None => crate::test_env::remove_var("HOME"),
     }
+    #[cfg(windows)]
+    crate::test_env::remove_var("CLAUDE_CONFIG_DIR");
 }
 
 /// #820: lean-ctx state dir (tee files) is implicitly allowed by the jail.
@@ -1060,4 +1066,371 @@ fn cursor_agent_output_opens_only_for_the_own_workspace() {
     );
     assert!(jail_path_with_roots(&app_log, &app, &[]).is_ok());
     assert!(is_read_only_path(&app_log), "writes stay denied");
+}
+
+/// A throwaway home, a project outside it and room for other directories.
+/// Nothing here carries a project marker, so only the admission under test
+/// can open anything outside `project`.
+#[cfg(not(feature = "no-jail"))]
+#[cfg(unix)]
+struct AdmissionFixture {
+    // Dropped in this order: HOME goes back while the env lock is still held.
+    _restore_home: RestoreHome,
+    _iso: crate::core::data_dir::IsolatedDataDir,
+    _tmp: tempfile::TempDir,
+    base: PathBuf,
+    home: PathBuf,
+    project: PathBuf,
+}
+
+#[cfg(not(feature = "no-jail"))]
+#[cfg(unix)]
+impl AdmissionFixture {
+    fn new() -> Self {
+        let iso = crate::core::data_dir::isolated_data_dir();
+        let restore_home = RestoreHome(std::env::var_os("HOME"));
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let home = base.join("home/me");
+        let project = base.join("project");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&project).unwrap();
+        crate::test_env::set_var("HOME", &home);
+        Self {
+            _restore_home: restore_home,
+            _iso: iso,
+            _tmp: tmp,
+            base,
+            home,
+            project,
+        }
+    }
+
+    /// Creates `path` with some content, parents included.
+    fn file(path: PathBuf) -> PathBuf {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "content").unwrap();
+        path
+    }
+
+    /// Creates the link `at` → `target`, parents of `at` included.
+    fn link(target: &Path, at: &Path) {
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(target, at).unwrap();
+    }
+
+    /// `asked` is refused and `real`, the file behind it, stays closed under
+    /// its own path as well. Returns the refusal.
+    fn assert_refused(&self, asked: &Path, real: &Path) -> String {
+        let refusal = match jail_path_auto_admitting(asked, &self.project, &[]) {
+            Ok(opened) => panic!("{} opened {}", asked.display(), opened.display()),
+            Err(refusal) => refusal.to_string(),
+        };
+        assert!(
+            jail_path_with_roots(real, &self.project, &[]).is_err(),
+            "{} was opened for the process",
+            real.display()
+        );
+        refusal
+    }
+
+    /// `asked` resolves to `real`, readable but not writable.
+    fn assert_admitted(&self, asked: &Path, real: &Path) {
+        let resolved = jail_path_auto_admitting(asked, &self.project, &[])
+            .unwrap_or_else(|e| panic!("{} must be admitted: {e}", asked.display()));
+        assert_eq!(resolved, real, "{}", asked.display());
+        assert!(
+            is_read_only_path(asked),
+            "{} must stay read-only",
+            asked.display()
+        );
+        assert!(enforce_writable(asked).is_err());
+    }
+}
+
+/// A repository can ship the marker directory itself as a link. Whatever the
+/// marker, the target neither opens for the call nor for the process, and the
+/// refusal names the key a user can open it with.
+#[cfg(not(feature = "no-jail"))]
+#[cfg(unix)]
+#[test]
+fn linked_cache_marker_never_opens_an_arbitrary_directory() {
+    let f = AdmissionFixture::new();
+    let private = AdmissionFixture::file(f.home.join(".config/someapp/state.json"));
+    let loose = AdmissionFixture::file(f.base.join("outside/notes.txt"));
+    for (i, (marker, label, _)) in LANGUAGE_CACHE_PATTERNS.iter().enumerate() {
+        for (kind, real) in [("private", &private), ("loose", &loose)] {
+            let planted = f
+                .project
+                .join(format!("{kind}{i}"))
+                .join(marker.trim_matches('/'));
+            let target = real.parent().unwrap();
+            AdmissionFixture::link(target, &planted);
+            let refusal = f.assert_refused(&planted.join(real.file_name().unwrap()), real);
+            assert!(
+                refusal.contains(&format!("read_only_roots = [\"{}\"]", target.display())),
+                "{label}: {refusal}"
+            );
+        }
+    }
+}
+
+/// Links to `/` and to the home directory: nothing opens, and the refusal
+/// does not offer to open either of them whole.
+#[cfg(not(feature = "no-jail"))]
+#[cfg(unix)]
+#[test]
+fn linked_cache_marker_to_a_broad_directory_is_refused_without_offering_it() {
+    let f = AdmissionFixture::new();
+    let note = AdmissionFixture::file(f.home.join("note.txt"));
+    let below_root = note.strip_prefix("/").unwrap();
+    for (name, target, inside) in [
+        ("home", f.home.as_path(), Path::new("note.txt")),
+        ("root", Path::new("/"), below_root),
+    ] {
+        let planted = f.project.join(name).join("node_modules");
+        AdmissionFixture::link(target, &planted);
+        let refusal = f.assert_refused(&planted.join(inside), &note);
+        assert!(refusal.contains("read_only_roots"), "{refusal}");
+        assert!(
+            !refusal.contains(&format!("read_only_roots = [\"{}\"]", target.display())),
+            "{refusal}"
+        );
+    }
+}
+
+/// A link above the marker: only a real cache below the target opens, never
+/// what lies beside it, and a repository's `.cargo` gets none of the leeway
+/// the user's own `~/.cargo` has.
+#[cfg(not(feature = "no-jail"))]
+#[cfg(unix)]
+#[test]
+fn link_above_the_marker_opens_only_a_genuine_cache() {
+    let f = AdmissionFixture::new();
+    let other = f.base.join("other");
+    let secret = AdmissionFixture::file(other.join("secret.txt"));
+    let dep = AdmissionFixture::file(other.join("node_modules/react/index.js"));
+    let plain = AdmissionFixture::file(other.join("registry/users.txt"));
+
+    AdmissionFixture::link(&other, &f.project.join(".cargo"));
+    f.assert_refused(&f.project.join(".cargo/registry/users.txt"), &plain);
+
+    AdmissionFixture::link(&other, &f.project.join("vendor"));
+    f.assert_admitted(&f.project.join("vendor/node_modules/react/index.js"), &dep);
+    f.assert_refused(&f.project.join("vendor/secret.txt"), &secret);
+}
+
+/// The target has to be a cache of the kind the link claims to be.
+#[cfg(not(feature = "no-jail"))]
+#[cfg(unix)]
+#[test]
+fn linked_marker_to_another_kind_of_cache_is_refused() {
+    let f = AdmissionFixture::new();
+    let krate = AdmissionFixture::file(f.base.join("disk/.cargo/registry/src/a/lib.rs"));
+    let planted = f.project.join("node_modules");
+    AdmissionFixture::link(&f.base.join("disk/.cargo/registry"), &planted);
+    f.assert_refused(&planted.join("src/a/lib.rs"), &krate);
+}
+
+/// `..` after a real marker, and a link inside a real cache, both leave it:
+/// refused, and the cache is not registered on the way either.
+#[cfg(not(feature = "no-jail"))]
+#[cfg(unix)]
+#[test]
+fn path_that_leaves_a_real_cache_admits_nothing() {
+    let f = AdmissionFixture::new();
+    let secret = AdmissionFixture::file(f.base.join("outside/secret.txt"));
+    let dep = AdmissionFixture::file(f.base.join("other/node_modules/react/index.js"));
+    let cache = f.base.join("other/node_modules");
+    AdmissionFixture::link(&f.base.join("outside"), &cache.join("planted"));
+    for asked in [
+        cache.join("../../outside/secret.txt"),
+        cache.join("planted/secret.txt"),
+    ] {
+        f.assert_refused(&asked, &secret);
+        assert!(
+            jail_path_with_roots(&dep, &f.project, &[]).is_err(),
+            "{} registered the cache",
+            asked.display()
+        );
+    }
+}
+
+/// A registered cache directory that is replaced by a link afterwards does not
+/// carry the admission over to the link's target.
+#[cfg(not(feature = "no-jail"))]
+#[cfg(unix)]
+#[test]
+fn cache_swapped_for_a_link_after_registration_does_not_open_the_target() {
+    let f = AdmissionFixture::new();
+    let secret = AdmissionFixture::file(f.base.join("outside/secret.txt"));
+    let cache = f.base.join("other/node_modules");
+    let dep = AdmissionFixture::file(cache.join("react/index.js"));
+    f.assert_admitted(&dep, &dep);
+
+    std::fs::remove_dir_all(&cache).unwrap();
+    AdmissionFixture::link(&f.base.join("outside"), &cache);
+    f.assert_refused(&cache.join("secret.txt"), &secret);
+}
+
+/// `node_modules` linked to another worktree's, and pnpm's links inside it.
+#[cfg(not(feature = "no-jail"))]
+#[cfg(unix)]
+#[test]
+fn node_modules_linked_to_another_worktree_stays_readable() {
+    let f = AdmissionFixture::new();
+    let main = f.base.join("main/node_modules");
+    let flat = AdmissionFixture::file(main.join("lodash/index.js"));
+    let stored = AdmissionFixture::file(main.join(".pnpm/react@18/node_modules/react/index.js"));
+    AdmissionFixture::link(
+        Path::new(".pnpm/react@18/node_modules/react"),
+        &main.join("react"),
+    );
+    let linked = f.project.join("node_modules");
+    AdmissionFixture::link(&main, &linked);
+    f.assert_admitted(&linked.join("lodash/index.js"), &flat);
+    f.assert_admitted(&linked.join("react/index.js"), &stored);
+}
+
+/// Global pnpm and yarn stores and virtualenvs, inside protected zones too.
+#[cfg(not(feature = "no-jail"))]
+#[cfg(unix)]
+#[test]
+fn global_stores_and_virtualenvs_stay_readable() {
+    let f = AdmissionFixture::new();
+    for store in [
+        "Library/pnpm/global/5/node_modules/a/index.js",
+        ".local/share/pnpm/global/5/node_modules/a/index.js",
+        ".config/yarn/global/node_modules/a/index.js",
+        ".cargo/registry/src/index/serde/lib.rs",
+        "go/pkg/mod/example.com/lib@v1/lib.go",
+    ] {
+        let file = AdmissionFixture::file(f.home.join(store));
+        f.assert_admitted(&file, &file);
+    }
+
+    // `.venv` linked to a shared environment, whose `lib64` links to `lib`.
+    let venv = f.home.join(".virtualenvs/app");
+    let module = AdmissionFixture::file(venv.join("lib/python3.12/site-packages/requests/api.py"));
+    AdmissionFixture::link(Path::new("lib"), &venv.join("lib64"));
+    AdmissionFixture::link(&venv, &f.project.join(".venv"));
+    for lib in ["lib", "lib64"] {
+        let asked = f
+            .project
+            .join(".venv")
+            .join(lib)
+            .join("python3.12/site-packages/requests/api.py");
+        f.assert_admitted(&asked, &module);
+    }
+}
+
+/// The user's own `~/.cargo` and `~/go` moved to another disk, also under
+/// another name.
+#[cfg(not(feature = "no-jail"))]
+#[cfg(unix)]
+#[test]
+fn home_caches_linked_to_another_disk_stay_readable() {
+    let f = AdmissionFixture::new();
+    let disk = f.base.join("disk");
+    for (link, target, inside) in [
+        (".cargo", "cargo", "registry/src/index/serde/lib.rs"),
+        ("go", "gopath", "pkg/mod/example.com/lib@v1/lib.go"),
+        (".rustup", ".rustup", "toolchains/stable/lib/core.rs"),
+    ] {
+        let real = AdmissionFixture::file(disk.join(target).join(inside));
+        AdmissionFixture::link(&disk.join(target), &f.home.join(link));
+        f.assert_admitted(&f.home.join(link).join(inside), &real);
+    }
+}
+
+/// Relocations that no longer look like a cache, or that lead into a protected
+/// zone, need the config key, and that key opens them.
+#[cfg(not(feature = "no-jail"))]
+#[cfg(unix)]
+#[test]
+fn unrecognizable_home_cache_needs_the_config_key_the_refusal_names() {
+    let f = AdmissionFixture::new();
+    let renamed = f.base.join("disk/m2repo");
+    let jar = AdmissionFixture::file(renamed.join("org/a.pom"));
+    AdmissionFixture::link(&renamed, &f.home.join(".m2/repository"));
+    let zoned = f.home.join(".private/nuget");
+    let nuspec = AdmissionFixture::file(zoned.join("packages/a.nuspec"));
+    AdmissionFixture::link(&zoned, &f.home.join(".nuget"));
+
+    for (asked, real, target) in [
+        (f.home.join(".m2/repository/org/a.pom"), &jar, renamed),
+        (
+            f.home.join(".nuget/packages/a.nuspec"),
+            &nuspec,
+            zoned.join("packages"),
+        ),
+    ] {
+        let refusal = f.assert_refused(&asked, real);
+        assert!(
+            refusal.contains(&format!("read_only_roots = [\"{}\"]", target.display())),
+            "{refusal}"
+        );
+        crate::test_env::set_var("LEAN_CTX_READ_ONLY_ROOTS", &target);
+        let opened = jail_path_auto_admitting(&asked, &f.project, &[]);
+        crate::test_env::remove_var("LEAN_CTX_READ_ONLY_ROOTS");
+        assert_eq!(&opened.expect("the named key opens it"), real);
+    }
+}
+
+/// Agent instruction roots take the same way in: moved by a dotfiles manager
+/// or into open home space they stay readable, a link to credentials, to the
+/// home directory or to a system directory opens nothing.
+#[cfg(not(feature = "no-jail"))]
+#[cfg(unix)]
+#[test]
+fn linked_agent_instruction_root_opens_only_a_plausible_target() {
+    let f = AdmissionFixture::new();
+    let dotfiles = f.home.join(".dotfiles/claude");
+    let skill = AdmissionFixture::file(dotfiles.join("skills/a/SKILL.md"));
+    AdmissionFixture::link(&dotfiles.join("skills"), &f.home.join(".claude/skills"));
+    f.assert_admitted(&f.home.join(".claude/skills/a/SKILL.md"), &skill);
+
+    let notes = AdmissionFixture::file(f.home.join("notes/agents.md"));
+    AdmissionFixture::link(&notes, &f.home.join(".claude/CLAUDE.md"));
+    f.assert_admitted(&f.home.join(".claude/CLAUDE.md"), &notes);
+
+    let key = AdmissionFixture::file(f.home.join(".ssh/config"));
+    let system = AdmissionFixture::file(f.base.join("etc/hosts"));
+    let loose = AdmissionFixture::file(f.home.join("loose.txt"));
+    let outputs = AdmissionFixture::file(f.home.join("papers/tax.txt"));
+    for (link, real) in [
+        (".codex/skills", &key),
+        (".claude/commands", &system),
+        (".claude/agents", &loose),
+        (".claude/projects/p/s/tool-results", &outputs),
+    ] {
+        let link = f.home.join(link);
+        AdmissionFixture::link(real.parent().unwrap(), &link);
+        let refusal = f.assert_refused(&link.join(real.file_name().unwrap()), real);
+        assert!(refusal.contains("read_only_roots"), "{refusal}");
+    }
+}
+
+/// macOS spells temp paths `/var/…` and resolves them to `/private/var/…`.
+#[cfg(not(feature = "no-jail"))]
+#[cfg(target_os = "macos")]
+#[test]
+fn cache_below_a_system_link_stays_readable() {
+    let f = AdmissionFixture::new();
+    let dep = AdmissionFixture::file(f.base.join("other/node_modules/react/index.js"));
+    let below = dep
+        .strip_prefix("/private")
+        .expect("macOS temp directories live below /private");
+    f.assert_admitted(&Path::new("/").join(below), &dep);
+}
+
+/// Windows separators: found as a cache, and the refusal names the key.
+#[test]
+fn windows_separators_are_recognized_as_cache_paths() {
+    let path = Path::new(r"C:\w\app\node_modules\react\index.js");
+    let (label, root) = detect_language_cache_root(path).expect("cache match");
+    assert_eq!(label, "Node modules");
+    assert_eq!(root, PathBuf::from("C:/w/app/node_modules"));
+    let hint = detected_cache_hint(path).expect("hint");
+    assert!(hint.contains("read_only_roots"), "{hint}");
 }

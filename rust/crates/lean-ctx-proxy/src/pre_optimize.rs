@@ -13,8 +13,9 @@ pub struct PreOptimizeResult {
     pub original_token_estimate: usize,
 }
 
-/// Classify the latest user request and trim sufficiently old, low-relevance
-/// message text before the main prompt optimizer runs.
+/// Classify the latest user request before the main prompt optimizer runs.
+/// Sufficiently old, low-relevance message text is shortened only where a
+/// recovery copy backs the cut (`truncate_message`).
 pub fn pre_optimize(body: &mut Value) -> Option<PreOptimizeResult> {
     let messages = body.get_mut("messages")?.as_array_mut()?;
     let last_user = messages
@@ -143,23 +144,25 @@ fn estimate_tokens(characters: usize) -> usize {
     characters.div_ceil(4)
 }
 
+/// Cut an old message to its first [`MAX_PRUNED_CHARS`] characters, followed
+/// by the stub of a recovery copy bound to the lineage of the text. Such a
+/// copy exists only under protection and only for text the Engine delivered;
+/// every other message stays whole. A cut without a way back would take
+/// instructions and results from the model without a sign.
 fn truncate_message(message: &mut Value) {
+    if !super::compress::protected() {
+        return;
+    }
     let Some(Value::String(content)) = message.get_mut("content") else {
         return;
     };
     let Some((byte_index, _)) = content.char_indices().nth(MAX_PRUNED_CHARS) else {
         return;
     };
-    // Under protection a cut needs a recovery copy bound to the lineage of
-    // the text. Host-authored turns have none, so they stay whole and the
-    // reason is counted; text the Engine delivered is cut with its stub.
-    if super::compress::protected() {
-        if let Some(cut) = super::compress::shorten_with_copy(content, &content[..byte_index]) {
-            *content = cut;
-        }
-        return;
+    // Host-authored turns have no lineage: the refusal is counted there.
+    if let Some(cut) = super::compress::shorten_with_copy(content, &content[..byte_index]) {
+        *content = cut;
     }
-    content.truncate(byte_index);
 }
 
 #[cfg(test)]
@@ -243,36 +246,25 @@ mod tests {
     }
 
     #[test]
-    fn prunes_old_low_relevance_messages_and_counts_tokens() {
+    fn old_messages_without_a_recovery_copy_stay_whole() {
         let _data = lean_ctx::core::data_dir::isolated_data_dir();
         let _community = lean_ctx::core::policy::runtime::TestPolicyOverride::set(None);
-        let old_content = "a".repeat(300);
-        let mut messages: Vec<Value> = (0..12)
-            .map(|_| json!({"role": "assistant", "content": old_content}))
+        let old_content = format!("{} Never delete the prod database.", "a".repeat(300));
+        let mut messages: Vec<Value> = ["user", "assistant", "tool", "developer"]
+            .into_iter()
+            .cycle()
+            .take(24)
+            .map(|role| json!({"role": role, "content": old_content}))
             .collect();
         messages.push(json!({"role": "user", "content": "What changed?"}));
         let mut body = json!({"messages": messages});
+        let before = body.clone();
 
         let result = pre_optimize(&mut body).unwrap();
 
-        assert_eq!(
-            body["messages"][0]["content"]
-                .as_str()
-                .unwrap()
-                .chars()
-                .count(),
-            200
-        );
-        assert_eq!(
-            body["messages"][4]["content"]
-                .as_str()
-                .unwrap()
-                .chars()
-                .count(),
-            300
-        );
-        assert!(result.tokens_pruned > 0);
-        assert!(result.original_token_estimate > result.tokens_pruned);
+        assert_eq!(body, before);
+        assert_eq!(result.tokens_pruned, 0);
+        assert!(result.original_token_estimate > 0);
     }
 
     #[test]
