@@ -345,6 +345,10 @@ jobs:
             wheel_platform: manylinux_2_35_x86_64
           - target: aarch64-unknown-linux-gnu
             os: ubuntu-22.04-arm
+            # v3.12.27: lost its runner twice in a row in the fat-LTO build,
+            # as aarch64-musl did for v3.12.12; see the "Add swap" step.
+            cargo_jobs: 1
+            swap_gb: 16
             wheel_distribution: thinkery-leanctx-engine
             wheel_platform: manylinux_2_35_aarch64
           - target: x86_64-unknown-linux-musl

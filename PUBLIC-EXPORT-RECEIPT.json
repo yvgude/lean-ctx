@@ -254,11 +254,11 @@
    "size": 9534
   },
   {
-   "blob": "27da690e2e0fd136e74f36639b0c4e14cfb1d78d",
+   "blob": "55323e4fd01d181ae94ca6a46dfb654bc1f60dda",
    "mode": "100644",
    "path": ".github/workflows/release.yml",
-   "sha256": "bccd8fde455019d0faff315dbc4031ade1c9caf9a656b07c8ffc70a5356d6a79",
-   "size": 95040
+   "sha256": "08e5805c951040d65a63d9adad010a54f4eb103664d07af4f67564d882024cee",
+   "size": 95240
   },
   {
    "blob": "75a4d6a3ea3e0e6bf69efff80c68bc5cca72e7b4",
@@ -1689,10 +1689,10 @@
    "size": 4024
   },
   {
-   "blob": "099cb3dc3e1dadfd4a46e7df603ddb76d7c248a6",
+   "blob": "ea8d9a739460287537dc3cfb85c7a3a9b85146ad",
    "mode": "100644",
    "path": "docs/contracts/delivery-evidence-v1.json",
-   "sha256": "6c90b23de6a5b5f8f531dc7c4113c5ffcf3d59c4c28df2428bea6c195e93a2dd",
+   "sha256": "cc92e4a846916ecf4f03ab3eea7a26cd07763f0e88a55a01fe1afaea754a4c3e",
    "size": 6734
   },
   {
@@ -40026,7 +40026,7 @@
  ],
  "manifest_sha256": "cedaf1c6e0f21e657920cddeadca9dfd0676134588e6dc958ef9238eea9dc745",
  "schema": 1,
- "source_commit": "cfa06619bee6e26a5409b587aa136d2ad1c085e1",
+ "source_commit": "7cc5a88ba44f96618288910998c88de5e93f90ba",
  "tool_sha256": "29603b240d892e177d53eb2d3d04fcb962b4793344532ae9083936c05f3ae6a5",
- "tree_sha256": "35264fddd0b3baae5e4f26e73a520221a8cab8e1da2afd3a53a9822a37c5b742"
+ "tree_sha256": "7145290500390e6470f7c27d19d2daa8e0724fbce55cc0e2cb13bd92c85becbf"
 }
