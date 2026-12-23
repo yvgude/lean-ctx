@@ -50,8 +50,11 @@ class ReleaseProbeSyncTest(unittest.TestCase):
         self.assertEqual(row["os"], "ubuntu-22.04-arm")
 
     def test_matrix_row_comes_from_release(self):
-        self.edit(self.mod.RELEASE, "            cargo_jobs: 1\n            swap_gb: 16",
-                  "            cargo_jobs: 2\n            swap_gb: 16")
+        # The gnu row has the same two settings: name the musl row by its wheel.
+        row = ("            cargo_jobs: {}\n            swap_gb: 16\n"
+               "            wheel_distribution: thinkery-leanctx-engine\n"
+               "            wheel_platform: musllinux_1_2_aarch64")
+        self.edit(self.mod.RELEASE, row.format(1), row.format(2))
         errors, row = self.mod.check(self.tmp)
         self.assertEqual(errors, [])
         self.assertEqual(row["cargo_jobs"], 2)
