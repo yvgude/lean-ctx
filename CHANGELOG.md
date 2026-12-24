@@ -6,6 +6,34 @@ Current positioning: [LeanCTX Engine — Context Gateway for AI Systems](docs/PO
 
 ## [Unreleased]
 
+## [3.12.28] — 2026-12-24
+
+### Fixed
+
+- **The semantic index builds on a GPU again.** 3.12.27 bounded the size of
+  one model run on the CPU only. With CUDA, up to 256 windows of a batch went
+  into one run, memory rose past the limit and the build stopped early. The
+  bound now holds on every device and for every use of the model. A build also
+  no longer stops for a memory peak that is already over: it frees memory and
+  measures again first. A build that stops or cannot start no longer reports
+  "done": it says so and names the reason or the command that resumes it.
+  (#2356)
+- **A search that ran out of time is not repeated from the cache.** The same
+  `ctx_search` call returned the incomplete answer again instead of scanning
+  the missing files, and `ctx_compose` did the same when its ranking or search
+  ran out of time. Incomplete answers are no longer cached. A repeated search
+  that returns only new matches now also says which files were left out.
+  (#2355)
+- **The shell gate names an unknown value as the reason.** `git archive
+  $(…)` was refused as a change to lean-ctx's own state. The refusal now says
+  that the check cannot work out the value, and to write it literally. What is
+  refused has not changed. (#2354)
+- **A project whose internal id looks like a card number can store knowledge
+  again.** With PII filtering on, such a project could save nothing. Project
+  redaction rules still apply to the id.
+- **The "Command too large" message of `ctx_shell` names `ctx_patch`** beside
+  the native editor, like the other messages about writing files.
+
 ## [3.12.27] — 2026-12-23
 
 ### Security

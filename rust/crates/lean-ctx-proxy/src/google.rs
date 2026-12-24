@@ -185,12 +185,10 @@ fn compress_in_pass(
                 for field in ["result", "content"] {
                     modified |= if in_old_region {
                         prune_string_field(response, field, kind)
-                    } else if live {
-                        super::compress::with_tool_command(command, || {
+                    } else {
+                        live && super::compress::with_tool_command(command, || {
                             compress_string_field(response, field, name.as_deref(), kind)
                         })
-                    } else {
-                        false
                     };
                 }
             }

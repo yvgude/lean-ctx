@@ -1,0 +1,14 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="320" viewBox="0 0 1280 320" role="img" aria-labelledby="t d">
+  <title id="t">Where LeanCTX sits</title>
+  <desc id="d">Your files, commands and sources pass through LeanCTX, which selects, controls, learns and proves, before they reach your AI tool and its model.</desc>
+  <g font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif">
+    <rect x="8" y="52" width="340" height="216" rx="16" fill="#18203a" stroke="#394562"/><text x="32" y="96" fill="#f2f3ff" font-size="21" font-weight="700">What AI reads</text><text x="32" y="136" fill="#b2bad1" font-size="18">Files and repositories</text><text x="32" y="166" fill="#b2bad1" font-size="18">Shell output</text><text x="32" y="196" fill="#b2bad1" font-size="18">Search results</text><text x="32" y="226" fill="#b2bad1" font-size="18">Issues, databases, web pages</text>
+    <path d="M360 160h44m-9-8 9 8-9 8" fill="none" stroke="#7693ff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+    <rect x="416" y="24" width="448" height="272" rx="20" fill="#18203a" stroke="#7693ff" stroke-width="2.5"/>
+    <text x="440" y="84" fill="#f2f3ff" font-size="25" font-weight="700">LeanCTX</text><text x="840" y="84" text-anchor="end" fill="#9bafff" font-size="17">on your machine</text>
+    <circle cx="450" cy="130" r="4" fill="#7693ff"/><text x="466" y="136" fill="#f2f3ff" font-size="18" font-weight="700">Select</text><text x="544" y="136" fill="#b2bad1" font-size="18">the context the task needs</text><circle cx="450" cy="164" r="4" fill="#7693ff"/><text x="466" y="170" fill="#f2f3ff" font-size="18" font-weight="700">Control</text><text x="544" y="170" fill="#b2bad1" font-size="18">what AI may read</text><circle cx="450" cy="198" r="4" fill="#7693ff"/><text x="466" y="204" fill="#f2f3ff" font-size="18" font-weight="700">Learn</text><text x="544" y="204" fill="#b2bad1" font-size="18">what past sessions found</text><circle cx="450" cy="232" r="4" fill="#7693ff"/><text x="466" y="238" fill="#f2f3ff" font-size="18" font-weight="700">Prove</text><text x="544" y="238" fill="#b2bad1" font-size="18">what was delivered</text>
+    <path d="M876 160h44m-9-8 9 8-9 8" fill="none" stroke="#7693ff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+    <rect x="932" y="52" width="340" height="216" rx="16" fill="#18203a" stroke="#394562"/><text x="956" y="96" fill="#f2f3ff" font-size="21" font-weight="700">Your AI tool</text><text x="956" y="136" fill="#b2bad1" font-size="18">Claude Code, Cursor, Codex</text><text x="956" y="166" fill="#b2bad1" font-size="18">or another MCP client</text><text x="956" y="196" fill="#b2bad1" font-size="18"></text><text x="956" y="226" fill="#b2bad1" font-size="18">Your agent. Your model.</text>
+  </g>
+</svg>

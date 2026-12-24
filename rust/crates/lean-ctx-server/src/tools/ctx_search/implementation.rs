@@ -51,6 +51,10 @@ pub struct SearchOutcome {
     /// Files the secret-path boundary kept out of the scan (the result names
     /// them). The `ctx_search` handler records the count once per call.
     pub secret_paths_withheld: usize,
+    /// The scan stopped at a budget (time or memory) before it had seen every
+    /// file: the same search may find more next time, so no cache may keep
+    /// this answer (GH #2355). A stop at `max_results` is not one: it repeats.
+    pub incomplete: bool,
 }
 
 impl SearchOutcome {
@@ -62,6 +66,7 @@ impl SearchOutcome {
             observed_tokens: 0,
             failed: true,
             secret_paths_withheld: 0,
+            incomplete: false,
         }
     }
 
@@ -73,6 +78,7 @@ impl SearchOutcome {
             observed_tokens: 0,
             failed: false,
             secret_paths_withheld: 0,
+            incomplete: false,
         }
     }
 
@@ -84,11 +90,17 @@ impl SearchOutcome {
             observed_tokens,
             failed: false,
             secret_paths_withheld: 0,
+            incomplete: false,
         }
     }
 
     fn withholding(mut self, secret_paths: usize) -> Self {
         self.secret_paths_withheld = secret_paths;
+        self
+    }
+
+    fn stopped_early(mut self, incomplete: bool) -> Self {
+        self.incomplete = incomplete;
         self
     }
 }
@@ -682,6 +694,11 @@ fn search_compiled_pattern(
         });
     }
 
+    let incomplete = deadline_hit || budget_hit;
+    if incomplete && let Some(call) = lean_ctx::core::context_admission::capture::current() {
+        call.mark_incomplete();
+    }
+
     let files_covered = files_searched.saturating_add(index_pruned);
     // Without an index, large files after the stopping point stay unknown.
     let at_least = if deadline_hit && !used_index {
@@ -729,7 +746,9 @@ fn search_compiled_pattern(
         if budget_hit {
             msg.push_str(&budget_note(files_covered));
         }
-        return SearchOutcome::without_matches(msg).withholding(skipped_boundary_files.len());
+        return SearchOutcome::without_matches(msg)
+            .withholding(skipped_boundary_files.len())
+            .stopped_early(incomplete);
     }
 
     // Prefix-cache-friendly: structural file list before per-query match content
@@ -776,57 +795,63 @@ fn search_compiled_pattern(
     // lines, and never the `handle=` form the legend advertised (0 of 244
     // tagged results, 2026-11-01); it cost ~30 tokens per run.
     result.push_str(&matches.join("\n"));
+    // What the scan left out. A delta answer carries it too: without it, a
+    // stopped search read as a complete one.
+    let mut notes = String::new();
     if files_withheld > 0 {
-        result.push_str(&format!(
+        notes.push_str(&format!(
             "\n({files_withheld} sources withheld under policy)"
         ));
     }
 
     if files_skipped_size > 0 {
-        result.push_str(&format!(
+        notes.push_str(&format!(
             "\n({at_least}{files_skipped_size} files >512KB skipped: {})",
             name_skipped(&skipped_size_files, files_skipped_size)
         ));
     }
     if files_skipped_encoding > 0 {
-        result.push_str(&format!(
+        notes.push_str(&format!(
             "\n({files_skipped_encoding} files skipped: binary/encoding)"
         ));
     }
     if let Some(note) = format_boundary_skips(&skipped_boundary_files, true) {
-        result.push_str(&note);
+        notes.push_str(&note);
     }
     if files_skipped_special > 0 {
-        result.push_str(&format!(
+        notes.push_str(&format!(
             "\n({files_skipped_special} special files skipped: not regular files)"
         ));
     }
     if deadline_hit {
-        result.push_str(&format!(
+        notes.push_str(&format!(
             "\n(search stopped after the {}s budget — {files_covered} files scanned; \
              refine the pattern or scope with path= for full coverage)",
             search_deadline().map_or(0, |d| d.as_secs())
         ));
     }
     if budget_hit {
-        result.push('\n');
-        result.push_str(budget_note(files_covered).trim_start());
+        notes.push('\n');
+        notes.push_str(budget_note(files_covered).trim_start());
     }
     // #1625: the cap stopping the scan is the same class of event as the
     // deadline above, and it was silent. A caller auditing a codebase read
     // "10 matches in 1 files (scanned 1)" as an exhaustive answer when the
     // scan had in fact stopped after the first file of 32.
     if cap_hit {
-        result.push_str(&format!(
+        notes.push_str(&format!(
             "\n(stopped at max_results={max_results}: {files_covered} of {files_in_scope} \
              files scanned; counts are a floor, not a total)"
         ));
     }
 
     if let Some(delta) = lean_ctx::core::search_delta::compute_delta(pattern, &matches) {
-        return SearchOutcome::from_observed(delta, raw_tokens_accum)
-            .withholding(skipped_boundary_files.len());
+        let text = format!("{}{notes}", delta.trim_end_matches('\n'));
+        return SearchOutcome::from_observed(text, raw_tokens_accum)
+            .withholding(skipped_boundary_files.len())
+            .stopped_early(incomplete);
     }
+    result.push_str(&notes);
 
     if symbol_map::substitution_enabled() {
         let exts = extract_extensions(include);
@@ -848,7 +873,9 @@ fn search_compiled_pattern(
         }
     }
 
-    SearchOutcome::from_observed(result, raw_tokens_accum).withholding(skipped_boundary_files.len())
+    SearchOutcome::from_observed(result, raw_tokens_accum)
+        .withholding(skipped_boundary_files.len())
+        .stopped_early(incomplete)
 }
 
 /// `a.log, b.log, +3 more` — the size-skipped files by name (#1917), so a

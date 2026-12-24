@@ -616,7 +616,13 @@ impl McpTool for CtxComposeTool {
                         let (text, sent) = tokio::task::block_in_place(|| {
                             crate::tools::ctx_compose::handle(&task, &path, ctx.crp_mode)
                         });
-                        if cache_enabled && source_revision.is_some() && !text.starts_with("ERROR")
+                        // A stopped ranking or search is composed anew (GH #2355).
+                        let complete = lean_ctx::core::context_admission::capture::current()
+                            .is_none_or(|call| !call.is_incomplete());
+                        if cache_enabled
+                            && complete
+                            && source_revision.is_some()
+                            && !text.starts_with("ERROR")
                         {
                             pending_cache = Some((
                                 cache_task,
@@ -911,5 +917,52 @@ mod tests {
                 vec!["helpers/allowed.rs"]
             );
         });
+    }
+
+    /// GH #2355, in compose: an answer whose ranking or search ran out of time
+    /// came back from the cache on every later call.
+    #[test]
+    fn an_answer_that_ran_out_of_time_is_not_served_again() {
+        use lean_ctx::core::context_admission::capture::{ADMISSIONS, AdmissionCapture};
+        let _policy = lean_ctx::core::policy::runtime::TestPolicyOverride::set(None);
+        let _env = lean_ctx::core::data_dir::isolated_data_dir();
+        let directory = tempfile::tempdir().unwrap();
+        for i in 0..40 {
+            let file = directory.path().join(format!("m{i:02}.txt"));
+            std::fs::write(file, "hello world\n".repeat(3_000)).unwrap();
+        }
+        std::fs::write(directory.path().join("z.rs"), "fn find_me_2355() {}\n").unwrap();
+        let root = lean_ctx::core::pathutil::safe_canonicalize_or_self(directory.path());
+        let ctx = ToolContext {
+            project_root: root.to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        let args = json!({ "task": "where is find_me_2355 defined" });
+        let runtime = tokio::runtime::Builder::new_multi_thread().build().unwrap();
+        let compose = || {
+            let call = || CtxComposeTool.handle(args.as_object().unwrap(), &ctx);
+            ADMISSIONS
+                .sync_scope(Some(AdmissionCapture::new()), || {
+                    lean_ctx::core::policy::runtime::in_project(root.clone(), call)
+                })
+                .unwrap()
+                .text
+        };
+        let _runtime = runtime.enter();
+
+        let limits = ["LEAN_CTX_COMPOSE_BUDGET_MS", "LEAN_CTX_SEARCH_DEADLINE_MS"];
+        for limit in limits {
+            lean_ctx::test_env::set_var(limit, "1");
+        }
+        let stopped = compose();
+        lean_ctx::test_env::set_var(limits[0], "60000");
+        lean_ctx::test_env::remove_var(limits[1]);
+        let complete = compose();
+        lean_ctx::test_env::remove_var(limits[0]);
+
+        let cut = |text: &str| text.contains("deferred") || text.contains("time budget");
+        assert!(cut(&stopped), "{stopped}");
+        assert!(!cut(&complete), "{complete}");
+        assert!(complete.contains("z.rs"), "{complete}");
     }
 }

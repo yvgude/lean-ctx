@@ -225,7 +225,7 @@ pub fn settle_touched_files(idx: &mut EmbeddingIndex, root: &Path, bm25: &BM25In
 }
 
 fn stop_requested() -> bool {
-    crate::core::interrupt::is_cancelled() || crate::core::memory_guard::abort_requested()
+    crate::core::interrupt::is_cancelled() || crate::core::memory_guard::abort_after_reclaim()
 }
 
 /// Embedded chunks on their way into the index, whole files at a time.

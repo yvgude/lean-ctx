@@ -109,9 +109,9 @@ pub(crate) fn cmd_index(args: &[String]) {
             wait_semantic_progress(&project_root);
             let sem = lean_ctx::core::index_orchestrator::semantic_summary(&project_root);
             match sem.state {
-                "ready" => eprintln!("  semantic index ready"),
+                "ready" if sem.note.is_none() => eprintln!("  semantic index ready"),
                 "failed" => eprintln!(
-                    "  semantic index failed: {}",
+                    "  semantic index failed: {}\n  files saved so far are kept — run `lean-ctx index build-semantic` to resume",
                     sem.last_error.unwrap_or_else(|| String::from("unknown"))
                 ),
                 _ => {
@@ -180,9 +180,9 @@ pub(crate) fn cmd_index(args: &[String]) {
             let sem = lean_ctx::core::index_orchestrator::semantic_summary(&project_root);
             let exit_code = semantic_build_exit_code(sem.state, sem.last_error.as_deref());
             match sem.state {
-                "ready" => eprintln!("semantic index ready"),
+                "ready" if sem.note.is_none() => eprintln!("semantic index ready"),
                 "failed" => eprintln!(
-                    "semantic index failed: {}\n  finished files are kept — re-run `lean-ctx index build-semantic` to resume",
+                    "semantic index failed: {}\n  files saved so far are kept — re-run `lean-ctx index build-semantic` to resume",
                     sem.last_error.unwrap_or_else(|| String::from("unknown"))
                 ),
                 _ => {
@@ -309,7 +309,13 @@ fn wait_semantic_progress(project_root: &str) {
     loop {
         if handle.is_finished() {
             let _ = handle.join();
-            progress.finish("semantic done");
+            let sem = lean_ctx::core::index_orchestrator::semantic_summary(project_root);
+            // A note says why nothing was built (disabled, no model, built elsewhere).
+            progress.finish(match sem.state {
+                "ready" if sem.note.is_none() => "semantic done",
+                "failed" => "semantic stopped",
+                _ => "semantic not built",
+            });
             return;
         }
         let view = lean_ctx::core::index_orchestrator::progress_view(project_root);

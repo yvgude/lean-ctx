@@ -457,6 +457,9 @@ pub struct AdmissionCapture {
     /// An admission of this call was decided under other gateway rules than
     /// the call's snapshot.
     diverged: std::sync::atomic::AtomicBool,
+    /// A tool stopped at a budget before it had seen all its sources: the
+    /// same call may answer more next time, so its result is not reusable.
+    incomplete: std::sync::atomic::AtomicBool,
     sources: Mutex<SourceNotes>,
     /// Name and version of the policy pack an egress admission resolved.
     pack: Mutex<Option<(String, String)>>,
@@ -499,6 +502,7 @@ impl Default for AdmissionCapture {
             task: Mutex::new(None),
             snapshot: None,
             diverged: std::sync::atomic::AtomicBool::new(false),
+            incomplete: std::sync::atomic::AtomicBool::new(false),
             sources: Mutex::new(SourceNotes::default()),
             pack: Mutex::new(None),
             org_policy: Mutex::new(None),
@@ -523,6 +527,17 @@ impl AdmissionCapture {
     /// The call's policy snapshot, when this capture was opened for a call.
     pub fn snapshot(&self) -> Option<&CallSnapshot> {
         self.snapshot.as_ref()
+    }
+
+    /// This call's answer covers only part of its sources (GH #2355).
+    pub fn mark_incomplete(&self) {
+        self.incomplete
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Whether a tool of this call stopped before it had seen all its sources.
+    pub fn is_incomplete(&self) -> bool {
+        self.incomplete.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// The shell tool classified this call's command output (pz21 §1.8):
@@ -903,6 +918,9 @@ impl AdmissionCapture {
     /// `MAX_DECISIONS` rule holds for the union), counted-only ones into the
     /// overflow totals. Policy binding and task of `self` are kept.
     pub(super) fn absorb(&self, earlier: &Self) {
+        if earlier.is_incomplete() {
+            self.mark_incomplete();
+        }
         if let Some((name, version)) = earlier.pack()
             && self.pack().is_none()
         {

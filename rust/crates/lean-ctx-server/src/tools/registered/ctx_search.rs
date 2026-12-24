@@ -732,6 +732,7 @@ fn cached_or_search(
             failed: false,
             // The stub delivers no scan: the first delivery recorded it.
             secret_paths_withheld: 0,
+            incomplete: false,
         };
     }
 
@@ -747,7 +748,9 @@ fn cached_or_search(
         exclude,
         exclude_pattern,
     );
+    // A scan that stopped early is no answer to hand out again (GH #2355).
     if !outcome.failed
+        && !outcome.incomplete
         && let Some(builder) = builder
     {
         lean_ctx::core::ocla::cache_delivery::record(
@@ -870,6 +873,56 @@ mod cache_delivery_tests {
         .unwrap();
         assert!(updated.text.contains("cache_delivery_probe_updated"));
         assert!(!updated.text.contains("[cross-agent cache"));
+    }
+
+    /// GH #2355: the answer of a scan that stopped at the time budget came
+    /// back from the caches, so a second call never reached the missing files.
+    #[test]
+    fn a_search_that_ran_out_of_time_is_not_served_again() {
+        use lean_ctx::core::context_admission::capture::{ADMISSIONS, AdmissionCapture};
+        let _policy = lean_ctx::core::policy::runtime::TestPolicyOverride::set(None);
+        let _env = lean_ctx::core::data_dir::test_env_lock();
+        let directory = tempfile::tempdir().unwrap();
+        for i in 0..40 {
+            let file = directory.path().join(format!("m{i:02}.txt"));
+            std::fs::write(file, "hello world\n".repeat(3_000)).unwrap();
+        }
+        std::fs::write(directory.path().join("z.txt"), "FINDME_2355\n").unwrap();
+        let root = lean_ctx::core::pathutil::safe_canonicalize_or_self(directory.path());
+        let path = root.to_string_lossy();
+        // The answer, and whether the response cache may keep it. The files
+        // belong to the call's project: a foreign source is never reusable.
+        let search = || {
+            let call = || {
+                let crp = crate::tools::CrpMode::Off;
+                let out = search_single(
+                    "F[A-Z]+_23.5",
+                    &path,
+                    None,
+                    20,
+                    crp,
+                    true,
+                    true,
+                    false,
+                    None,
+                    None,
+                );
+                (out.unwrap().text, crate::server::reusable_output())
+            };
+            ADMISSIONS.sync_scope(Some(AdmissionCapture::new()), || {
+                lean_ctx::core::policy::runtime::in_project(root.clone(), call)
+            })
+        };
+
+        lean_ctx::test_env::set_var("LEAN_CTX_SEARCH_DEADLINE_MS", "1");
+        let (stopped, reusable) = search();
+        lean_ctx::test_env::remove_var("LEAN_CTX_SEARCH_DEADLINE_MS");
+        assert!(stopped.contains("stopped at the time budget"), "{stopped}");
+        assert!(!reusable);
+
+        let (complete, reusable) = search();
+        assert!(complete.contains("z.txt"), "{complete}");
+        assert!(reusable);
     }
 }
 

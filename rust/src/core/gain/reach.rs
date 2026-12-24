@@ -43,7 +43,7 @@ pub fn reach_view(counts: ReachCounts) -> ReachView {
         native_passthrough_calls: counts.native_passthrough_calls,
         observed_calls,
         routed_pct_of_observed: (observed_calls > 0)
-            .then(|| counts.routed_calls as f64 * 100.0 / observed_calls as f64),
+            .then_some(counts.routed_calls as f64 * 100.0 / observed_calls as f64),
         unobserved_native_calls: Unobserved::Unknown,
     }
 }

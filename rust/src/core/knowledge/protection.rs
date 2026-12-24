@@ -7,6 +7,7 @@ use super::{
     ConsolidatedInsight, KnowledgeFact, ProjectKnowledge, ProjectPattern, WithheldKnowledge,
 };
 use crate::core::context_admission::stores::StoreAdmission;
+use crate::core::policy::content::EngineIdentity;
 use crate::core::policy::{diagnostics, runtime};
 
 #[cfg(test)]
@@ -121,11 +122,25 @@ impl KnowledgeAdmission {
         let Some(id) = crate::core::session::parse_engine_session_id(text) else {
             return self.exact_text(text);
         };
+        self.exact_engine_identity(id.into())
+    }
+
+    /// The hash that names this store on disk. Anything but the exact form the
+    /// Engine writes is judged as ordinary text.
+    fn exact_project_hash(&self, text: &str) -> bool {
+        match crate::core::project_hash::parse_project_hash(text) {
+            Some(hash) => self.exact_engine_identity(EngineIdentity::Project(hash)),
+            None => self.exact_text(text),
+        }
+    }
+
+    fn exact_engine_identity(&self, id: EngineIdentity<'_>) -> bool {
+        let text = id.as_str();
         let project_allows = self.project.as_deref().is_none_or(|policy| {
             crate::core::policy::content::protect_engine_identity_with_active(id, policy)
                 .is_ok_and(|admitted| admitted.as_ref() == text)
         });
-        project_allows && self.gateway.admit_engine_session_id(id).as_deref() == Some(text)
+        project_allows && self.gateway.admit_engine_identity(id).as_deref() == Some(text)
     }
 
     fn exact_record_value(
@@ -297,7 +312,9 @@ impl KnowledgeAdmission {
     }
 
     pub(crate) fn view(&self, knowledge: &ProjectKnowledge) -> Result<ProjectKnowledge, String> {
-        if !self.exact_text(&knowledge.project_root) || !self.exact_text(&knowledge.project_hash) {
+        if !self.exact_text(&knowledge.project_root)
+            || !self.exact_project_hash(&knowledge.project_hash)
+        {
             return Err("knowledge storage identity is withheld by current policy".into());
         }
         let mut result = knowledge.clone();
@@ -360,7 +377,7 @@ impl KnowledgeAdmission {
         if !self.exact_text(&knowledge.project_root) {
             return Some("project_root");
         }
-        if !self.exact_text(&knowledge.project_hash) {
+        if !self.exact_project_hash(&knowledge.project_hash) {
             return Some("project_hash");
         }
         if !knowledge

@@ -12,19 +12,34 @@
 
 use rayon::prelude::*;
 
-use super::{EmbeddingEngine, TokenizerKind, pooling, tokenize};
+use super::{EmbeddingEngine, TokenizedInput, TokenizerKind, pooling, tokenize};
 
 /// Windows embedded per document. In LeanCTX's own sources about 0.3 % of the
 /// functions need more at 256 tokens.
 pub const MAX_WINDOWS: usize = 8;
 
-/// Tokens in one model run on the CPU. Activations grow with batch size times
-/// length: 45 full windows of 256 tokens took MiniLM to 2.1 GB and the memory
-/// guard stopped the build; 16 stay near 0.7 GB at the same speed.
+/// Tokens in one model run. Activations grow with batch size times length: 45
+/// full windows of 256 tokens took MiniLM to 2.1 GB and the memory guard
+/// stopped the build; 16 stay near 0.7 GB at the same speed. A GPU gets no more:
+/// ONNX Runtime can still run there on the host, and an unbounded run of 256
+/// windows took it to 10.8 GB (GH #2356).
 const MAX_BATCH_TOKENS: usize = 4096;
 /// Bytes one token of a batch takes per embedding dimension, measured with
 /// MiniLM (about 200 KB per token at 384 dimensions).
 const BYTES_PER_TOKEN_AND_DIMENSION: u64 = 512;
+
+/// Only a static model, which looks vectors up instead of running a graph, may
+/// take a batch of any size. The device is no exception (GH #2356).
+fn token_bound(static_model: bool, dimensions: usize) -> usize {
+    if static_model {
+        return usize::MAX;
+    }
+    crate::core::memory_guard::adaptive_batch_size(
+        1,
+        MAX_BATCH_TOKENS,
+        BYTES_PER_TOKEN_AND_DIMENSION.saturating_mul(dimensions as u64),
+    )
+}
 
 /// A part of a document and its number of tokens (its pooling weight).
 type Window<'a> = (&'a str, usize);
@@ -45,7 +60,8 @@ impl EmbeddingEngine {
         let mut vectors = Vec::with_capacity(parts.len());
         let mut rest = parts.as_slice();
         while !rest.is_empty() {
-            let (batch, later) = rest.split_at(batch_len(rest, self.batch_tokens()));
+            let lengths = rest.iter().map(|&(_, tokens)| tokens);
+            let (batch, later) = rest.split_at(batch_len(lengths, self.batch_tokens()));
             let texts: Vec<&str> = batch.iter().map(|(part, _)| *part).collect();
             vectors.extend(self.embed_batch(&texts)?);
             rest = later;
@@ -57,16 +73,24 @@ impl EmbeddingEngine {
             .collect())
     }
 
+    /// Embed `inputs` in runs of a bounded padded size. The number of texts
+    /// says little about memory, so every caller of the model is bounded here,
+    /// on every device (GH #2356).
+    pub(super) fn run_bounded(&self, inputs: &[TokenizedInput]) -> anyhow::Result<Vec<Vec<f32>>> {
+        let mut vectors = Vec::with_capacity(inputs.len());
+        let mut rest = inputs;
+        while !rest.is_empty() {
+            let lengths = rest.iter().map(|input| input.input_ids.len());
+            let (run, later) = rest.split_at(batch_len(lengths, self.batch_tokens()));
+            vectors.extend(self.run_inference_batch(run)?);
+            rest = later;
+        }
+        Ok(vectors)
+    }
+
     /// Tokens to hand to the model at once, fewer when memory is short.
     fn batch_tokens(&self) -> usize {
-        if self.static_model().is_some() || crate::core::ort_execution_providers::gpu_active() {
-            return usize::MAX;
-        }
-        crate::core::memory_guard::adaptive_batch_size(
-            1,
-            MAX_BATCH_TOKENS,
-            BYTES_PER_TOKEN_AND_DIMENSION.saturating_mul(self.dimensions as u64),
-        )
+        token_bound(self.static_model().is_some(), self.dimensions)
     }
 
     /// Tokens of the window left for the document itself.
@@ -92,14 +116,14 @@ impl EmbeddingEngine {
     }
 }
 
-/// How many of the first `windows` fit `max_tokens`, padded to the longest of
-/// them as the model gets them; at least one.
-fn batch_len(windows: &[Window<'_>], max_tokens: usize) -> usize {
+/// How many of the first inputs, given by their `lengths` in tokens, fit
+/// `max_tokens`, padded to the longest of them as the model gets them; at
+/// least one.
+fn batch_len(lengths: impl Iterator<Item = usize>, max_tokens: usize) -> usize {
     let mut longest = 0;
-    windows
-        .iter()
+    lengths
         .enumerate()
-        .take_while(|(i, (_, tokens))| {
+        .take_while(|(i, tokens)| {
             longest = longest.max(*tokens);
             *i == 0 || longest.saturating_mul(i + 1) <= max_tokens
         })
@@ -226,11 +250,13 @@ mod tests {
 
     #[test]
     fn a_batch_is_bounded_by_its_padded_size() {
-        let full = [("x", 254); 45];
-        assert_eq!(batch_len(&full, MAX_BATCH_TOKENS), 16);
-        assert_eq!(batch_len(&full, 1), 1);
+        let full = |count| std::iter::repeat_n(256, count);
+        assert_eq!(batch_len(full(45), MAX_BATCH_TOKENS), 16);
+        assert_eq!(batch_len(full(45), 1), 1);
+        // GH #2356: 256 full windows went into one run on a GPU build.
+        assert!(batch_len(full(256), token_bound(false, 384)) <= 16);
         // Padding counts: one long window among short ones widens them all.
-        assert_eq!(batch_len(&[("x", 10), ("y", 10), ("z", 100)], 250), 2);
+        assert_eq!(batch_len([10, 10, 100].into_iter(), 250), 2);
     }
 
     #[test]

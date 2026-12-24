@@ -369,7 +369,7 @@ fn admit_engine_session_id(store: &StoreAdmission, id: EngineSessionId<'_>) -> O
     if project_output.as_ref() != text {
         return None;
     }
-    store.admit_engine_session_id(id)
+    store.admit_engine_identity(id.into())
 }
 
 fn admit_for_delivery(store: &StoreAdmission, text: &str, path: Option<&Path>) -> Option<String> {

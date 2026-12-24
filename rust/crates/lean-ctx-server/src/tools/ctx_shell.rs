@@ -109,7 +109,8 @@ pub(crate) fn validate_command_in_cwd(
     if command.len() > MAX_COMMAND_BYTES {
         return Some(format!(
             "ERROR: Command too large ({} bytes, limit {}). \
-             If you're writing file content, use the native Write/Edit tool instead. \
+             If you're writing file content, use ctx_patch (op=create for a new file) \
+             or the native Write/Edit tool instead. \
              ctx_shell is for reading command output only (git, cargo, npm, etc.).",
             command.len(),
             MAX_COMMAND_BYTES

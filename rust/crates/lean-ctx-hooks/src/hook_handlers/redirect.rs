@@ -107,45 +107,6 @@ fn decide(v: &serde_json::Value) -> String {
     produce_redirect_output(classify_redirect(&tool_name), tool_args.as_ref())
 }
 
-#[cfg(test)]
-mod secret_gate_tests {
-    use super::*;
-    use serde_json::json;
-
-    /// A Claude Code PreToolUse payload for a native Read of `.env` is denied in
-    /// Claude's own shape — with the Read redirect off (the Claude default) and
-    /// on the shadow surface, where every native call used to pass untouched.
-    #[test]
-    fn native_read_of_env_is_denied_before_any_passthrough() {
-        let _iso = lean_ctx::core::data_dir::isolated_data_dir();
-        lean_ctx::test_env::remove_var("LEAN_CTX_IO_BOUNDARY_MODE");
-        let coder = lean_ctx::core::roles::load_role("coder").expect("builtin coder role");
-        let payload = json!({
-            "hook_event_name": "PreToolUse",
-            "transcript_path": "/tmp/t.jsonl",
-            "tool_name": "Read",
-            "tool_input": { "file_path": "/p/.env" }
-        });
-        for surface in [None, Some("shadow")] {
-            if let Some(s) = surface {
-                lean_ctx::test_env::set_var("LEAN_CTX_TOOL_SURFACE", s);
-            }
-            let out =
-                lean_ctx::core::roles::with_test_active_role(coder.clone(), || decide(&payload));
-            lean_ctx::test_env::remove_var("LEAN_CTX_TOOL_SURFACE");
-            let v: serde_json::Value = serde_json::from_str(&out).expect("json verdict");
-            assert_eq!(
-                v["hookSpecificOutput"]["permissionDecision"], "deny",
-                "{surface:?}: {out}"
-            );
-            assert!(
-                v.get("decision").is_none(),
-                "Claude rejects a top-level decision: {out}"
-            );
-        }
-    }
-}
-
 /// Build the redirect stdout for a classified tool call. Returns the full hook
 /// response (redirect or neutral pass-through) so `handle_redirect` can route it
 /// through the double-fire dedup before printing exactly once.
@@ -814,4 +775,43 @@ pub(super) fn warm_daemon_cache(path: &str) {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn();
+}
+
+#[cfg(test)]
+mod secret_gate_tests {
+    use super::*;
+    use serde_json::json;
+
+    /// A Claude Code PreToolUse payload for a native Read of `.env` is denied in
+    /// Claude's own shape — with the Read redirect off (the Claude default) and
+    /// on the shadow surface, where every native call used to pass untouched.
+    #[test]
+    fn native_read_of_env_is_denied_before_any_passthrough() {
+        let _iso = lean_ctx::core::data_dir::isolated_data_dir();
+        lean_ctx::test_env::remove_var("LEAN_CTX_IO_BOUNDARY_MODE");
+        let coder = lean_ctx::core::roles::load_role("coder").expect("builtin coder role");
+        let payload = json!({
+            "hook_event_name": "PreToolUse",
+            "transcript_path": "/tmp/t.jsonl",
+            "tool_name": "Read",
+            "tool_input": { "file_path": "/p/.env" }
+        });
+        for surface in [None, Some("shadow")] {
+            if let Some(s) = surface {
+                lean_ctx::test_env::set_var("LEAN_CTX_TOOL_SURFACE", s);
+            }
+            let out =
+                lean_ctx::core::roles::with_test_active_role(coder.clone(), || decide(&payload));
+            lean_ctx::test_env::remove_var("LEAN_CTX_TOOL_SURFACE");
+            let v: serde_json::Value = serde_json::from_str(&out).expect("json verdict");
+            assert_eq!(
+                v["hookSpecificOutput"]["permissionDecision"], "deny",
+                "{surface:?}: {out}"
+            );
+            assert!(
+                v.get("decision").is_none(),
+                "Claude rejects a top-level decision: {out}"
+            );
+        }
+    }
 }

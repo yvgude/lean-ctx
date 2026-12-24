@@ -64,6 +64,8 @@ use rmcp::service::{RequestContext, RoleServer};
 use crate::tools::{CrpMode, LeanCtxServer};
 mod call_tool;
 pub(crate) use call_tool::SessionSwitch;
+#[cfg(test)]
+pub(crate) use call_tool::reusable_output;
 mod post_dispatch;
 mod post_process;
 mod server_handler;

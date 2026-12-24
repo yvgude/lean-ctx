@@ -230,6 +230,7 @@ fn ranked_files_with_slots(
         return "ERR: source search is not authorized".into();
     }
     let Ok(slot) = slots.try_acquire() else {
+        mark_incomplete();
         return "(local BM25 ranking busy: retry after active requests finish. Other sections are independently admitted.)".into();
     };
     let (tx, rx) = mpsc::channel::<String>();
@@ -269,9 +270,18 @@ fn ranked_files_with_slots(
         let _ = tx.send(ranked);
     });
 
-    match rx.recv_timeout(semantic_budget()) {
-        Ok(ranked) => ranked.trim().to_string(),
-        Err(_) => deferred_ranking_note().to_string(),
+    if let Ok(ranked) = rx.recv_timeout(semantic_budget()) {
+        ranked.trim().to_string()
+    } else {
+        mark_incomplete();
+        deferred_ranking_note().to_string()
+    }
+}
+
+/// An answer without its ranking is no answer to hand out again (GH #2355).
+fn mark_incomplete() {
+    if let Some(call) = lean_ctx::core::context_admission::capture::current() {
+        call.mark_incomplete();
     }
 }
 

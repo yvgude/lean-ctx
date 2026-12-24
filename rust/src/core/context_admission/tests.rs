@@ -1208,7 +1208,7 @@ fn the_typed_engine_id_exception_is_confined_to_the_id_and_to_pii() {
         "generic admission masks or refuses what the detector flags"
     );
     assert_eq!(
-        store.admit_engine_session_id(id).as_deref(),
+        store.admit_engine_identity(id.into()).as_deref(),
         Some(ENGINE_ID),
         "the typed path hands the parsed id out unchanged"
     );
@@ -1228,7 +1228,7 @@ fn the_typed_engine_id_exception_is_confined_to_the_id_and_to_pii() {
     let secret =
         stores::StoreAdmission::with_policy(with_semantic(policy(), engine_id_is_a_secret));
     assert_eq!(
-        secret.admit_engine_session_id(id),
+        secret.admit_engine_identity(id.into()),
         None,
         "only PII is skipped: any other finding on the id refuses it"
     );

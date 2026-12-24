@@ -35,6 +35,14 @@ impl EngineInvocationIdV1 {
     }
 }
 
+impl std::str::FromStr for EngineInvocationIdV1 {
+    type Err = ValidationError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::new(value)
+    }
+}
+
 impl TryFrom<String> for EngineInvocationIdV1 {
     type Error = ValidationError;
 

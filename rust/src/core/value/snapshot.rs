@@ -65,7 +65,8 @@ impl ValueSnapshot {
 
     /// Share of tool input kept out of context, in percent (derived).
     pub fn saved_pct(&self) -> Option<f64> {
-        (self.tokens_input > 0).then(|| self.tokens_saved as f64 * 100.0 / self.tokens_input as f64)
+        (self.tokens_input > 0)
+            .then_some(self.tokens_saved as f64 * 100.0 / self.tokens_input as f64)
     }
 
     /// True when the snapshot was updated within `max_age`. Display channels

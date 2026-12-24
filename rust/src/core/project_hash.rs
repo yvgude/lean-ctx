@@ -32,6 +32,23 @@ pub fn hash_project_root(root: &str) -> String {
     format!("{:016x}", hasher.finish())
 }
 
+/// A project hash in the form this module writes: 16 lowercase hex digits.
+/// Policy code treats it as metadata, not as text a detector may misread: a
+/// hash of digits only can look like a card number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ProjectHash<'a>(&'a str);
+
+impl<'a> ProjectHash<'a> {
+    pub(crate) fn as_str(self) -> &'a str {
+        self.0
+    }
+}
+
+pub(crate) fn parse_project_hash(hash: &str) -> Option<ProjectHash<'_>> {
+    (hash.len() == 16 && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+        .then_some(ProjectHash(hash))
+}
+
 /// Legacy path-only hash used before v3.3.2.
 /// Kept for auto-migration from old knowledge directories.
 pub(crate) fn hash_path_only(root: &str) -> String {
