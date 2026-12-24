@@ -187,8 +187,10 @@ fn gh2354_unknown_value_is_named_as_the_reason() {
     let err = gate_in(home(), cmd, ALLOWLIST).expect_err("blocked");
     assert!(!err.contains("changes lean-ctx's own state"), "{err}");
 
+    // With `/`: a POSIX shell (Git Bash on Windows) reads `\` as an escape.
     let state = home().join(".local/share/lean-ctx");
-    let cmd = format!("rm -rf {} $(echo x)", state.display());
+    let state = state.to_string_lossy().replace('\\', "/");
+    let cmd = format!("rm -rf {state} $(echo x)");
     let err = gate_in(home(), &cmd, ALLOWLIST).expect_err("blocked");
     assert!(err.contains("changes lean-ctx's own state"), "{err}");
 }
