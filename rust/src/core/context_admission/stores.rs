@@ -174,12 +174,12 @@ impl StoreAdmission {
         floor
     }
 
-    /// Admit a parsed Engine session ID as typed metadata. Only the PII
+    /// Admit a checked Engine identity as typed metadata. Only the PII
     /// detector is skipped; all other Gateway detectors still inspect it.
     #[must_use]
-    pub(crate) fn admit_engine_session_id(
+    pub(crate) fn admit_engine_identity(
         &self,
-        id: crate::core::session::EngineSessionId<'_>,
+        id: crate::core::policy::content::EngineIdentity<'_>,
     ) -> Option<String> {
         let text = id.as_str();
         let mut policy = self.policy.clone();

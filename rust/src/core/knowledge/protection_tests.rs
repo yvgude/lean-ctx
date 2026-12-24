@@ -622,6 +622,29 @@ fn engine_id_exception_keeps_project_rules_and_free_text_admission() {
     assert!(blocked.save().is_err());
 }
 
+/// A project whose hash is all digits can look like a card number; it could
+/// then store no knowledge at all. A project rule on the hash still holds.
+#[test]
+fn a_digits_only_project_hash_is_not_taken_for_a_card() {
+    let _iso = crate::core::data_dir::isolated_data_dir();
+    gateway_config("[context_gateway]\nmode = \"developer\"\npii = \"redact\"\n");
+    let hash = card_like().replace(' ', "");
+    let root = tempfile::tempdir().unwrap();
+    let name = root.path().to_str().unwrap();
+    let mut k = knowledge(root.path(), "ordinary value");
+    k.project_hash.clone_from(&hash);
+    let admission = KnowledgeAdmission::capture(name).unwrap();
+    assert!(
+        !admission.exact_text(&hash),
+        "the sample must look like a card"
+    );
+    admission.require_safe(&k).unwrap();
+
+    policy(root.path(), &format!("[redaction]\nproject='{hash}'\n"));
+    let ruled = KnowledgeAdmission::capture(name).unwrap();
+    assert!(ruled.require_safe(&k).is_err());
+}
+
 /// A refusal names the rejected part of the store and never its content, so
 /// a failing write in a log or a CI run says which record kind to look at.
 #[test]

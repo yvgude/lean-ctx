@@ -223,11 +223,13 @@ fn bound_cache_allowed(config: &lean_ctx::core::config::Config) -> bool {
         && lean_ctx::core::redaction::redaction_enabled_for_active_role()
 }
 
-/// Whether the output of the call in scope carries no outside origin (its
-/// ledger and marked parts are empty). Without a capture: unknown, so no.
-fn project_only_output() -> bool {
+/// Whether the output of the call in scope may answer the same call again: it
+/// carries no outside origin (its ledger and marked parts are empty) and no
+/// tool stopped before it had seen all its sources (GH #2355). Without a
+/// capture: unknown, so no.
+pub(crate) fn reusable_output() -> bool {
     lean_ctx::core::context_admission::capture::current()
-        .is_some_and(|capture| capture.output_origins().is_empty())
+        .is_some_and(|capture| capture.output_origins().is_empty() && !capture.is_incomplete())
 }
 
 /// The lineage record of a response-cache entry.
@@ -1362,7 +1364,7 @@ impl lean_ctx::core::execution_lifecycle::ExecutionDriver for McpDriver<'_> {
             // A cache hit is served without a dispatch, so nothing would
             // note its outside origins: such a result is never cached
             // (pz21 §1.5), in every mode.
-            if bindable && project_only_output() {
+            if bindable && reusable_output() {
                 cache_call_result(global_response_cache(), key, output);
             }
         }

@@ -488,6 +488,14 @@ pub fn abort_requested() -> bool {
     ABORT_REQUESTED.load(Ordering::Relaxed)
 }
 
+/// [`abort_requested`] for work that can continue once memory is back: returns
+/// freed pages and measures again before it gives up. The guardian samples a
+/// peak that may already be gone, and one such sample used to end an index
+/// build of hours (GH #2356).
+pub fn abort_after_reclaim() -> bool {
+    abort_requested() && pressure_requests_abort(reclaim_now())
+}
+
 /// Quick, non-allocating memory pressure check for hot loops (scanners, indexers).
 /// Reads the cached atomic flag set by the guardian thread — O(1), no syscalls.
 pub fn is_under_pressure() -> bool {

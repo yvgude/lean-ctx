@@ -6,6 +6,7 @@
 
 use super::runtime::ActivePolicy;
 use crate::core::input_filters::{self, FilterAction, FilterConfig, FilterOutcome};
+use crate::core::project_hash::ProjectHash;
 use crate::core::session::EngineSessionId;
 
 /// A protected output must be inspectable as one bounded unit. Larger inputs
@@ -193,9 +194,30 @@ pub fn protect_active(text: &str) -> Result<std::borrow::Cow<'_, str>, &'static 
     }
 }
 
+/// An identifier the Engine generated itself, checked for its exact form.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum EngineIdentity<'a> {
+    Session(EngineSessionId<'a>),
+    Project(ProjectHash<'a>),
+}
+
+impl<'a> EngineIdentity<'a> {
+    pub(crate) fn as_str(self) -> &'a str {
+        match self {
+            Self::Session(id) => id.as_str(),
+            Self::Project(hash) => hash.as_str(),
+        }
+    }
+}
+
+impl<'a> From<EngineSessionId<'a>> for EngineIdentity<'a> {
+    fn from(id: EngineSessionId<'a>) -> Self {
+        Self::Session(id)
+    }
+}
+
 /// Protect a validated Engine identity with project rules while skipping only
-/// the project PII detector, which can mistake the legacy timestamp format for
-/// a payment card. Explicit block/redaction rules remain active.
+/// the project PII detector, which can mistake its digits for a payment card. Explicit block/redaction rules remain active.
 pub(crate) fn protect_active_engine_identity(
     id: EngineSessionId<'_>,
 ) -> Result<std::borrow::Cow<'_, str>, &'static str> {
@@ -203,11 +225,11 @@ pub(crate) fn protect_active_engine_identity(
     let Some(active) = super::runtime::active() else {
         return Ok(std::borrow::Cow::Borrowed(text));
     };
-    protect_engine_identity_with_active(id, &active)
+    protect_engine_identity_with_active(id.into(), &active)
 }
 
 pub(crate) fn protect_engine_identity_with_active<'a>(
-    id: EngineSessionId<'a>,
+    id: EngineIdentity<'a>,
     active: &ActivePolicy,
 ) -> Result<std::borrow::Cow<'a, str>, &'static str> {
     let text = id.as_str();
@@ -347,7 +369,7 @@ mod tests {
         // `YYYYmmdd-HHMMSS` run is no card, and the id is delivered as written.
         assert_eq!(evaluate_text(id_text, &pii_policy).text.as_str(), id_text);
         assert_eq!(
-            protect_engine_identity_with_active(id, &pii_policy)
+            protect_engine_identity_with_active(id.into(), &pii_policy)
                 .expect("typed identity remains intact")
                 .as_ref(),
             id_text
@@ -356,7 +378,7 @@ mod tests {
         let blocked_policy =
             policy("[filters]\npii = 'redact'\n[filters.blocked_patterns]\nlegacy_id = '123406'");
         assert!(
-            protect_engine_identity_with_active(id, &blocked_policy).is_err(),
+            protect_engine_identity_with_active(id.into(), &blocked_policy).is_err(),
             "project blocked_patterns must still reject typed IDs"
         );
     }

@@ -169,6 +169,30 @@ fn gh2329_unknown_run_directory_is_named_as_the_reason() {
     assert_eq!(err, again);
 }
 
+/// GH #2354: a write refused only because a value is unknown names that value
+/// and the way out. A write that names the state keeps the state as reason,
+/// also when an unknown value stands beside it.
+#[test]
+fn gh2354_unknown_value_is_named_as_the_reason() {
+    let cmd = "git -C /tmp/x/repo archive $(echo HEAD) | tar -tf -";
+    let err = gate_in(home(), cmd, ALLOWLIST).expect_err("blocked");
+    assert!(err.starts_with("[BLOCKED — DO NOT RETRY]"), "{err}");
+    assert!(err.contains("depends on a value set at run time"), "{err}");
+    assert!(err.contains("write it literally"), "{err}");
+    assert!(err.contains("`lean-ctx allow` cannot lift it"), "{err}");
+    assert!(!err.contains("changes lean-ctx's own state"), "{err}");
+
+    // Nor is an unknown directory beside the unknown value a state change.
+    let cmd = "cd $D && git archive HEAD > $(mktemp)";
+    let err = gate_in(home(), cmd, ALLOWLIST).expect_err("blocked");
+    assert!(!err.contains("changes lean-ctx's own state"), "{err}");
+
+    let state = home().join(".local/share/lean-ctx");
+    let cmd = format!("rm -rf {} $(echo x)", state.display());
+    let err = gate_in(home(), &cmd, ALLOWLIST).expect_err("blocked");
+    assert!(err.contains("changes lean-ctx's own state"), "{err}");
+}
+
 /// The git rule states consistently which repositories may only read and
 /// which may also fetch and commit.
 #[test]

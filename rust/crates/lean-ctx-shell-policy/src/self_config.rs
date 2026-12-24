@@ -1811,11 +1811,23 @@ fn opaque_expansions(token: &str, bound: &[(String, Vec<String>)], opaque: &str)
     outs
 }
 
+/// The words of a command with one choice of values for its variables.
+struct BoundVariant {
+    words: Vec<String>,
+    /// A run-time value stands alone: only a program that writes through it
+    /// counts.
+    opaque: bool,
+    /// The words hold a run-time value, read as lean-ctx's state.
+    runtime: bool,
+    /// The same words with every run-time value outside the state: a command
+    /// refused in this form too names the state itself (GH #2354).
+    elsewhere: Vec<String>,
+}
+
 /// `tokens` once for every combination of the values of the bound loop
 /// variables they expand (just `tokens` when they expand none); `None`
 /// when there are too many to judge.
-/// Each variant also says whether it holds a run-time value (`runtime`).
-fn bound_variants(tokens: &[String]) -> Option<Vec<(Vec<String>, bool, bool)>> {
+fn bound_variants(tokens: &[String]) -> Option<Vec<BoundVariant>> {
     let variants = expanded_variants(tokens)?;
     let marked = opaque_values();
     let below: Vec<String> = marked.iter().map(|v| format!("{v}/")).collect();
@@ -1823,6 +1835,15 @@ fn bound_variants(tokens: &[String]) -> Option<Vec<(Vec<String>, bool, bool)>> {
         variants
             .into_iter()
             .map(|variant| {
+                let elsewhere = variant
+                    .iter()
+                    .map(|t| {
+                        let harmless = marked
+                            .iter()
+                            .fold(t.clone(), |t, v| t.replace(v.as_str(), "/dev/null"));
+                        unmark_literals(&harmless)
+                    })
+                    .collect();
                 // A run-time value inside a word (`~/.config/"$d"`,
                 // `lean"$d"`) may complete it to any name there: read as a
                 // glob (`~/.config/*`). After an `=` it is the whole value.
@@ -1853,7 +1874,12 @@ fn bound_variants(tokens: &[String]) -> Option<Vec<(Vec<String>, bool, bool)>> {
                     .into_iter()
                     .map(|t| unmark_literals(&t.replace(OPAQUE_MARK, "")))
                     .collect();
-                (words, opaque, runtime)
+                BoundVariant {
+                    words,
+                    opaque,
+                    runtime,
+                    elsewhere,
+                }
             })
             .collect(),
     )
@@ -2447,8 +2473,8 @@ struct Tampering {
     /// the refusal names that instead of a state change (gh-2329).
     run_dir_unknown: Option<String>,
     /// Set when the words judged hold a run-time value this check stands in
-    /// for with lean-ctx's state (#2320): the refusal names that value as
-    /// the reason, not the state.
+    /// for with lean-ctx's state (#2320) and that value is why the command
+    /// is refused: the refusal names it as the reason, not the state.
     runtime: bool,
 }
 
@@ -4494,15 +4520,23 @@ pub(super) fn check_state_tampering(segment: &str, tokens: &[String]) -> Result<
     }
     let mut verdict = match bound_variants(words) {
         // A run-time value counts only where the program writes through it.
-        Some(variants) => variants.iter().find_map(|(variant, opaque, runtime)| {
-            touches_protected(variant, &protected, &homes)
-                .filter(|t| !opaque || t.writes || t.unplaced.is_some())
+        Some(variants) => variants.iter().find_map(|variant| {
+            touches_protected(&variant.words, &protected, &homes)
+                .filter(|t| !variant.opaque || t.writes || t.unplaced.is_some())
                 .map(|mut t| {
                     // #2267: the state directory only stands in for a
                     // run-time value; name the words the command wrote.
-                    if *runtime {
+                    if variant.runtime {
                         t.what = unmark_literals(&words.join(" "));
-                        t.runtime = true;
+                        // A write refused whatever the value is names the
+                        // state itself; the value is not the reason then. A
+                        // refusal for a directory it cannot place names no
+                        // state either.
+                        t.runtime = !t.writes
+                            || touches_protected(&variant.elsewhere, &protected, &homes)
+                                .is_none_or(|e| {
+                                    e.unplaced.is_some() || e.run_dir_unknown.is_some()
+                                });
                     }
                     t
                 })
@@ -4546,6 +4580,20 @@ pub(super) fn check_state_tampering(segment: &str, tokens: &[String]) -> Result<
              directory in the `cd`, or place the repository with an absolute `git -C DIR`. This \
              is lean-ctx's built-in state guard, not an allowlist rule: `lean-ctx allow` cannot \
              lift it."
+        )
+        .into()),
+        Some(Tampering {
+            what,
+            writes: true,
+            runtime: true,
+            ..
+        }) => Err(format!(
+            "[BLOCKED — DO NOT RETRY] `{what}` depends on {}. This check cannot work out that \
+             value, so the command may change lean-ctx's own state (pause, claims, keys) and \
+             cannot run from an agent shell. Work that value out on its own first and write \
+             it literally in the command. This is lean-ctx's built-in state guard, not \
+             an allowlist rule: `lean-ctx allow` cannot lift it.",
+            unworked_value(&what)
         )
         .into()),
         Some(Tampering {

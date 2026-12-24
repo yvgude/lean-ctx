@@ -27,6 +27,10 @@ baseline_commit = "10a74ea6e7224b21547f92e6f46fb4b7d52b280f"
 new_paths = [
   ".cursor/rules/leanctx-ip-governance.mdc",
   "PUBLISH_MANIFEST.toml",
+  "assets/readme/flow-dark.svg",
+  "assets/readme/flow-light.svg",
+  "assets/readme/hero-dark.svg",
+  "assets/readme/hero-light.svg",
   # Prebuilt Rust CI image: Apache-2.0, own work; pinned upstream binaries are
   # downloaded at image build time, not vendored.
   "ci/images/rust/Dockerfile",

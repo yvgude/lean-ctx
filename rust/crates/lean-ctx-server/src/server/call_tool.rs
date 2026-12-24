@@ -11,6 +11,8 @@ mod guarded;
 mod outcome;
 mod pipeline;
 mod policy;
+#[cfg(test)]
+pub(crate) use guarded::reusable_output;
 pub(crate) use policy::SessionSwitch;
 
 pub(super) use outcome::*;

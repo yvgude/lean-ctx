@@ -406,7 +406,8 @@ impl EmbeddingEngine {
     /// inference. Sends a single `[batch, max_seq_len]` tensor through the model
     /// instead of `batch` separate calls — up to 50× faster on CPU for typical
     /// batch sizes (64–128) by leveraging matrix-matrix instead of matrix-vector
-    /// operations inside the transformer.
+    /// operations inside the transformer. Long texts are split over several runs
+    /// so that one run stays within a fixed number of tokens.
     pub fn embed_batch(&self, texts: &[&str]) -> anyhow::Result<Vec<Vec<f32>>> {
         if texts.is_empty() {
             return Ok(Vec::new());
@@ -419,7 +420,7 @@ impl EmbeddingEngine {
             let mut results = Vec::with_capacity(texts.len());
             for slice in texts.chunks(4096) {
                 if crate::core::interrupt::is_cancelled()
-                    || crate::core::memory_guard::abort_requested()
+                    || crate::core::memory_guard::abort_after_reclaim()
                 {
                     anyhow::bail!(
                         "embedding cancelled after {}/{} chunks",
@@ -469,7 +470,7 @@ impl EmbeddingEngine {
             // and between FFI calls. A hard pressure sample therefore prevents the
             // next prefix/tokenizer spike and cleanly drops prior batch buffers.
             if crate::core::interrupt::is_cancelled()
-                || crate::core::memory_guard::abort_requested()
+                || crate::core::memory_guard::abort_after_reclaim()
             {
                 anyhow::bail!(
                     "embedding cancelled after {done}/{total_batches} batches ({embedded}/{total} chunks)",
@@ -494,8 +495,10 @@ impl EmbeddingEngine {
                 .collect();
 
             let batch_start = std::time::Instant::now();
-            let batch_out = self.run_inference_batch(&tokenized)?;
-            results.extend(batch_out);
+            #[cfg(feature = "embeddings")]
+            results.extend(self.run_bounded(&tokenized)?);
+            #[cfg(not(feature = "embeddings"))]
+            results.extend(self.run_inference_batch(&tokenized)?);
             tracing::info!(
                 batch = batch_idx + 1,
                 total_batches,
