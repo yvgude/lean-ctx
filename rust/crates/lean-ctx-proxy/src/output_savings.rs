@@ -179,7 +179,7 @@ impl Sample {
 
     #[allow(clippy::cast_precision_loss)]
     fn mean(self) -> Option<f64> {
-        (self.n > 0).then(|| self.sum as f64 / self.n as f64)
+        (self.n > 0).then_some(self.sum as f64 / self.n as f64)
     }
 
     /// Unbiased sample variance, clamped at 0 against floating-point error.

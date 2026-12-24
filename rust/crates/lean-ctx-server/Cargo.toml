@@ -83,7 +83,7 @@ lean-ctx-shell-policy = { path = "../lean-ctx-shell-policy", version = "=3.12.28
 lean-ctx-hooks = { path = "../lean-ctx-hooks", version = "=3.12.28", default-features = false }
 lean-ctx-cloud = { path = "../lean-ctx-cloud", version = "=3.12.28", default-features = false }
 lean-ctx-ocla = { path = "../lean-ctx-ocla", version = "10.0.0" }
-lean-ctx-protocol = { path = "../lean-ctx-protocol", version = "0.10.3" }
+lean-ctx-protocol = { path = "../lean-ctx-protocol", version = "0.10.4" }
 lean-ctx-doc = { path = "../lean-ctx-doc", version = "0.2.2" }
 lean-ctx-tasks = { path = "../lean-ctx-tasks", version = "0.5.0" }
 rmcp = { version = "3", features = [

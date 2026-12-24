@@ -849,6 +849,6 @@ pub(crate) fn recorded_price(scope: &ProjectScope) -> ProResult<Option<f64>> {
                 usd += row.usd;
             }
         }
-        Ok((saved > 0 && usd > 0.0).then(|| usd / saved as f64))
+        Ok((saved > 0 && usd > 0.0).then_some(usd / saved as f64))
     })
 }

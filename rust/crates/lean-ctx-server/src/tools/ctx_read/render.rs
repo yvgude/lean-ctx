@@ -603,117 +603,6 @@ fn slice_window(content: &str, start: usize, end: usize) -> (String, usize, usiz
     (body, start, end)
 }
 
-#[cfg(test)]
-mod render_tests {
-    use super::techniques_tag;
-
-    /// The full conformance scorecard, read-mode accuracy included, passes
-    /// with this renderer registered.
-    #[test]
-    fn conformance_suite_passes_with_the_read_renderer() {
-        super::register_conformance_renderer();
-        let card = lean_ctx::core::conformance::run();
-        assert!(
-            card.all_passed(),
-            "conformance failures: {:?}",
-            card.failures()
-        );
-        assert!(
-            card.checks.iter().any(|c| c.category == "accuracy"
-                && c.name.starts_with("read_mode_keeps_symbols:")),
-            "the read-mode accuracy checks ran"
-        );
-    }
-
-    #[test]
-    fn techniques_tag_omits_empty_brackets() {
-        // An incompressible file leaves no techniques — the header must not
-        // carry an empty ` []` field (#509 output-waste audit).
-        assert_eq!(techniques_tag(&[]), "");
-    }
-
-    #[test]
-    fn techniques_tag_wraps_nonempty_with_leading_space() {
-        assert_eq!(
-            techniques_tag(&["⊘ 3 low-entropy lines".to_string(), "⊘ 2 dups".to_string()]),
-            " [⊘ 3 low-entropy lines, ⊘ 2 dups]"
-        );
-    }
-
-    #[test]
-    fn techniques_tag_single() {
-        assert_eq!(
-            techniques_tag(&["density target=0.40".to_string()]),
-            " [density target=0.40]"
-        );
-    }
-
-    /// #1584: `diff` reaching the whole-file dispatcher used to be reported as
-    /// an *unknown* mode and answered with the entire file under a warning —
-    /// the caller paid full tokens for a delta they never got. It now answers
-    /// in one bounded line that names the way to get a real delta.
-    #[test]
-    fn diff_mode_never_falls_through_to_the_unknown_mode_dump() {
-        let content = "fn a() {}\nfn b() {}\nfn c() {}\n";
-        let (out, _) = super::process_mode_tuned(
-            content,
-            "diff",
-            "",
-            "sample.rs",
-            "rs",
-            32,
-            crate::tools::CrpMode::Off,
-            "sample.rs",
-            None,
-            super::ReadTuning {
-                aggressiveness: None,
-                protect: &[],
-            },
-        );
-        assert!(
-            !out.contains("unknown mode"),
-            "diff is a documented mode, not an unknown one: {out}"
-        );
-        assert!(
-            !out.contains("fn b()"),
-            "the fallback must not dump the file the caller did not ask for: {out}"
-        );
-        assert!(
-            out.contains("mode=full"),
-            "it must name the way forward: {out}"
-        );
-    }
-
-    /// #1584: when a mode really is unknown, the warning names what is valid
-    /// instead of leaving the caller to guess — the schema list and the runtime
-    /// now come from one constant, which is what let `diff` drift apart.
-    #[test]
-    fn unknown_mode_warning_names_the_valid_modes() {
-        let (out, _) = super::process_mode_tuned(
-            "fn a() {}\n",
-            "definitely-not-a-mode",
-            "",
-            "sample.rs",
-            "rs",
-            8,
-            crate::tools::CrpMode::Off,
-            "sample.rs",
-            None,
-            super::ReadTuning {
-                aggressiveness: None,
-                protect: &[],
-            },
-        );
-        assert!(
-            out.contains("unknown mode 'definitely-not-a-mode'"),
-            "{out}"
-        );
-        for mode in lean_ctx::core::mcp_manifest::READ_MODES {
-            assert!(out.contains(mode), "warning must list `{mode}`: {out}");
-        }
-    }
-}
-
 /// Shared, `Copy` bundle of the per-call rendering context threaded to the
 /// per-mode `render_*` helpers extracted from `process_mode_tuned` (keeps each
 /// mode arm testable and the dispatcher a thin `match`).
@@ -1273,4 +1162,115 @@ fn render_task_mode(content: &str, ctx: RenderCtx<'_>, tuning: &ReadTuning<'_>) 
         ),
         sent,
     )
+}
+
+#[cfg(test)]
+mod render_tests {
+    use super::techniques_tag;
+
+    /// The full conformance scorecard, read-mode accuracy included, passes
+    /// with this renderer registered.
+    #[test]
+    fn conformance_suite_passes_with_the_read_renderer() {
+        super::register_conformance_renderer();
+        let card = lean_ctx::core::conformance::run();
+        assert!(
+            card.all_passed(),
+            "conformance failures: {:?}",
+            card.failures()
+        );
+        assert!(
+            card.checks.iter().any(|c| c.category == "accuracy"
+                && c.name.starts_with("read_mode_keeps_symbols:")),
+            "the read-mode accuracy checks ran"
+        );
+    }
+
+    #[test]
+    fn techniques_tag_omits_empty_brackets() {
+        // An incompressible file leaves no techniques — the header must not
+        // carry an empty ` []` field (#509 output-waste audit).
+        assert_eq!(techniques_tag(&[]), "");
+    }
+
+    #[test]
+    fn techniques_tag_wraps_nonempty_with_leading_space() {
+        assert_eq!(
+            techniques_tag(&["⊘ 3 low-entropy lines".to_string(), "⊘ 2 dups".to_string()]),
+            " [⊘ 3 low-entropy lines, ⊘ 2 dups]"
+        );
+    }
+
+    #[test]
+    fn techniques_tag_single() {
+        assert_eq!(
+            techniques_tag(&["density target=0.40".to_string()]),
+            " [density target=0.40]"
+        );
+    }
+
+    /// #1584: `diff` reaching the whole-file dispatcher used to be reported as
+    /// an *unknown* mode and answered with the entire file under a warning —
+    /// the caller paid full tokens for a delta they never got. It now answers
+    /// in one bounded line that names the way to get a real delta.
+    #[test]
+    fn diff_mode_never_falls_through_to_the_unknown_mode_dump() {
+        let content = "fn a() {}\nfn b() {}\nfn c() {}\n";
+        let (out, _) = super::process_mode_tuned(
+            content,
+            "diff",
+            "",
+            "sample.rs",
+            "rs",
+            32,
+            crate::tools::CrpMode::Off,
+            "sample.rs",
+            None,
+            super::ReadTuning {
+                aggressiveness: None,
+                protect: &[],
+            },
+        );
+        assert!(
+            !out.contains("unknown mode"),
+            "diff is a documented mode, not an unknown one: {out}"
+        );
+        assert!(
+            !out.contains("fn b()"),
+            "the fallback must not dump the file the caller did not ask for: {out}"
+        );
+        assert!(
+            out.contains("mode=full"),
+            "it must name the way forward: {out}"
+        );
+    }
+
+    /// #1584: when a mode really is unknown, the warning names what is valid
+    /// instead of leaving the caller to guess — the schema list and the runtime
+    /// now come from one constant, which is what let `diff` drift apart.
+    #[test]
+    fn unknown_mode_warning_names_the_valid_modes() {
+        let (out, _) = super::process_mode_tuned(
+            "fn a() {}\n",
+            "definitely-not-a-mode",
+            "",
+            "sample.rs",
+            "rs",
+            8,
+            crate::tools::CrpMode::Off,
+            "sample.rs",
+            None,
+            super::ReadTuning {
+                aggressiveness: None,
+                protect: &[],
+            },
+        );
+        assert!(
+            out.contains("unknown mode 'definitely-not-a-mode'"),
+            "{out}"
+        );
+        for mode in lean_ctx::core::mcp_manifest::READ_MODES {
+            assert!(out.contains(mode), "warning must list `{mode}`: {out}");
+        }
+    }
 }

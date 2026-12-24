@@ -206,7 +206,7 @@ impl CallCost {
 pub fn cache_read_share(input: u64, cache_read: u64, cache_write: u64) -> Option<f64> {
     let prompt = input.saturating_add(cache_read).saturating_add(cache_write);
     #[allow(clippy::cast_precision_loss)]
-    (prompt > 0).then(|| cache_read as f64 / prompt as f64)
+    (prompt > 0).then_some(cache_read as f64 / prompt as f64)
 }
 
 /// True when `model` names an open-weight model family (built-in fragments

@@ -81,7 +81,7 @@ pub fn economic_view(
         evidence,
         net_bill_impact_tokens: observable.then_some(net_tokens_if_observed),
         net_bill_impact_usd: observable.then_some(net_usd_if_observed),
-        roi: (observable && tool_spend_usd > 0.0).then(|| net_usd_if_observed / tool_spend_usd),
+        roi: (observable && tool_spend_usd > 0.0).then_some(net_usd_if_observed / tool_spend_usd),
     }
 }
 

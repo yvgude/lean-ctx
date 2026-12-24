@@ -73,11 +73,11 @@ impl LitmProfile {
 }
 
 #[cfg(test)]
-const _ALPHA: f64 = 0.9;
+const ALPHA: f64 = 0.9;
 #[cfg(test)]
-const _BETA: f64 = 0.55;
+const BETA: f64 = 0.55;
 #[cfg(test)]
-const _GAMMA: f64 = 0.85;
+const GAMMA: f64 = 0.85;
 
 pub struct PositionedOutput {
     pub begin_block: String,
@@ -254,10 +254,10 @@ pub fn compute_litm_efficiency(
 ) -> (f64, f64) {
     let total_without = (begin_tokens + middle_tokens + end_tokens) as f64;
     let effective_without =
-        _ALPHA * begin_tokens as f64 + _BETA * middle_tokens as f64 + _GAMMA * end_tokens as f64;
+        ALPHA * begin_tokens as f64 + BETA * middle_tokens as f64 + GAMMA * end_tokens as f64;
 
     let total_with = (ccp_begin_tokens + ccp_end_tokens) as f64;
-    let effective_with = _ALPHA * ccp_begin_tokens as f64 + _GAMMA * ccp_end_tokens as f64;
+    let effective_with = ALPHA * ccp_begin_tokens as f64 + GAMMA * ccp_end_tokens as f64;
 
     let eff_without = if total_without > 0.0 {
         effective_without / total_without * 100.0
