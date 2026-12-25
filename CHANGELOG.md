@@ -6,6 +6,12 @@ Current positioning: [LeanCTX Engine — Context Gateway for AI Systems](docs/PO
 
 ## [Unreleased]
 
+### Fixed
+
+- A late Codex Responses WebSocket `response.interrupt` frame between
+  completed HTTP/SSE turns is ignored instead of injecting a spurious 400 into
+  the next request. This does not implement in-flight interruption.
+
 ## [3.12.28] — 2026-12-24
 
 ### Fixed
