@@ -309,6 +309,82 @@ async fn invalid_frame_does_not_start_a_lifecycle_or_record_a_request() {
 }
 
 #[tokio::test]
+async fn late_interrupt_between_creates_is_not_a_turn_or_an_error() {
+    use tokio_tungstenite::tungstenite::Message as ClientMessage;
+
+    let _isolation = lean_ctx::core::data_dir::isolated_data_dir();
+    let _community = lean_ctx::core::policy::runtime::TestPolicyOverride::set(None);
+    let state = test_state();
+    let completed = r#"{"type":"response.completed","response":{"id":"resp_test"}}"#;
+    let upstream_requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let observed = upstream_requests.clone();
+    let upstream_app = axum::Router::new().route(
+        "/v1/responses",
+        axum::routing::post(move || {
+            observed.fetch_add(1, Ordering::Relaxed);
+            async move { format!("data: {completed}\n") }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let upstream_server =
+        tokio::spawn(async move { axum::serve(listener, upstream_app).await.unwrap() });
+    let proxy_state = state.clone();
+    let app = axum::Router::new().route(
+        "/v1/responses",
+        axum::routing::get(move |ws: WebSocketUpgrade, headers: HeaderMap| {
+            let state = proxy_state.clone();
+            let url = url.clone();
+            async move { upgrade_to(state, ws, &headers, url, "/v1/responses") }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let proxy_server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        let (mut client, _) =
+            tokio_tungstenite::connect_async(format!("ws://{address}/v1/responses"))
+                .await
+                .unwrap();
+        let create = ClientMessage::Text(r#"{"type":"response.create","input":[]}"#.into());
+        client.send(create.clone()).await.unwrap();
+        assert_eq!(
+            client.next().await.unwrap().unwrap().into_text().unwrap(),
+            completed
+        );
+        client
+            .send(ClientMessage::Text(
+                r#"{"type":"response.interrupt","response_id":"resp_test","mode":"discard_partial_items"}"#.into(),
+            ))
+            .await
+            .unwrap();
+        client.send(create).await.unwrap();
+        // Before the fix the next frame is an HTTP 400 error, not the second
+        // completion. A late interrupt must not create a reply or upstream turn.
+        assert_eq!(
+            client.next().await.unwrap().unwrap().into_text().unwrap(),
+            completed
+        );
+        client
+            .send(ClientMessage::Text(r#"{"type":"response.unknown"}"#.into()))
+            .await
+            .unwrap();
+        let error: Value =
+            serde_json::from_str(&client.next().await.unwrap().unwrap().into_text().unwrap())
+                .unwrap();
+        assert_eq!(error["status"], 400);
+        assert_eq!(upstream_requests.load(Ordering::Relaxed), 2);
+        assert_eq!(state.stats.requests_total.load(Ordering::Relaxed), 2);
+        client.close(None).await.unwrap();
+    })
+    .await
+    .expect("WebSocket exchanges must complete");
+    proxy_server.abort();
+    upstream_server.abort();
+}
+
+#[tokio::test]
 async fn identical_turns_each_dispatch_and_record_once_without_acceptance() {
     let _isolation = lean_ctx::core::data_dir::isolated_data_dir();
     let _community = lean_ctx::core::policy::runtime::TestPolicyOverride::set(None);
@@ -604,9 +680,10 @@ async fn ws_conversion_and_whitespace_are_not_compression_savings() {
     let (mut sink, _messages) = mpsc::unbounded();
     let event =
         r#"{ "type": "response.create", "generate": true, "background": false, "input": [] }"#;
-    let baseline = serde_json::to_vec(&build_upstream_body(event).unwrap())
-        .unwrap()
-        .len() as u64;
+    let baseline =
+        serde_json::to_vec(&build_upstream_body(serde_json::from_str(event).unwrap()).unwrap())
+            .unwrap()
+            .len() as u64;
     assert_ne!(baseline, event.len() as u64);
     assert!(
         run_turn(
@@ -912,7 +989,8 @@ fn build_upstream_body_strips_ws_fields_and_forces_stream() {
             "background": true,
             "input": [{"type":"message","role":"user","content":[{"type":"input_text","text":"hi"}]}]
         }"#;
-    let body = build_upstream_body(event).expect("valid response.create");
+    let body =
+        build_upstream_body(serde_json::from_str(event).unwrap()).expect("valid response.create");
     let obj = body.as_object().unwrap();
     assert!(!obj.contains_key("type"), "WS event type must be stripped");
     assert!(
@@ -931,7 +1009,7 @@ fn build_upstream_body_strips_ws_fields_and_forces_stream() {
 #[test]
 fn build_upstream_body_preserves_previous_response_id() {
     let event = r#"{"type":"response.create","previous_response_id":"resp_123","input":[]}"#;
-    let body = build_upstream_body(event).unwrap();
+    let body = build_upstream_body(serde_json::from_str(event).unwrap()).unwrap();
     assert_eq!(
         body.get("previous_response_id").and_then(Value::as_str),
         Some("resp_123"),
@@ -941,10 +1019,10 @@ fn build_upstream_body_preserves_previous_response_id() {
 
 #[test]
 fn build_upstream_body_rejects_non_create_events() {
-    assert!(build_upstream_body(r#"{"type":"response.cancel"}"#).is_none());
-    assert!(build_upstream_body("not json").is_none());
-    assert!(build_upstream_body("[]").is_none());
-    assert!(build_upstream_body(r#"{"input":[]}"#).is_none());
+    assert!(build_upstream_body(json!({"type": "response.cancel"})).is_none());
+    assert!(build_upstream_body(json!({"type": "response.interrupt"})).is_none());
+    assert!(build_upstream_body(json!([])).is_none());
+    assert!(build_upstream_body(json!({"input": []})).is_none());
 }
 
 #[test]

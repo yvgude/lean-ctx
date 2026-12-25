@@ -22,6 +22,9 @@
 //!   persisted chain.
 //! - `generate:false` warmup frames have no HTTP equivalent, so they are
 //!   forwarded as normal turns.
+//! - In-flight interruption is not implemented by this sequential HTTP/SSE
+//!   bridge. A `response.interrupt` read between turns has no active upstream
+//!   response to cancel, so it is consumed locally instead of returning 400.
 
 use std::ops::ControlFlow;
 use std::sync::{Arc, Mutex};
@@ -387,7 +390,19 @@ where
     S: Sink<Message> + Send + Unpin,
     S::Error: Send,
 {
-    let Some(doc) = build_upstream_body(text) else {
+    let event = serde_json::from_str::<Value>(text).ok();
+    // The bridge reads the next frame only after the previous HTTP/SSE turn
+    // has drained. A late interrupt has nothing left to cancel and must not
+    // inject an error into the next generation on this persistent socket.
+    if event
+        .as_ref()
+        .and_then(|event| event.get("type"))
+        .and_then(Value::as_str)
+        == Some("response.interrupt")
+    {
+        return ControlFlow::Continue(());
+    }
+    let Some(doc) = event.and_then(build_upstream_body) else {
         return send_error(
             socket,
             400,
@@ -707,8 +722,7 @@ where
 /// forces `stream:true` so the upstream replies with SSE we can relay frame by
 /// frame. Returns `None` unless the frame is a JSON object whose `type` is
 /// `response.create`.
-fn build_upstream_body(text: &str) -> Option<Value> {
-    let mut value: Value = serde_json::from_str(text).ok()?;
+fn build_upstream_body(mut value: Value) -> Option<Value> {
     let obj = value.as_object_mut()?;
     if obj.get("type").and_then(Value::as_str) != Some("response.create") {
         return None;
