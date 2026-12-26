@@ -138,6 +138,6 @@
   "baseline": {
     "commit": "b37ee3be11f2525cd785348d3e43ccdbb590fe94",
     "report": "security/evidence/full-history-baseline-v1.json",
-    "report_sha256": "47cdb4463622b76366b27210fde9977ffae361dc64c1d10428dc2650e5483d7f"
+    "report_sha256": "3ec7c47da7f94ce13f08ee8669d733db314ee39cf3b51bf585421676fdebde0b"
   }
 }
