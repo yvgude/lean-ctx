@@ -168,22 +168,41 @@ fn detect_extension_installed(_home: &std::path::Path, extension_id: &str) -> bo
 // Target definitions
 // ---------------------------------------------------------------------------
 
-/// GH #1435: Check whether the lean-ctx MCP server is actually configured
-/// for a given tool. Returns `true` if the tool's MCP config file references
-/// lean-ctx, or if we cannot determine the config path (fail-open).
+/// GH #1435: Check whether lean-ctx is actually connected to a given tool:
+/// one of the tool's MCP config files references lean-ctx. A config file that
+/// exists but cannot be read counts as connected (fail-open); a tool without
+/// any config does not (GH #2362).
 pub(super) fn is_mcp_configured(target: &RulesTarget, home: &std::path::Path) -> bool {
-    let targets = crate::core::editor_registry::build_targets(home);
-    let mcp_target = targets.iter().find(|t| t.name == target.name);
-    let Some(mcp_target) = mcp_target else {
-        return true;
-    };
-    if !mcp_target.config_path.exists() {
-        return false;
+    use crate::core::editor_registry as registry;
+
+    // Pi is no MCP editor target: it reaches lean-ctx through the pi-lean-ctx
+    // package, which Pi lists in its settings and `init --agent pi` configures.
+    if target.name == "Pi Coding Agent" {
+        let agent_dir = registry::pi_agent_dir(home);
+        return agent_dir.join("extensions/pi-lean-ctx").exists()
+            || config_mentions_lean_ctx(&agent_dir.join("settings.json"));
     }
-    match std::fs::read_to_string(&mcp_target.config_path) {
-        Ok(s) => s.contains("lean-ctx"),
-        Err(_) => true,
-    }
+
+    let editors = registry::build_targets(home);
+    // Some tools are registered under other names than their rules target
+    // ("Augment CLI" and "Augment (VS Code)" share the "Augment" rules), so
+    // fall back to the agent key. The name goes first: it is more specific.
+    let by_name = editors.iter().any(|e| e.name == target.name);
+    let key = super::rules_agent_key(target.name);
+    editors
+        .iter()
+        .filter(|e| {
+            if by_name {
+                e.name == target.name
+            } else {
+                Some(e.agent_key.as_str()) == key
+            }
+        })
+        .any(|e| config_mentions_lean_ctx(&e.config_path))
+}
+
+fn config_mentions_lean_ctx(path: &std::path::Path) -> bool {
+    path.exists() && std::fs::read_to_string(path).map_or(true, |s| s.contains("lean-ctx"))
 }
 
 pub(super) fn is_named_agent_ready(name: &str, home: &std::path::Path) -> bool {

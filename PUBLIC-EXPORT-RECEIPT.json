@@ -352,11 +352,11 @@
    "size": 1033
   },
   {
-   "blob": "9b0c015163a8819aecf908d0a3ae0fdde43cddf2",
+   "blob": "d23b91d98216d74a3517b4fca4c4c938cc6bfeba",
    "mode": "100644",
    "path": "CHANGELOG.md",
-   "sha256": "ff91b086dbe483447a21db46a8d2d54ad4a0e1ad93a44131f700fadeeddbccb8",
-   "size": 1418576
+   "sha256": "caa8a48b42e8cc2858e5a8c9caa834f8f00643571debb4e0d2ab66cfcc1faf2d",
+   "size": 1418969
   },
   {
    "blob": "77a7c7a520af8fc8b4df372eb5bd5fddcefbfecf",
@@ -35275,11 +35275,11 @@
    "size": 4486
   },
   {
-   "blob": "1a99f5a9af416fbf662bbec13d2f7475d085f282",
+   "blob": "e3eb17e1d99e57d0a46519b172c8eb6ccdac97d8",
    "mode": "100644",
    "path": "rust/src/rules_inject/detect.rs",
-   "sha256": "6e8011cc1c2745610df5ceb53f2f83fd982ae9ab4eb494aea0c87ab45921559a",
-   "size": 7401
+   "sha256": "50dc337b4a6c466500c44f4f5e148a0ecd30c841964e6b20b17ac21e2f0f6034",
+   "size": 8308
   },
   {
    "blob": "b938381628e19ae0c2779eab3a39e48bac3e28a9",
@@ -35303,11 +35303,11 @@
    "size": 10735
   },
   {
-   "blob": "c6bc0d008c763494a4c4fe01b7ec22e62d9170eb",
+   "blob": "0d3fd13a9f1b417deed5c19dac1b25b28d3fd5d4",
    "mode": "100644",
    "path": "rust/src/rules_inject/tests.rs",
-   "sha256": "8d79c4941408fbc910b2af3e22b28943c4e201fe0dc8ba3cbfdc2e6c1ef10356",
-   "size": 51246
+   "sha256": "938d94ffa9387802171830115978de71a0d512f2ae4a2724c63ec0cf2f060268",
+   "size": 52485
   },
   {
    "blob": "1596da6200cabd741561ab1a10af77649233a599",
@@ -39104,10 +39104,10 @@
    "size": 4960
   },
   {
-   "blob": "98b58516e294bef85338a22bc0193bd5af4b0502",
+   "blob": "f61b713195e9d636f250365521af870787a69bb8",
    "mode": "100644",
    "path": "security/evidence/full-history-baseline-v1.json",
-   "sha256": "47cdb4463622b76366b27210fde9977ffae361dc64c1d10428dc2650e5483d7f",
+   "sha256": "3ec7c47da7f94ce13f08ee8669d733db314ee39cf3b51bf585421676fdebde0b",
    "size": 74762
   },
   {
@@ -39195,10 +39195,10 @@
    "size": 2019
   },
   {
-   "blob": "1e47f72d101f2cb718daf7a5d08728119963e916",
+   "blob": "2000365967a858fce6c9177872091a4e452e8a13",
    "mode": "100644",
    "path": "security/history-policy-v1.json",
-   "sha256": "3f9f52ec854274f3395ce5fc52ac0f5f029444bd2fe3f7f937cf4e44740abe9e",
+   "sha256": "6a131e1359cfa96b7e65068038ffb8c3f23a0ebc83e3ce2e6bce5986decfe03c",
    "size": 7267
   },
   {
@@ -40054,7 +40054,7 @@
  ],
  "manifest_sha256": "3bcdd1a26bdfb2ca84d4630b2ca559bb83f3a1135c2c1d333c2bace98a0d4c2f",
  "schema": 1,
- "source_commit": "008f4bcf11e245c14421a99e4256ab1d593bd1c7",
+ "source_commit": "5cf3bf6ab80ba4006b0ee8dce14e0b864843272f",
  "tool_sha256": "29603b240d892e177d53eb2d3d04fcb962b4793344532ae9083936c05f3ae6a5",
- "tree_sha256": "2325925140be9085ef25781795d16373d16bab4106ffd07895dd85d811ef5383"
+ "tree_sha256": "1290f2c8a229fc33c9bab9b562d6e9f8216036f1c996e85af89c05dcad30e084"
 }

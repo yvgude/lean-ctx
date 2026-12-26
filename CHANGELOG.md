@@ -16,6 +16,8 @@ Current positioning: [LeanCTX Engine — Context Gateway for AI Systems](docs/PO
 
 - **`ctx_search` names more of the large files it skipped (#2358)**: the note lists up to 10 files instead of 3 and says how to search one of them. For a single file over 64 MB it now gives the reason.
 
+- **Rules files are written only for tools that are connected to lean-ctx (#2362)**: for Augment, Antigravity and Pi, a leftover folder was enough, and starting the MCP server created or changed files such as `~/.augment/rules/lean-ctx.md`. These tools now need a lean-ctx entry in their own config, like all others. Files that are already there stay; you can delete the ones you don't need.
+
 - **A late interrupt from Codex no longer breaks its next request (#2359)**: over WebSocket, Codex can send `response.interrupt` when the answer has already ended. The proxy replied with an error 400, and Codex took it for the answer to its next request. The proxy now ignores the late interrupt. Reported and analysed by erliangv.
 
 ## [3.12.28] — 2026-12-24

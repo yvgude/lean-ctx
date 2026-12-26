@@ -829,6 +829,33 @@ fn missing_mcp_config_suppresses_freshness_self_heal() {
     );
 }
 
+/// GH #2362: "Augment", "Antigravity" and Pi have no editor entry of the same
+/// name and counted as connected, so a leftover folder was enough to get rules.
+#[test]
+fn rules_targets_count_as_connected_only_with_a_lean_ctx_config() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let targets = build_rules_targets(home, crate::core::config::RulesInjection::Shared);
+    let connected = |name: &str| {
+        let target = targets.iter().find(|t| t.name == name).unwrap();
+        detect::is_mcp_configured(target, home)
+    };
+
+    for (name, config) in [
+        ("Augment", ".augment/settings.json"),
+        ("Antigravity", ".gemini/antigravity/mcp_config.json"),
+        ("Pi Coding Agent", ".pi/agent/settings.json"),
+    ] {
+        let config = home.join(config);
+        std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+        assert!(!connected(name), "{name}: an empty folder is no connection");
+        std::fs::write(&config, r#"{"other":true}"#).unwrap();
+        assert!(!connected(name), "{name}: not connected to lean-ctx");
+        std::fs::write(&config, r#"{"lean-ctx":"npm:pi-lean-ctx"}"#).unwrap();
+        assert!(connected(name), "{name}: connected to lean-ctx");
+    }
+}
+
 /// The setup agent selection filters rules by agent key: a rules target
 /// without a key would silently never be written.
 #[test]
