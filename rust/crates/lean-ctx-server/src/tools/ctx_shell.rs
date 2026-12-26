@@ -3,7 +3,21 @@ use crate::tools::CrpMode;
 
 pub use lean_ctx::shell::command_text::{contains_auth_flow, normalize_command_for_shell};
 
-const MAX_COMMAND_BYTES: usize = 8192;
+/// Refuses a command longer than `limit` bytes
+/// (`Config::shell_max_command_bytes_effective`). The limit keeps file content
+/// out of shell calls; the MCP stream itself carries larger messages (#2360).
+pub(crate) fn oversized_command(command: &str, limit: usize) -> Option<String> {
+    (command.len() > limit).then(|| {
+        format!(
+            "ERROR: Command too large ({} bytes, limit {limit}). \
+             If you're writing file content, use ctx_patch (op=create for a new file) \
+             or the native Write/Edit tool instead. \
+             For a long script or input heredoc, put it in a file and run that; the user can \
+             raise the limit with `shell_max_command_bytes` in config.toml.",
+            command.len(),
+        )
+    })
+}
 
 /// Validates a shell command before execution. Returns Some(error_message) if
 /// the command should be rejected, None if it's safe to run.
@@ -106,17 +120,6 @@ pub(crate) fn validate_command_in_cwd(
     project_root: Option<&str>,
     cwd: Option<&str>,
 ) -> Option<String> {
-    if command.len() > MAX_COMMAND_BYTES {
-        return Some(format!(
-            "ERROR: Command too large ({} bytes, limit {}). \
-             If you're writing file content, use ctx_patch (op=create for a new file) \
-             or the native Write/Edit tool instead. \
-             ctx_shell is for reading command output only (git, cargo, npm, etc.).",
-            command.len(),
-            MAX_COMMAND_BYTES
-        ));
-    }
-
     // #931: strip heredoc bodies before the redirect scanner — a `>` inside a
     // heredoc body is opaque data, not a file-write redirect.
     let cmd_no_heredoc = lean_ctx_shell_policy::strip_all_heredoc_bodies(command);

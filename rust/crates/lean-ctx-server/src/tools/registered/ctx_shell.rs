@@ -141,12 +141,18 @@ impl McpTool for CtxShellTool {
             &config,
         ));
         if !lean_ctx::core::config::shell_policy::allow_writes()
-            && let Some(rejection) = crate::tools::ctx_shell::validate_command_in_cwd(
+            && let Some(rejection) = crate::tools::ctx_shell::oversized_command(
                 &command,
-                &write_allow_paths,
-                None,
-                resolved_cwd.as_ref().map(|(cwd, _)| cwd.as_str()),
+                config.shell_max_command_bytes_effective(),
             )
+            .or_else(|| {
+                crate::tools::ctx_shell::validate_command_in_cwd(
+                    &command,
+                    &write_allow_paths,
+                    None,
+                    resolved_cwd.as_ref().map(|(cwd, _)| cwd.as_str()),
+                )
+            })
         {
             // The command never ran — report as a tool error so MCP clients
             // (guards, retry logic) can detect it programmatically (#389).

@@ -6,6 +6,18 @@ Current positioning: [LeanCTX Engine — Context Gateway for AI Systems](docs/PO
 
 ## [Unreleased]
 
+## [3.12.29] — 2026-12-26
+
+### Added
+
+- **The size limit of a `ctx_shell` command can be set (#2360)**: commands over 8192 bytes were always refused, also long input heredocs such as `python3 - <<EOF` that write no file. `shell_max_command_bytes` in your `config.toml` or `LEAN_CTX_SHELL_MAX_COMMAND_BYTES` raises the limit up to 65536 bytes (24576 on Windows). The default stays 8192.
+
+### Fixed
+
+- **`ctx_search` names more of the large files it skipped (#2358)**: the note lists up to 10 files instead of 3 and says how to search one of them. For a single file over 64 MB it now gives the reason.
+
+- **A late interrupt from Codex no longer breaks its next request (#2359)**: over WebSocket, Codex can send `response.interrupt` when the answer has already ended. The proxy replied with an error 400, and Codex took it for the answer to its next request. The proxy now ignores the late interrupt. Reported and analysed by erliangv.
+
 ## [3.12.28] — 2026-12-24
 
 ### Fixed

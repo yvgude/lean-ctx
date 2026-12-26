@@ -178,6 +178,17 @@ fn hook_mode_key() -> KeySchema {
     )
 }
 
+/// `shell_max_command_bytes` (root section); kept here so `sections_core.rs`
+/// stays under the LOC gate.
+fn shell_max_command_bytes_schema() -> KeySchema {
+    key_with_env(
+        "u64?",
+        serde_json::json!(null),
+        "Largest command ctx_shell accepts, in bytes. Raise it for long input heredocs (python3 - <<EOF). null or 0 = 8192. Values above 65536 (24576 on Windows) count as that maximum",
+        "LEAN_CTX_SHELL_MAX_COMMAND_BYTES",
+    )
+}
+
 /// `daemon_max_rss_mb` (root section); kept here so `sections_core.rs` stays
 /// under the LOC gate.
 fn daemon_max_rss_key(cfg: &crate::core::config::Config) -> KeySchema {

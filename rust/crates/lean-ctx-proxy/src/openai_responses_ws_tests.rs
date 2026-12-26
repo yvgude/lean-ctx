@@ -308,6 +308,48 @@ async fn invalid_frame_does_not_start_a_lifecycle_or_record_a_request() {
     assert_eq!(frame["status"], 400);
 }
 
+/// #2359: Codex may send `response.interrupt` when the turn has already ended.
+/// The first frame the client reads afterwards must belong to its next turn.
+#[tokio::test]
+async fn an_interrupt_after_the_turn_gets_no_reply() {
+    use tokio_tungstenite::tungstenite::Message as ClientMessage;
+
+    let _isolation = lean_ctx::core::data_dir::isolated_data_dir();
+    let _community = lean_ctx::core::policy::runtime::TestPolicyOverride::set(None);
+    let (upstream_url, upstream_task) =
+        upstream(axum::http::StatusCode::OK, format!("data: {COMPLETED}\n\n")).await;
+    let state = test_state();
+    let app = axum::Router::new().route(
+        "/v1/responses",
+        axum::routing::get(move |ws: WebSocketUpgrade, headers: HeaderMap| {
+            let (state, url) = (state.clone(), upstream_url.clone());
+            async move { upgrade_to(state, ws, &headers, url, "/v1/responses") }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let bridge_task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let (mut client, _) = tokio_tungstenite::connect_async(format!("ws://{address}/v1/responses"))
+        .await
+        .unwrap();
+
+    for frame in [
+        r#"{"type":"response.interrupt","response_id":"resp_1"}"#,
+        r#"{"type":"response.create","model":"gpt-5.4","input":"next"}"#,
+    ] {
+        client.send(ClientMessage::text(frame)).await.unwrap();
+    }
+    let reply = tokio::time::timeout(std::time::Duration::from_secs(30), client.next())
+        .await
+        .expect("the next turn is answered")
+        .unwrap()
+        .unwrap();
+    let reply: Value = serde_json::from_str(reply.to_text().unwrap()).unwrap();
+    assert_eq!(reply["type"], "response.completed", "{reply}");
+    bridge_task.abort();
+    upstream_task.abort();
+}
+
 #[tokio::test]
 async fn identical_turns_each_dispatch_and_record_once_without_acceptance() {
     let _isolation = lean_ctx::core::data_dir::isolated_data_dir();

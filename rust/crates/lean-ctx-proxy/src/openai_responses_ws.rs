@@ -121,6 +121,8 @@ async fn bridge(
     while let Some(msg) = socket.recv().await {
         let Ok(msg) = msg else { break };
         match msg {
+            // The turn already ended: nothing is left to stop.
+            Message::Text(text) if is_interrupt(text.as_str()) => {}
             Message::Text(text) => {
                 if run_turn(
                     &mut socket,
@@ -700,6 +702,15 @@ where
     });
     let (termination, usage) = stream_sse_to_ws(socket, stream, Some(ledger)).await;
     result(termination, usage)
+}
+
+/// Whether a frame is Codex's `response.interrupt`. The bridge reads the next
+/// frame only after a turn has ended, so an interrupt always arrives late. It
+/// starts no turn, and an error reply would be taken for the next turn's
+/// answer (#2359).
+fn is_interrupt(text: &str) -> bool {
+    serde_json::from_str::<Value>(text)
+        .is_ok_and(|event| event.get("type").and_then(Value::as_str) == Some("response.interrupt"))
 }
 
 /// Converts a client `response.create` WS event into an upstream Responses-API

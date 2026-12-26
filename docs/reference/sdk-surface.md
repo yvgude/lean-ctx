@@ -36,7 +36,7 @@ checkout does not make it Apache-licensed or change existing agreements.
 
 The latest published SDK is 1.3.0 (PyPI `thinkery-leanctx-sdk`, Engine 3.12.2
 companion wheels). The source in `sdk/` is the unreleased 1.4.0 candidate,
-paired with Engine 3.12.28. Use the tagged compatibility contract of the artifact
+paired with Engine 3.12.29. Use the tagged compatibility contract of the artifact
 you install; aligning `main` with an Engine version does not, by itself, publish
 updated packages to any registry.
 

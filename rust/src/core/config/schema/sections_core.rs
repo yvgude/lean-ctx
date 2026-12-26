@@ -937,6 +937,10 @@ pub(super) fn build(sections: &mut BTreeMap<String, SectionSchema>) {
         ),
     );
     root.insert(
+        "shell_max_command_bytes".into(),
+        shell_max_command_bytes_schema(),
+    );
+    root.insert(
         "shell_allow_writes".into(),
         key_with_env(
             "bool",

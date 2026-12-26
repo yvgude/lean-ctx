@@ -22,7 +22,7 @@ pub(crate) use lean_ctx::core::search_walk::{
 /// cap only guards memory against pathological inputs.
 const MAX_EXPLICIT_FILE_SIZE: u64 = 64 * 1024 * 1024;
 /// How many size-skipped files the notes name before collapsing to `+N more`.
-const MAX_NAMED_SKIPS: usize = 3;
+const MAX_NAMED_SKIPS: usize = 10;
 const MAX_MATCH_LINE_WIDTH: usize = 150;
 
 /// Modeled baseline for the *estimated* savings series (GL #479 D1): a native
@@ -273,6 +273,12 @@ fn search_compiled_pattern(
         MAX_EXPLICIT_FILE_SIZE
     } else {
         MAX_FILE_SIZE
+    };
+    // #2358: say what to do about a skipped file, not only that it was skipped.
+    let skip_hint = if size_limit == MAX_EXPLICIT_FILE_SIZE {
+        "; over the 64 MB limit for a single file"
+    } else {
+        "; to search one, give its path directly"
     };
 
     let mut files: Vec<PathBuf> = Vec::new();
@@ -721,7 +727,7 @@ fn search_compiled_pattern(
         }
         if files_skipped_size > 0 {
             msg.push_str(&format!(
-                " ({at_least}{files_skipped_size} large files skipped: {})",
+                " ({at_least}{files_skipped_size} large files skipped: {}{skip_hint})",
                 name_skipped(&skipped_size_files, files_skipped_size)
             ));
         }
@@ -806,7 +812,7 @@ fn search_compiled_pattern(
 
     if files_skipped_size > 0 {
         notes.push_str(&format!(
-            "\n({at_least}{files_skipped_size} files >512KB skipped: {})",
+            "\n({at_least}{files_skipped_size} files >512KB skipped: {}{skip_hint})",
             name_skipped(&skipped_size_files, files_skipped_size)
         ));
     }

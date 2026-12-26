@@ -419,6 +419,8 @@ fn prefixed_block(prefix: &str, with_end: bool, after: After) -> String {
 /// run are withheld once the hold is given up).
 #[test]
 fn exec_stream_never_shows_key_material_in_any_shape_or_split() {
+    // The redaction reads the global config: keep other tests' config out.
+    let _data = lean_ctx::core::data_dir::isolated_data_dir();
     let prefixes = [
         "",
         "+",
@@ -507,6 +509,8 @@ fn exec_stream_holds_a_block_to_its_end_and_withholds_one_over_the_bound() {
 /// the final document.
 #[test]
 fn exec_stream_releases_ordinary_lines_after_a_mere_mention() {
+    // The redaction reads the global config: keep other tests' config out.
+    let _data = lean_ctx::core::data_dir::isolated_data_dir();
     let (begin, _) = key_markers();
     let hits = [
         "src/a.rs:3: const H: &str = \"",

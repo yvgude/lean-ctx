@@ -133,11 +133,25 @@ fn validate_allows_heredoc_without_file_redirect() {
 }
 
 #[test]
-fn validate_blocks_oversized_commands() {
-    let huge = "x".repeat(MAX_COMMAND_BYTES + 1);
-    let result = validate_command(&huge);
-    assert!(result.is_some());
-    assert!(result.unwrap().contains("too large"));
+fn command_size_limit_follows_the_config_up_to_the_ceiling() {
+    let limit = |bytes| {
+        lean_ctx::core::config::Config {
+            shell_max_command_bytes: bytes,
+            ..Default::default()
+        }
+        .shell_max_command_bytes_effective()
+    };
+    // A 12 KB input heredoc: refused by default, accepted once raised (#2360).
+    let heredoc = format!("python3 - <<'EOF'\n{}\nEOF", "x".repeat(12_000));
+    let refusal = oversized_command(&heredoc, limit(None)).expect("over the default");
+    assert!(refusal.contains("limit 8192") && refusal.contains("shell_max_command_bytes"));
+    assert!(oversized_command(&heredoc, limit(Some(0))).is_some());
+    assert!(oversized_command(&heredoc, limit(Some(16_384))).is_none());
+    // The ceiling is the size the shell gate validates, whatever the user sets.
+    let gate = lean_ctx::core::shell_allowlist::MAX_VALIDATED_COMMAND_BYTES;
+    assert!(oversized_command(&"x".repeat(gate + 1), limit(Some(u64::MAX))).is_some());
+    #[cfg(not(windows))]
+    assert!(oversized_command(&"x".repeat(gate), limit(Some(u64::MAX))).is_none());
 }
 
 #[test]

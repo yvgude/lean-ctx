@@ -1004,6 +1004,23 @@ fn directory_walk_names_the_large_files_it_skipped() {
     assert!(out.starts_with("0 matches"), "{out}");
     assert!(out.contains("large files skipped"), "{out}");
     assert!(out.contains("big.log"), "skipped file must be named: {out}");
+
+    // #2358: with more large files than the old limit of three, the rest hid
+    // behind "+N more" and the note did not say how to search them.
+    for i in 0..11 {
+        let file = dir.path().join(format!("log{i:02}.txt"));
+        std::fs::write(file, large_log("NEEDLE_1917")).unwrap();
+    }
+    let out = search_text("NEEDLE_1917", &dir.path().to_string_lossy(), None);
+    assert!(out.contains("12 large files skipped"), "{out}");
+    assert!(out.contains("log08.txt, +2 more"), "{out}");
+    assert!(out.contains("give its path directly"), "{out}");
+
+    let huge = dir.path().join("huge.txt");
+    let handle = std::fs::File::create(&huge).unwrap();
+    handle.set_len(MAX_EXPLICIT_FILE_SIZE + 1).unwrap();
+    let out = search_text("NEEDLE_1917", &huge.to_string_lossy(), None);
+    assert!(out.contains("over the 64 MB limit"), "{out}");
 }
 
 fn search_text(pattern: &str, root: &str, include: Option<&str>) -> String {
