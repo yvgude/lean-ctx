@@ -1,5 +1,5 @@
 schema = "leanctx.third-party-notices-approval/v1"
-approved_content_sha256 = "cea1434cffa8e98556fa72675f17b0c06d2c7a7bb374cbfe3c97ab361c3fb753"
+approved_content_sha256 = "d5fa2ccbbdbc8703ecc7aa7d02afe2cad6e10996b1ddcd965ec390c55c5fb945"
 approving_owner = "Yves Gugger"
-approval_evidence = "Copyright owner approval of the generated THIRD_PARTY_NOTICES (GENERATED AND APPROVED variant of scripts/generate-third-party-notices.py) for release 3.12.28 after the 3.12.28 version bump and the lean-ctx-protocol 0.10.4 bump (Cargo.lock, SBOM, asset-manifest and npm package-lock digests; no new crate, no license change), given in the Claude Code session on 2026-12-24."
-approved_at = "2026-12-24"
+approval_evidence = "Copyright owner approval of the generated THIRD_PARTY_NOTICES (GENERATED AND APPROVED variant of scripts/generate-third-party-notices.py) for release 3.12.29 after the 3.12.29 version bump and the hono 4.13.28 update (Cargo.lock, SBOM, asset-manifest and npm package-lock digests; no new crate, no license change), given in the Claude Code session on 2026-12-26."
+approved_at = "2026-12-26"

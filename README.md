@@ -308,5 +308,4 @@ If LeanCTX helps you, a star helps other people find it.
 The engine and its open interfaces (`rust/`, `packages/`, `docs/`, `scripts/`) are
 [Apache-2.0](LICENSE.md). [LICENSE_MATRIX.toml](LICENSE_MATRIX.toml) states the
 license of every path. `sdk/` and `ee/`, where present in a development checkout,
-keep their own terms and are not Apache-2.0; [SOURCE_LAYOUT.md](SOURCE_LAYOUT.md)
-lists them.
+keep their own terms and are not Apache-2.0.

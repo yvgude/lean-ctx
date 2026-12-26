@@ -828,6 +828,13 @@ pub struct Config {
     #[serde(default)]
     pub shell_heavy_timeout_secs: Option<u64>,
 
+    /// Largest command text `ctx_shell` accepts, in bytes. `None` resolves to
+    /// 8192. Read through [`Config::shell_max_command_bytes_effective`], which
+    /// caps it at what the shell gate validates. Override via
+    /// `LEAN_CTX_SHELL_MAX_COMMAND_BYTES`.
+    #[serde(default)]
+    pub shell_max_command_bytes: Option<u64>,
+
     /// Extra command prefixes that get the heavy timeout ceiling. Merged with
     /// the built-in list. Useful for project-specific long-running scripts.
     /// Example: `shell_heavy_prefixes = ["python3 ", "./scripts/"]`

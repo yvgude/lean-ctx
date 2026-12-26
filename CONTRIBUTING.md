@@ -293,18 +293,20 @@ cd rust && cargo test --lib addons::registry
 
 ## Contributor License Agreement (CLA)
 
-Before a new v4 contribution can be merged, you need to sign
-[CLA v2](legal/cla/CLA-v2.md). CLA Assistant comments on your PR and you sign by
-replying:
+Before your first contribution can be merged, you need to sign our
+[CLA](CLA.md) once. A bot comments on your PR and you sign by replying with
+exactly this sentence:
 
-> I have read LeanCTX CLA v2 and I hereby sign it
+> I have read the CLA Document and I hereby sign the CLA
 
-CLA v2 permits open-source, source-available, commercial, proprietary, and
-dual-license distribution while preserving contributor ownership. Historical
-CLA-v1 signatures are not treated as CLA-v2 signatures.
+The signature covers your later PRs too. If the bot does not react, comment
+`recheck` on the PR.
+
+You keep the ownership of your work. `CLA.md` states the rights you grant,
+including the right to license the project under other terms.
 
 ## License
 
 LeanCTX uses the path-level terms in [LICENSE.md](LICENSE.md) and
 `LICENSE_MATRIX.toml`; the applicable license is determined by contribution
-path and accepted CLA-v2 terms.
+path.

@@ -209,6 +209,7 @@ impl Default for Config {
             shell_security: None,
             shell_timeout_secs: None,
             shell_heavy_timeout_secs: None,
+            shell_max_command_bytes: None,
             shell_heavy_prefixes: Vec::new(),
             shell_allow_writes: false,
             write_allow_paths: Vec::new(),

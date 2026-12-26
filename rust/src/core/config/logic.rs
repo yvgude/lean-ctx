@@ -321,6 +321,26 @@ impl Config {
         }
     }
 
+    /// The largest command `ctx_shell` accepts, in bytes
+    /// (`LEAN_CTX_SHELL_MAX_COMMAND_BYTES` > `config.toml` > 8192).
+    ///
+    /// The ceiling is what the shell gate validates
+    /// (`shell_allowlist::MAX_VALIDATED_COMMAND_BYTES`). On Windows it is lower,
+    /// because a command line there holds at most 32767 characters. Zero and
+    /// unreadable values are ignored.
+    #[must_use]
+    pub fn shell_max_command_bytes_effective(&self) -> usize {
+        const DEFAULT: u64 = 8192;
+        const CEILING: usize = if cfg!(windows) { 24 * 1024 } else { 64 * 1024 };
+        let limit = std::env::var("LEAN_CTX_SHELL_MAX_COMMAND_BYTES")
+            .ok()
+            .and_then(|raw| raw.trim().parse::<u64>().ok())
+            .filter(|n| *n > 0)
+            .or_else(|| self.shell_max_command_bytes.filter(|n| *n > 0))
+            .unwrap_or(DEFAULT);
+        usize::try_from(limit).map_or(CEILING, |n| n.min(CEILING))
+    }
+
     /// Returns the effective paths where shell output capture may write.
     /// Empty configuration intentionally falls back to OS temp directories.
     pub fn shell_write_allow_paths_effective(&self) -> Vec<String> {
