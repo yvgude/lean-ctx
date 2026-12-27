@@ -195,7 +195,12 @@ fn corpus_revision(arguments: Option<&Map<String, Value>>, project_root: &str) -
         // Nothing on disk to drift; the path is part of the key already.
         return Some(0);
     }
-    lean_ctx::core::search_index::corpus_signature(&root.to_string_lossy(), true, false)
+    lean_ctx::core::search_index::corpus_signature_within(
+        &root.to_string_lossy(),
+        true,
+        false,
+        crate::tools::ctx_search::cache_key_deadline(),
+    )
 }
 
 fn cache_allowed_for_current_egress(config: &lean_ctx::core::config::Config) -> bool {

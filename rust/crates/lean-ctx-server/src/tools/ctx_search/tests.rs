@@ -1057,6 +1057,24 @@ fn a_search_stopped_by_the_deadline_still_names_every_large_file() {
 }
 
 #[test]
+fn a_search_that_ran_out_of_time_while_listing_says_so() {
+    let _no_policy = no_policy();
+    // #2364: the limit started after the listing, so a walk that used it up
+    // read as a complete search of an empty scope.
+    let _lock = lean_ctx::core::data_dir::test_env_lock();
+    let dir = tempfile::tempdir().unwrap();
+    for i in 0..500 {
+        std::fs::write(dir.path().join(format!("m{i:03}.txt")), "x").unwrap();
+    }
+    lean_ctx::test_env::set_var("LEAN_CTX_DISABLE_SEARCH_INDEX", "1");
+    lean_ctx::test_env::set_var("LEAN_CTX_SEARCH_DEADLINE_MS", "1");
+    let out = search_text("FINDME_2364", &dir.path().to_string_lossy(), Some("*.none"));
+    lean_ctx::test_env::remove_var("LEAN_CTX_SEARCH_DEADLINE_MS");
+    lean_ctx::test_env::remove_var("LEAN_CTX_DISABLE_SEARCH_INDEX");
+    assert!(out.contains("stopped at the time budget"), "{out}");
+}
+
+#[test]
 fn warm_index_names_the_large_files_it_skipped() {
     let _no_policy = no_policy();
     // #2347: with a warm trigram index the file list comes from the index,

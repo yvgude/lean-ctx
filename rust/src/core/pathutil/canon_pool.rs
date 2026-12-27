@@ -248,9 +248,12 @@ fn worker_loop(
 
 #[cfg(test)]
 mod tests {
-    use super::{CanonPool, Outcome};
+    use super::{CanonPool, Job, Outcome};
     use crate::core::pathutil::canonicalize_bounded_in;
     use std::path::{Path, PathBuf};
+    use std::sync::atomic::Ordering;
+    use std::sync::mpsc;
+    use std::time::Instant;
 
     fn pool_fast_resolve(p: &Path) -> PathBuf {
         p.join("fast")
@@ -330,47 +333,78 @@ mod tests {
         assert!(started.elapsed() < std::time::Duration::from_millis(390));
     }
 
+    /// Closed until the saturation test opens it: its hung resolves end when the
+    /// test says so, not after a time a slow machine can overrun.
+    static HANG_OPEN: (std::sync::Mutex<bool>, std::sync::Condvar) =
+        (std::sync::Mutex::new(false), std::sync::Condvar::new());
+
+    fn pool_hung_resolve(p: &Path) -> PathBuf {
+        let mut open = HANG_OPEN.0.lock().unwrap();
+        while !*open {
+            open = HANG_OPEN.1.wait(open).unwrap();
+        }
+        p.join("hung")
+    }
+
     #[test]
     fn canonicalize_pool_saturation_fails_fast_and_recovers() {
         let pool = CanonPool::new(1, 1, 1);
         let p = Path::new("/lean-ctx-2333/saturate");
-        let t = std::time::Duration::from_millis(50);
+        // Long enough for a loaded machine to start the job before its deadline.
+        let t = std::time::Duration::from_secs(1);
 
         // 1: idle worker takes it and hangs.
         assert!(matches!(
-            pool.run(p, t, pool_slow_resolve),
+            pool.run(p, t, pool_hung_resolve),
             Outcome::TimedOut
         ));
         // 2: worker busy and stalled -> bounded overflow thread, also hangs.
         assert!(matches!(
-            pool.run(p, t, pool_slow_resolve),
+            pool.run(p, t, pool_hung_resolve),
             Outcome::TimedOut
         ));
         // 3: overflow cap reached -> queued behind the hung worker.
         assert!(matches!(
-            pool.run(p, t, pool_slow_resolve),
+            pool.run(p, t, pool_hung_resolve),
             Outcome::TimedOut
         ));
         // 4: overflow cap reached and queue full -> immediate fallback, no new thread, no wait.
+        let long = std::time::Duration::from_secs(30);
         let started = std::time::Instant::now();
         assert!(matches!(
-            pool.run(p, t, pool_slow_resolve),
+            pool.run(p, long, pool_hung_resolve),
             Outcome::Saturated
         ));
-        assert!(started.elapsed() < t);
+        assert!(started.elapsed() < long);
         assert_eq!(pool.threads_spawned(), 2);
 
         // The public wrapper maps saturation to the timeout semantics.
         assert_eq!(
-            canonicalize_bounded_in(&pool, p, 50, pool_slow_resolve),
+            canonicalize_bounded_in(&pool, p, 50, pool_hung_resolve),
             p,
             "saturation must return the input path like a timeout"
         );
 
         // Once the hung work finishes the worker serves again (the stale queued
         // job is skipped, not resolved for nobody) without new threads.
-        std::thread::sleep(std::time::Duration::from_millis(700));
-        let got = pool.run(p, std::time::Duration::from_secs(2), pool_fast_resolve);
+        *HANG_OPEN.0.lock().unwrap() = true;
+        HANG_OPEN.1.notify_all();
+        // The worker counts as idle before it takes the stale job, so an idle
+        // worker alone does not mean the queue has room: `send` waits for that.
+        let (reply, served) = mpsc::sync_channel(1);
+        let next = Job {
+            path: p.to_path_buf(),
+            resolve: pool_fast_resolve,
+            deadline: Instant::now() + long,
+            reply,
+        };
+        assert!(pool.queue.send(next).is_ok());
+        assert_eq!(served.recv_timeout(long).unwrap(), p.join("fast"));
+        let served_at = Instant::now();
+        while pool.idle.load(Ordering::Acquire) == 0 && served_at.elapsed() < long {
+            std::thread::yield_now();
+        }
+        let got = pool.run(p, long, pool_fast_resolve);
         assert!(matches!(got, Outcome::Done(ref r) if *r == p.join("fast")));
         assert_eq!(pool.threads_spawned(), 2);
     }

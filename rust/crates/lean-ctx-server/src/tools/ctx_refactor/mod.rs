@@ -338,7 +338,7 @@ pub(crate) fn resolve_name_path_scoped(
         0 => Err(format!(
             "NO_SYMBOL: '{name_path}' did not resolve to any indexed symbol. \
              A file created since the index was built is not in it yet — run \
-             ctx_search(action=reindex), pass 'path' so the file can be parsed \
+             ctx_index(action=\"build\"), pass 'path' so the file can be parsed \
              directly, or target the span with 'path'+'line'."
         )),
         1 => Ok(Resolved {

@@ -143,7 +143,7 @@ pub fn removed_tool(name: &str) -> Option<RemovedTool> {
         // #509 search consolidation: one ctx_search entry, `action` picks the engine.
         "ctx_semantic_search" => superseded(
             "ctx_search",
-            "ctx_search with action=\"semantic\" (query=…); reindex/find_related are actions too",
+            "ctx_search with action=\"semantic\" (query=…); find_related is an action too, ctx_index rebuilds",
         ),
         "ctx_symbol" => superseded(
             "ctx_search",

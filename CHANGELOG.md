@@ -6,6 +6,16 @@ Current positioning: [LeanCTX Engine — Context Gateway for AI Systems](docs/PO
 
 ## [Unreleased]
 
+## [3.12.30] — 2026-12-27
+
+### Fixed
+
+- **The time limit of `ctx_search` covers the whole call (#2364)**: it only started once the files were listed, so on a very large tree a search could run far beyond the 10 seconds. Checking the index and listing the files now count too. If the time runs out there, you get the matches found so far and a note that the search is incomplete.
+
+- **`find_related` accepts the paths that search results show (#2365)**: on Windows, results print `/` while the index holds `\`, so a copied path was answered with "no indexed chunk found". Paths with `/`, `\` or a leading `./` and absolute paths now work. The error messages name `ctx_index(action="build")` instead of the removed `reindex` action.
+
+- **The npm install works from Git Bash on Windows (#2366)**: it called the `tar` of Git Bash, which cannot read the zip file. The installer now uses the `tar` that comes with Windows, gives the reason if unpacking fails and keeps the previous binary in that case.
+
 ## [3.12.29] — 2026-12-26
 
 ### Added
