@@ -393,6 +393,23 @@ function sha256File(file) {
   return crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
 }
 
+// In Git Bash a plain `tar` is GNU tar, which reads no zip and takes the drive
+// letter of `C:\…` for a remote host. Windows ships its own bsdtar (#2366).
+function tarCommand(isWin = IS_WIN, env = process.env, exists = fs.existsSync) {
+  if (!isWin) return "tar";
+  const own = path.win32.join(env.SystemRoot || env.windir || "C:\\Windows", "System32", "tar.exe");
+  return exists(own) ? own : "tar";
+}
+
+function extractWithTar(args, options = {}) {
+  try {
+    execFileSync(tarCommand(), args, { ...options, stdio: ["ignore", "ignore", "pipe"], windowsHide: true });
+  } catch (err) {
+    const reason = String((err.stderr && err.stderr.toString()) || err.message).trim().split("\n")[0];
+    throw new Error(`could not unpack the archive: ${reason}`);
+  }
+}
+
 async function installCockpit(engine, release, target, io = {}) {
   const env = io.env || process.env;
   const log = io.log || console.log;
@@ -422,7 +439,7 @@ async function installCockpit(engine, release, target, io = {}) {
     }
     const extractDir = path.join(tmpDir, "extract");
     fs.mkdirSync(extractDir);
-    execFileSync("tar", ["-xzf", archive, "-C", extractDir], { stdio: "ignore", timeout: 60000 });
+    extractWithTar(["-xzf", archive, "-C", extractDir], { timeout: 60000 });
     const bundle = path.join(extractDir, "lean-ctx-cockpit");
     if (!fs.existsSync(path.join(bundle, "manifest.json"))) {
       throw new Error("the bundle could not be unpacked");
@@ -573,7 +590,13 @@ async function main() {
       const oldBin = BINARY_PATH + ".old";
       try { fs.unlinkSync(oldBin); } catch {}
       try { fs.renameSync(BINARY_PATH, oldBin); } catch {}
-      execFileSync("tar", ["-xf", archivePath, "-C", BIN_DIR], { stdio: "ignore" });
+      try {
+        extractWithTar(["-xf", archivePath, "-C", BIN_DIR]);
+      } catch (err) {
+        // Keep the previous binary usable instead of leaving none.
+        try { if (!fs.existsSync(BINARY_PATH)) fs.renameSync(oldBin, BINARY_PATH); } catch {}
+        throw err;
+      }
       try { fs.unlinkSync(oldBin); } catch {}
     } else {
       await extractTarGz(archivePath, BIN_DIR, "lean-ctx");
@@ -590,7 +613,7 @@ async function main() {
 
 if (require.main !== module) {
   // Loaded by tests: expose the pieces, run nothing.
-  module.exports = { installCockpit, expectedSha256 };
+  module.exports = { installCockpit, expectedSha256, tarCommand };
 } else main().catch((err) => {
   console.error(`\nlean-ctx: installation failed: ${err.message}`);
   console.error("");

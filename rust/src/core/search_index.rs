@@ -194,6 +194,7 @@ impl SearchIndex {
             respect_gitignore,
             allow_secret_paths,
             None,
+            None,
             |path, state| {
                 sig_sum = sig_sum.wrapping_add(file_sig(path, state));
                 file_count += 1;
@@ -452,11 +453,13 @@ fn glob_matches(path: &Path, includes: &[Pattern], root: &Path) -> bool {
 /// Secret-like files under `root` that match `includes`, for boundary-skip
 /// reporting on the trigram-index fast path (#1481). The include filter runs
 /// before the secret-like check so the note reflects only files the query
-/// would have searched.
+/// would have searched. Past `deadline` the walk stops, so the list can be
+/// short; the caller checks the clock and says so (#2364).
 pub fn boundary_skipped_files(
     root: &str,
     respect_gitignore: bool,
     includes: &[Pattern],
+    deadline: Option<Instant>,
 ) -> Vec<(String, &'static str)> {
     let root_path = Path::new(root);
     if !root_path.exists() {
@@ -474,7 +477,9 @@ pub fn boundary_skipped_files(
         .git_exclude(respect_gitignore)
         .require_git(false)
         .filter_entry(move |e| {
-            if respect_gitignore {
+            if past(deadline) {
+                false
+            } else if respect_gitignore {
                 crate::core::walk_filter::keep_entry(e)
             } else {
                 crate::core::cloud_files::keep_entry(e)
@@ -504,6 +509,11 @@ pub fn boundary_skipped_files(
     }
     skipped.sort_unstable();
     skipped
+}
+
+/// Whether a walk's time limit has run out (`None`: no limit).
+pub fn past(deadline: Option<Instant>) -> bool {
+    deadline.is_some_and(|limit| Instant::now() >= limit)
 }
 
 /// Intersection of two ascending, deduped `u32` slices.
@@ -536,13 +546,14 @@ fn intersect_sorted(a: &[u32], b: &[u32]) -> Vec<u32> {
 /// `(mtime, size)` identity (`None` only when the platform cannot report mtime).
 /// `visit` returns `false` to stop early. Returns `None` for a missing or unsafe
 /// scan root (HOME, fs root, …), the same guard that makes the caller fall back
-/// to a direct walk. This traversal reads nothing: it is the shared spine of
+/// to a direct walk, and for a walk cut off by `deadline` (#2364). This traversal reads nothing: it is the shared spine of
 /// both [`SearchIndex::build`] and [`corpus_signature`].
 fn walk_index_corpus<F>(
     root: &str,
     respect_gitignore: bool,
     allow_secret_paths: bool,
     includes: Option<&[Pattern]>,
+    deadline: Option<Instant>,
     mut visit: F,
 ) -> Option<()>
 where
@@ -573,10 +584,15 @@ where
         .git_global(respect_gitignore)
         .git_exclude(respect_gitignore)
         .require_git(false)
-        .filter_entry(crate::core::walk_filter::keep_entry)
+        // Checked per entry, not per file: a tree of ignored or empty
+        // directories yields no file for a long time.
+        .filter_entry(move |e| !past(deadline) && crate::core::walk_filter::keep_entry(e))
         .build();
 
     for entry in walker.filter_map(std::result::Result::ok) {
+        if past(deadline) {
+            return None;
+        }
         if entry.file_type().is_none_or(|ft| ft.is_dir()) {
             continue;
         }
@@ -623,7 +639,7 @@ where
             break;
         }
     }
-    Some(())
+    (!past(deadline)).then_some(())
 }
 
 /// Stable per-file contribution to the corpus signature: folds the path with its
@@ -667,6 +683,17 @@ pub fn corpus_signature(
     respect_gitignore: bool,
     allow_secret_paths: bool,
 ) -> Option<u64> {
+    corpus_signature_within(root, respect_gitignore, allow_secret_paths, None)
+}
+
+/// [`corpus_signature`] that gives up at `deadline`: `None`, never a signature
+/// of the part it saw (#2364).
+pub fn corpus_signature_within(
+    root: &str,
+    respect_gitignore: bool,
+    allow_secret_paths: bool,
+    deadline: Option<Instant>,
+) -> Option<u64> {
     let mut sum: u64 = 0;
     let mut count: usize = 0;
     walk_index_corpus(
@@ -674,6 +701,7 @@ pub fn corpus_signature(
         respect_gitignore,
         allow_secret_paths,
         None,
+        deadline,
         |path, state| {
             sum = sum.wrapping_add(file_sig(path, state));
             count += 1;
@@ -771,6 +799,24 @@ pub fn get_fresh(
     respect_gitignore: bool,
     allow_secret_paths: bool,
 ) -> Option<Arc<SearchIndex>> {
+    get_within(root, respect_gitignore, allow_secret_paths, None).map(|(index, _)| index)
+}
+
+/// How old an index may get, when its tree is too large to check in time,
+/// before a search asks for a rebuild. Without the pause every search on such
+/// a tree would start one.
+const UNCHECKED_REBUILD_AFTER: Duration = Duration::from_mins(5);
+
+/// [`get_fresh`] with a time limit for the freshness check (#2364). On a tree
+/// too large to check by `deadline` the resident index comes back with `false`:
+/// its candidates are still worth reading, but files changed since it was built
+/// can be missing, so the caller must call the answer incomplete.
+pub fn get_within(
+    root: &str,
+    respect_gitignore: bool,
+    allow_secret_paths: bool,
+    deadline: Option<Instant>,
+) -> Option<(Arc<SearchIndex>, bool)> {
     // Privileged "ignore gitignore" scans are rare and bypass the index.
     if !respect_gitignore || index_disabled() {
         return None;
@@ -804,16 +850,22 @@ pub fn get_fresh(
     if let Some(window) = coalesce_window()
         && last_verified.is_some_and(|t| t.elapsed() < window)
     {
-        return Some(idx);
+        return Some((idx, true));
     }
 
     // Phase 2 (unlocked): verify the live corpus signature. Deliberately held
     // *outside* the cache mutex so a multi-millisecond stat-walk never serializes
     // other roots or concurrent searches.
-    match corpus_signature(root, respect_gitignore, allow_secret_paths) {
+    match corpus_signature_within(root, respect_gitignore, allow_secret_paths, deadline) {
         Some(sig) if sig == idx.signature => {
             mark_verified(root);
-            Some(idx)
+            Some((idx, true))
+        }
+        None if past(deadline) => {
+            if last_verified.is_none_or(|t| t.elapsed() >= UNCHECKED_REBUILD_AFTER) {
+                request_build(root, respect_gitignore, allow_secret_paths);
+            }
+            Some((idx, false))
         }
         _ => {
             // Corpus changed (or root no longer indexable): walk accurately now

@@ -58,6 +58,12 @@ const serve = (text) => async () => text;
     assert.match(source, /releases\/tags\/\$\{RELEASE_TAG\}/);
     assert.match(source, /const VERSION = require\("\.\/package\.json"\)\.version;/);
     assert.match(version, /^\d+\.\d+\.\d+$/);
+    // #2366: Git Bash puts GNU tar first on PATH, which cannot read the zip.
+    const { tarCommand } = require("./postinstall.js");
+    const system = "C:\\Windows\\System32\\tar.exe";
+    assert.equal(tarCommand(true, { SystemRoot: "C:\\Windows" }, (p) => p === system), system);
+    assert.equal(tarCommand(true, { SystemRoot: "C:\\Windows" }, () => false), "tar");
+    assert.equal(tarCommand(false, {}, () => true), "tar");
     console.log("postinstall checksum verification fails closed: ok");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

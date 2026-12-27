@@ -256,7 +256,7 @@ fn resolve_name_path_unknown_is_no_symbol() {
     let err = super::resolve_name_path("ZzzNoSuchSymbol123", &root).unwrap_err();
     assert!(err.starts_with("NO_SYMBOL"), "got: {err}");
     assert!(
-        err.contains("reindex"),
+        err.contains("ctx_index(action="),
         "NO_SYMBOL must name a way forward: {err}"
     );
 

@@ -8,6 +8,7 @@ use lean_ctx::core::embedding_index::EmbeddingIndex;
 #[cfg(feature = "embeddings")]
 use lean_ctx::core::embeddings::EmbeddingEngine;
 use lean_ctx::core::hybrid_search::HybridResult;
+use lean_ctx::core::protocol::display_path;
 
 /// Performs semantic code search using BM25, dense embeddings, or hybrid ranking.
 #[allow(clippy::too_many_arguments)]
@@ -608,6 +609,29 @@ fn guarded_legacy(path: &str, operation: impl FnOnce() -> String) -> String {
     .unwrap_or_else(|error| format!("ERR: {error}"))
 }
 
+/// `path` as the index may spell it, with forward slashes: relative to one of
+/// `roots`, without a leading `./`. Results print `/` on every system, while a
+/// Windows index holds `\`, so a copied path never matched (#2365).
+fn index_relative(path: &str, roots: &[&str]) -> String {
+    let plain = |p: &str| {
+        let p = display_path(p);
+        p.strip_prefix("//?/").map_or(p.clone(), str::to_string)
+    };
+    let path = plain(path);
+    for root in roots {
+        let root = plain(root);
+        let root = root.trim_end_matches('/');
+        if let Some((head, tail)) = path.split_at_checked(root.len())
+            && (head == root || cfg!(windows) && head.eq_ignore_ascii_case(root))
+            && !root.is_empty()
+            && let Some(rel) = tail.strip_prefix('/')
+        {
+            return rel.to_string();
+        }
+    }
+    path.trim_start_matches("./").to_string()
+}
+
 fn handle_find_related_inner(
     file_path: &str,
     line: usize,
@@ -623,8 +647,20 @@ fn handle_find_related_inner(
 
     let index = BM25Index::load_or_build(root);
     if index.doc_count == 0 {
-        return "ERR: empty index. Try action=reindex first.".to_string();
+        return "ERR: empty index. Run ctx_index(action=\"build\") first.".to_string();
     }
+
+    // Prefer the exact spelling: on Unix a backslash is a legal file name byte.
+    let indexed_path = if index.chunks.iter().any(|c| c.file_path == file_path) {
+        file_path.to_string()
+    } else {
+        let wanted = index_relative(file_path, &[&root.to_string_lossy(), project_root]);
+        index
+            .chunks
+            .iter()
+            .find(|c| display_path(&c.file_path) == wanted)
+            .map_or(wanted, |c| c.file_path.clone())
+    };
 
     // The chunk's text becomes the query: a chunk of a loaded index whose
     // source no longer admits it (G04, one serve-time gate for this request)
@@ -637,7 +673,7 @@ fn handle_find_related_inner(
             index
                 .chunks
                 .iter()
-                .find(|c| c.file_path == file_path && c.start_line <= line && c.end_line >= line)
+                .find(|c| c.file_path == indexed_path && c.start_line <= line && c.end_line >= line)
                 .filter(|chunk| {
                     lean_ctx::core::bm25_index::source_gate::chunk_served(&mut gate, chunk)
                 })
@@ -646,12 +682,13 @@ fn handle_find_related_inner(
 
     let Some(source_chunk) = source_chunk else {
         return format!(
-            "ERR: no indexed chunk found at {file_path}:{line}. Try action=reindex first."
+            "ERR: no indexed chunk found at {file_path}:{line}. \
+             Build or refresh the index with ctx_index(action=\"build\")."
         );
     };
 
     let query_text = source_chunk.content.clone();
-    let source_file = source_chunk.file_path.clone();
+    let source_file = display_path(&source_chunk.file_path);
     let source_start = source_chunk.start_line;
 
     let compact = crp_mode != CrpMode::Off;
@@ -660,7 +697,7 @@ fn handle_find_related_inner(
 
     let mut lines: Vec<String> = results
         .into_iter()
-        .filter(|l| !l.contains(&format!("{source_file}:{source_start}-")))
+        .filter(|l| !display_path(l).contains(&format!("{source_file}:{source_start}-")))
         .take(top_k)
         .collect();
 

@@ -535,6 +535,12 @@ fn get_fresh_serves_unchanged_then_refuses_after_edit() {
         get_fresh(&root, true, false).is_some(),
         "an unchanged corpus must serve the resident index"
     );
+    // #2364: no time to check it → served, but marked as unchecked.
+    let expired = Some(Instant::now());
+    assert!(matches!(
+        get_within(&root, true, false, expired),
+        Some((_, false))
+    ));
 
     // Native edit (size changes) → the now-stale index is refused so the
     // caller walks the live corpus instead of trusting outdated trigrams.

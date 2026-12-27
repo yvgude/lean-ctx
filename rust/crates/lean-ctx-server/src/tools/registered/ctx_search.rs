@@ -784,10 +784,11 @@ fn regex_cache_builder(
     // Directory mtime does not change when an existing source is rewritten.
     // Reuse the index's bounded metadata walk; an uncheckable corpus is never
     // eligible for a legacy delivery stub, including after policy removal.
-    let revision = lean_ctx::core::search_index::corpus_signature(
+    let revision = lean_ctx::core::search_index::corpus_signature_within(
         &canonical.to_string_lossy(),
         respect_gitignore,
         allow_secret_paths,
+        crate::tools::ctx_search::cache_key_deadline(),
     )?;
     Some(SearchQueryKey {
         pattern: pattern.into(),

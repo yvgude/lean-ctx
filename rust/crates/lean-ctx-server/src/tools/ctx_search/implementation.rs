@@ -10,6 +10,7 @@ use regex::RegexBuilder;
 
 use crate::tools::CrpMode;
 use lean_ctx::core::protocol;
+use lean_ctx::core::search_index::past;
 use lean_ctx::core::tokens::count_tokens;
 use lean_ctx_ext::core::symbol_map::{self, SymbolMap};
 
@@ -111,6 +112,8 @@ impl SearchOutcome {
 /// *other* pathological case (a gigantic corpus, a stuck network mount): the
 /// tool returns partial results with a hint instead of appearing to hang.
 /// Tunable via `LEAN_CTX_SEARCH_DEADLINE_MS` (`0` disables). Default 10s.
+/// It covers the whole call: checking the index and listing the files spend
+/// from the same budget as reading them (#2364).
 fn search_deadline() -> Option<Duration> {
     const DEFAULT_MS: u64 = 10_000;
     let ms = std::env::var("LEAN_CTX_SEARCH_DEADLINE_MS")
@@ -118,6 +121,17 @@ fn search_deadline() -> Option<Duration> {
         .and_then(|v| v.trim().parse::<u64>().ok())
         .unwrap_or(DEFAULT_MS);
     (ms > 0).then(|| Duration::from_millis(ms))
+}
+
+/// Checking the index against the tree gets at least this long, so a small
+/// project keeps a checked index however short the budget is.
+const MIN_INDEX_CHECK: Duration = Duration::from_millis(100);
+
+/// Time limit for fingerprinting the tree to build a cache key: a tenth of the
+/// search budget. That walk runs before the search itself, and a tree that
+/// takes longer is simply not cached (#2364).
+pub(crate) fn cache_key_deadline() -> Option<Instant> {
+    search_deadline().map(|budget| Instant::now() + budget / 10)
 }
 
 /// Back-compat shim: the pre-#870 8-arg entry point. Delegates to
@@ -211,6 +225,12 @@ fn search_compiled_pattern(
     exclude: Option<&str>,
     exclude_pattern: Option<&str>,
 ) -> SearchOutcome {
+    let started = Instant::now();
+    let budget = search_deadline();
+    let deadline = budget.map(|budget| started + budget);
+    // Listing may not eat the whole budget: the files found by then still get
+    // read, so a huge tree answers with partial matches instead of none.
+    let listing_deadline = budget.map(|budget| started + budget * 3 / 4);
     // `include` is a glob matched against each file's path *relative to* `dir`
     // (e.g. `*.ts`, `*.{rs,ts}`, `src/**/*.tsx`). Bare globs without `/` match
     // at any directory depth (like `rg --glob`), so `*.ts` finds `a/b.ts` too.
@@ -315,10 +335,20 @@ fn search_compiled_pattern(
     let mut narrowed_scope: Option<usize> = None;
     // The files over the size cap that a warm index already knows.
     let mut known_oversized: HashSet<PathBuf> = HashSet::new();
+    // The file list is not known to be complete: the budget ran out while
+    // listing the tree or while checking the index against it.
+    let mut listing_cut = false;
+    // The index counted every large file, and that count is still current.
+    let mut large_files_known = false;
     let used_index = if !protected
-        && let Some(idx) =
-            lean_ctx::core::search_index::get_fresh(dir, respect_gitignore, allow_secret_paths)
-    {
+        && let Some((idx, checked)) = lean_ctx::core::search_index::get_within(
+            dir,
+            respect_gitignore,
+            allow_secret_paths,
+            budget.map(|budget| started + (budget / 2).max(MIN_INDEX_CHECK)),
+        ) {
+        listing_cut = !checked;
+        large_files_known = checked;
         let candidates = idx.candidate_paths(pattern, &include_patterns, root);
         if matches!(
             candidates,
@@ -347,7 +377,9 @@ fn search_compiled_pattern(
                 dir,
                 respect_gitignore,
                 &include_patterns,
+                listing_deadline,
             );
+            listing_cut |= past(listing_deadline);
         }
         true
     } else {
@@ -367,7 +399,9 @@ fn search_compiled_pattern(
             .git_exclude(respect_gitignore)
             .require_git(false)
             .filter_entry(move |e| {
-                if respect_gitignore {
+                if past(listing_deadline) {
+                    false
+                } else if respect_gitignore {
                     lean_ctx::core::walk_filter::keep_entry(e)
                 } else {
                     lean_ctx::core::cloud_files::keep_entry(e)
@@ -376,6 +410,9 @@ fn search_compiled_pattern(
             .build();
 
         for entry in walker.filter_map(std::result::Result::ok) {
+            if past(listing_deadline) {
+                break;
+            }
             if entry.file_type().is_none_or(|ft| ft.is_dir()) {
                 continue;
             }
@@ -409,6 +446,7 @@ fn search_compiled_pattern(
             // exact same eligibility rules.
             files.push(path.to_path_buf());
         }
+        listing_cut = past(listing_deadline);
         skipped_boundary_files.sort_unstable();
     }
 
@@ -473,7 +511,6 @@ fn search_compiled_pattern(
             ));
         }
     };
-    let deadline = search_deadline().map(|budget| Instant::now() + budget);
     for (position, path) in files.iter().enumerate() {
         if matches.len() >= max_results {
             cap_hit = true;
@@ -483,7 +520,7 @@ fn search_compiled_pattern(
         // Stop gracefully instead of appearing to hang on a pathological corpus
         // or a stuck read (#336): once the wall-clock budget is spent, return
         // the partial results gathered so far with a hint to narrow the search.
-        if deadline.is_some_and(|dl| Instant::now() >= dl) {
+        if past(deadline) {
             deadline_hit = true;
             // #2350: large files sorted after this point would be missing from
             // the skip note. The index knows them, so a stat each names them;
@@ -700,6 +737,7 @@ fn search_compiled_pattern(
         });
     }
 
+    deadline_hit |= listing_cut;
     let incomplete = deadline_hit || budget_hit;
     if incomplete && let Some(call) = lean_ctx::core::context_admission::capture::current() {
         call.mark_incomplete();
@@ -707,7 +745,7 @@ fn search_compiled_pattern(
 
     let files_covered = files_searched.saturating_add(index_pruned);
     // Without an index, large files after the stopping point stay unknown.
-    let at_least = if deadline_hit && !used_index {
+    let at_least = if deadline_hit && !large_files_known {
         "at least "
     } else {
         ""
@@ -722,7 +760,7 @@ fn search_compiled_pattern(
                 " ({files_withheld} sources withheld under policy)"
             ));
         }
-        if files_in_scope == 0 {
+        if files_in_scope == 0 && !listing_cut {
             msg.push_str(&empty_scope_note(dir, include, exclude));
         }
         if files_skipped_size > 0 {

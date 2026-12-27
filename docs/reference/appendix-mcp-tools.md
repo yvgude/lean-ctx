@@ -148,7 +148,7 @@ removed the tools below. Only the names survive: a call, directly or through
 |--------------|-------------|
 | `ctx_smart_read` | `ctx_read` — auto-selects the mode (omit `mode`, or `mode="auto"`) |
 | `ctx_multi_read` | `ctx_read` — batch-reads via `paths=[…]` |
-| `ctx_semantic_search` | `ctx_search action="semantic"`; reindex/find_related are actions too |
+| `ctx_semantic_search` | `ctx_search action="semantic"`; find_related is an action too, `ctx_index` rebuilds |
 | `ctx_symbol` | `ctx_search action="symbol"` (`name=…`, optional `file`/`kind`) |
 | `ctx_overview`, `ctx_summary`, `ctx_explore` | `ctx_compose(task=…)` — ranked files, symbols and structure for a task |
 | `ctx_plan`, `ctx_compile`, `ctx_fill` | `ctx_compose` selects under the turn budget; read chosen files with `ctx_read` |

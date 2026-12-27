@@ -705,3 +705,24 @@ mod incomplete_index_tests {
         assert_eq!(with_note("hit".into(), None), "hit");
     }
 }
+
+/// GH #2365: results print `/`, a Windows index holds `\\`.
+#[test]
+fn find_related_accepts_every_spelling_of_an_indexed_path() {
+    let roots = ["//?/C:/work/repo", "/private/tmp/repo/"];
+    for spelling in [
+        "src/auth.rs",
+        "src\\auth.rs",
+        "./src/auth.rs",
+        ".\\src\\auth.rs",
+        "C:\\work\\repo\\src\\auth.rs",
+        "/private/tmp/repo/src/auth.rs",
+    ] {
+        assert_eq!(super::index_relative(spelling, &roots), "src/auth.rs");
+    }
+    // A sibling folder that only shares the prefix is another file.
+    assert_eq!(
+        super::index_relative("/private/tmp/repo2/a.rs", &roots),
+        "/private/tmp/repo2/a.rs"
+    );
+}
