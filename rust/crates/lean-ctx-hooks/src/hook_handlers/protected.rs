@@ -7,14 +7,23 @@ use serde_json::{Value, json};
 use std::io::Read;
 use std::time::Duration;
 
+/// Time to read and inspect the payload once a policy is known to apply.
 const BUDGET: Duration = Duration::from_secs(2);
+/// Time to learn whether a policy applies at all. A machine under load needs
+/// seconds for this (#2368). Together with [`BUDGET`] it stays below the 15 s
+/// after which hosts give up on the hook and run the call.
+const POLICY_BUDGET: Duration = Duration::from_secs(8);
 const MAX_PAYLOAD: u64 = 256 * 1024;
 const REASON: &str = "LeanCTX policy requires an inspected output path. Use the configured LeanCTX MCP tools; native and unverified tool paths are blocked.";
+const UNKNOWN_REASON: &str = "LeanCTX could not check in time whether a policy applies here, so this call was blocked. The machine is probably busy; retry the call.";
 
 #[derive(Debug, PartialEq, Eq)]
 enum Admission {
     Unprotected,
     InspectedRoute,
+    /// Whether a policy applies was not answered in time: fail closed, but
+    /// without claiming that there is a policy.
+    PolicyUnknown,
     /// Carries the parsed payload when there is one, so the verdict can take
     /// the dialect the host validates (Claude Code discards the multi-dialect
     /// object, see `build_deny_output`).
@@ -39,23 +48,25 @@ pub fn handle_protected_gate(action: &str) -> bool {
         return false;
     }
     let inline = action == "rewrite-inline";
-    let admission = bounded_admission(BUDGET, move || {
-        if !policy_required() {
-            return Admission::Unprotected;
-        }
+    let admission = admit(bounded(POLICY_BUDGET, policy_required), || {
         if inline {
-            return Admission::Deny(None);
+            return None;
         }
-        inspect_payload(std::io::stdin())
+        bounded(BUDGET, || inspect_payload(std::io::stdin()))
     });
     if admission == Admission::Unprotected {
         return false;
     }
+    let reason = if admission == Admission::PolicyUnknown {
+        UNKNOWN_REASON
+    } else {
+        REASON
+    };
     if inline {
         // This adapter returns shell text rather than a permission decision.
         // Emit a failing command even if a caller ignores the nonzero status.
         println!("false");
-        eprintln!("{REASON}");
+        eprintln!("{reason}");
         std::process::exit(2);
     }
     if admission == Admission::InspectedRoute {
@@ -69,28 +80,37 @@ pub fn handle_protected_gate(action: &str) -> bool {
         Admission::Deny(payload) => payload.as_ref(),
         _ => None,
     };
-    println!("{}", decision_output(action, payload));
-    if action == "deny" {
-        // The generic deny adapter also serves exit-code based hosts (Devin /
-        // Windsurf). Preserve their blocking exit; Claude also blocks on exit 2
-        // and uses this static stderr reason instead of treating it as a crash.
-        eprintln!("{REASON}");
-        std::process::exit(2);
+    println!("{}", decision_output(action, payload, reason));
+    let code = decision_exit_code(action, payload);
+    if code != 0 {
+        eprintln!("{reason}");
+        std::process::exit(code);
     }
     true
 }
 
-fn bounded_admission<F>(budget: Duration, work: F) -> Admission
-where
-    F: FnOnce() -> Admission + Send + 'static,
-{
+/// The admission for a policy answer (`None`: not answered in time) and, only
+/// where a policy applies, the inspected payload (`None`: not read in time).
+fn admit(policy: Option<bool>, inspect: impl FnOnce() -> Option<Admission>) -> Admission {
+    match policy {
+        Some(false) => Admission::Unprotected,
+        Some(true) => inspect().unwrap_or(Admission::Deny(None)),
+        None => Admission::PolicyUnknown,
+    }
+}
+
+/// `work`'s result, or `None` when it panics or takes longer than `budget`.
+fn bounded<T: Send + 'static>(
+    budget: Duration,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let _ = tx.send(work());
     });
     // A stalled policy filesystem, stdin, panic or disconnected worker cannot
     // turn into the legacy allow-on-error fallback. Only this thread prints.
-    rx.recv_timeout(budget).unwrap_or(Admission::Deny(None))
+    rx.recv_timeout(budget).ok()
 }
 
 fn policy_required() -> bool {
@@ -232,15 +252,28 @@ fn admitted_output(action: &str) -> &'static str {
 /// discards an object whose top-level `decision` is not `approve|block`, so a
 /// Claude PreToolUse payload gets `hookSpecificOutput` only; every other host
 /// (or an unparsable payload) keeps the multi-dialect object.
-fn decision_output(action: &str, payload: Option<&Value>) -> String {
+fn decision_output(action: &str, payload: Option<&Value>, reason: &str) -> String {
     match action {
         "codex-pretooluse" | "codex-enforce" => {
             json!({"hookSpecificOutput": {"hookEventName": "PreToolUse",
-            "permissionDecision": "deny", "permissionDecisionReason": REASON}})
+            "permissionDecision": "deny", "permissionDecisionReason": reason}})
             .to_string()
         }
-        "vibe-pre-tool" => json!({"decision": "deny", "reason": REASON}).to_string(),
-        _ => super::build_deny_output(REASON, payload.unwrap_or(&Value::Null)),
+        "vibe-pre-tool" => json!({"decision": "deny", "reason": reason}).to_string(),
+        _ => super::build_deny_output(reason, payload.unwrap_or(&Value::Null)),
+    }
+}
+
+/// The exit code that goes with [`decision_output`]. Codex and Vibe always get
+/// their own dialect, which they read at exit 0. The multi-dialect object is
+/// discarded by Claude Code, and without a payload the host is unknown (#2368),
+/// so there exit 2 with the reason on stderr carries the block. The generic
+/// `deny` adapter also serves exit-code based hosts (Devin / Windsurf).
+fn decision_exit_code(action: &str, payload: Option<&Value>) -> i32 {
+    match action {
+        "codex-pretooluse" | "codex-enforce" | "vibe-pre-tool" => 0,
+        "deny" => 2,
+        _ => super::deny::deny_exit_code(payload.unwrap_or(&Value::Null)),
     }
 }
 
@@ -296,30 +329,48 @@ mod tests {
 
     #[test]
     fn timeout_and_worker_failure_deny() {
+        let late = bounded(Duration::from_millis(5), || {
+            std::thread::sleep(Duration::from_millis(30));
+            Admission::InspectedRoute
+        });
+        assert_eq!(admit(Some(true), || late), Admission::Deny(None));
+        let crashed = bounded(Duration::from_secs(1), || panic!("fixture"));
+        assert_eq!(admit(Some(true), || crashed), Admission::Deny(None));
+        let in_time = bounded(Duration::from_secs(1), || false);
         assert_eq!(
-            bounded_admission(Duration::from_millis(5), || {
-                std::thread::sleep(Duration::from_millis(30));
-                Admission::InspectedRoute
-            }),
-            Admission::Deny(None)
-        );
-        assert_eq!(
-            bounded_admission(Duration::from_secs(1), || panic!("fixture")),
-            Admission::Deny(None)
-        );
-        assert_eq!(
-            bounded_admission(Duration::from_secs(1), || Admission::Unprotected),
+            admit(in_time, || panic!("stdin must stay untouched")),
             Admission::Unprotected
+        );
+    }
+
+    /// #2368: without a payload the output is the multi-dialect object, which
+    /// Claude Code discards at exit 0, so the denied call ran. And a policy
+    /// check that ran out of time must not be reported as a policy.
+    #[test]
+    fn a_deny_without_a_payload_blocks_on_every_host() {
+        for action in ["rewrite", "rewrite-enforce", "redirect", "deny", "copilot"] {
+            assert_eq!(decision_exit_code(action, None), 2, "{action}");
+        }
+        // Their own dialect, valid at exit 0 with or without a payload.
+        for action in ["codex-pretooluse", "codex-enforce", "vibe-pre-tool"] {
+            assert_eq!(decision_exit_code(action, None), 0, "{action}");
+        }
+        let claude = json!({"hook_event_name": "PreToolUse", "transcript_path": "/t"});
+        assert_eq!(decision_exit_code("rewrite", Some(&claude)), 0);
+        assert_eq!(
+            admit(None, || panic!("stdin must stay untouched")),
+            Admission::PolicyUnknown
         );
     }
 
     #[test]
     fn codex_denial_is_not_lost_in_rewrite_only_adapter() {
-        let output = parse(&decision_output("codex-pretooluse", None));
+        let output = parse(&decision_output("codex-pretooluse", None, REASON));
         assert_eq!(output["hookSpecificOutput"]["permissionDecision"], "deny");
         assert!(output.get("updatedInput").is_none());
         for action in ["rewrite", "redirect", "deny", "copilot", "vibe-pre-tool"] {
-            assert_eq!(parse(&decision_output(action, None))["decision"], "deny");
+            let output = parse(&decision_output(action, None, REASON));
+            assert_eq!(output["decision"], "deny");
         }
     }
 
@@ -335,7 +386,7 @@ mod tests {
         let claude = json!({"hook_event_name": "PreToolUse", "transcript_path": "/t",
             "tool_name": "Bash", "tool_input": {"command": "cat x"}});
         for action in ["rewrite", "redirect", "deny", "copilot"] {
-            let out = parse(&decision_output(action, Some(&claude)));
+            let out = parse(&decision_output(action, Some(&claude), REASON));
             assert_eq!(out.as_object().unwrap().len(), 1, "{action}: {out}");
             let hook = &out["hookSpecificOutput"];
             assert_eq!(hook["hookEventName"], "PreToolUse");
@@ -344,7 +395,7 @@ mod tests {
         }
         // Other hosts (here Gemini) keep the multi-dialect object.
         let gemini = json!({"hook_event_name": "BeforeTool", "tool_name": "run_shell_command"});
-        let out = parse(&decision_output("rewrite", Some(&gemini)));
+        let out = parse(&decision_output("rewrite", Some(&gemini), REASON));
         assert_eq!(out["decision"], "deny");
         assert_eq!(out["permission"], "deny");
         assert_eq!(out["permissionDecision"], "deny");

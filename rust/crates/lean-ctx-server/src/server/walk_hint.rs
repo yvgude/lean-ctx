@@ -20,6 +20,7 @@
 //! - No percentage of the walk is claimed. We do not know what the command
 //!   traversed, only what is there.
 
+use lean_ctx::core::shell_allowlist::segments_with_separators;
 use std::path::Path;
 
 /// Commands whose cost scales with the tree, and which do not read `.gitignore`.
@@ -129,14 +130,15 @@ pub(crate) fn strip_walk_hint(output: &str) -> &str {
 /// given, the walk starts where the command runs.
 fn walk_roots(command: &str, base: &Path) -> Vec<std::path::PathBuf> {
     let mut roots = Vec::new();
-    for segment in command.split(|c| matches!(c, '|' | ';' | '&')) {
+    for (segment, _) in segments_with_separators(command) {
+        let words = shell_words(&segment);
         // #2027: only an invocation that walks contributes roots. A later
         // `grep` reading stdin (`…; echo x | grep -c x`) names no path, and
         // treating that as "walks the cwd" blamed directories nothing entered.
-        let Some(tool) = recursive_tool(segment) else {
+        let Some(tool) = recursive_tool(&words) else {
             continue;
         };
-        let mut words = segment.split_whitespace().skip_while(|w| w.contains('='));
+        let mut words = words.iter().copied().skip_while(|w| w.contains('='));
         words.next();
         let is_find = tool == "find";
         let mut operands: Vec<&str> = Vec::new();
@@ -186,8 +188,8 @@ fn walk_roots(command: &str, base: &Path) -> Vec<std::path::PathBuf> {
 ///
 /// `rg` is deliberately absent: it honours `.gitignore` already, so a slow `rg`
 /// is not explained by an ignored directory and the hint would mislead.
-fn recursive_tool(segment: &str) -> Option<&str> {
-    let mut words = segment.split_whitespace().skip_while(|w| w.contains('='));
+fn recursive_tool<'a>(words: &[&'a str]) -> Option<&'a str> {
+    let mut words = words.iter().copied().skip_while(|w| w.contains('='));
     let tool = words.next()?;
     let tool = tool.rsplit('/').next().unwrap_or(tool);
     if !RECURSIVE_TOOLS.contains(&tool) {
@@ -200,9 +202,40 @@ fn recursive_tool(segment: &str) -> Option<&str> {
 
 /// Does any invocation in this command walk a tree without reading `.gitignore`?
 fn is_recursive_walk(command: &str) -> bool {
-    command
-        .split(|c| matches!(c, '|' | ';' | '&'))
-        .any(|segment| recursive_tool(segment).is_some())
+    segments_with_separators(command)
+        .iter()
+        .any(|(segment, _)| recursive_tool(&shell_words(segment)).is_some())
+}
+
+/// The words of one segment, split at whitespace outside quotes and kept as
+/// written. A quoted pattern is one word whatever it contains (#2369).
+fn shell_words(segment: &str) -> Vec<&str> {
+    let mut words = Vec::new();
+    let mut start = None;
+    let mut quote = None;
+    let mut chars = segment.char_indices().peekable();
+    while let Some((at, c)) = chars.next() {
+        if quote.is_none() && c.is_whitespace() {
+            if let Some(begin) = start.take() {
+                words.push(&segment[begin..at]);
+            }
+            continue;
+        }
+        start.get_or_insert(at);
+        match (quote, c) {
+            (Some(open), _) if c == open => quote = None,
+            (None, '\'' | '"') => quote = Some(c),
+            // An escaped quote or space does not open, close or split.
+            (None | Some('"'), '\\') => {
+                chars.next_if(|(_, next)| matches!(next, '\'' | '"' | '\\' | ' '));
+            }
+            _ => {}
+        }
+    }
+    if let Some(begin) = start {
+        words.push(&segment[begin..]);
+    }
+    words
 }
 
 /// Shallow search for bulk directories, recording each one's bounded file count.
@@ -572,12 +605,19 @@ mod gh1680 {
             "grep -rn 'func mergeRates' tariff; echo helper | grep -c helper",
             "grep -rn 'func mergeRates' tariff; ls tariff | grep -c helper",
             "grep -rn x tariff | grep -v _test",
+            // GH #2369: an operator inside a quoted pattern ends no command.
+            r#"grep -rln "aaa\|maxchargecurrent" tariff"#,
+            r#"grep -rln -E "aaa|maxchargecurrent" tariff"#,
+            r#"grep -rn "a\|b" tariff --include=*.yaml -l"#,
+            r#"grep -rn "Int\b\|Float" tariff/f0.go | head -2; grep -rn "name: x" tariff --include=*.yaml -l"#,
+            r#"grep -rn "a; \"b\" & c" tariff"#,
         ] {
             assert!(walk_hint(quiet, &cwd).is_none(), "{quiet}");
         }
         // A second invocation that walks the cwd itself still earns the hint.
         let hint = walk_hint("grep -rn x tariff; grep -rn y .", &cwd).expect("cwd walk");
         assert!(hint.contains("node_modules/"), "{hint}");
+        assert!(walk_hint(r#"grep -rn "a\|b" ."#, &cwd).is_some());
 
         // raw=true strips exactly that hint and nothing else.
         let out = format!("tariff/a.go:1:x\n{hint}");

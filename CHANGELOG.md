@@ -6,6 +6,13 @@ Current positioning: [LeanCTX Engine — Context Gateway for AI Systems](docs/PO
 
 ## [Unreleased]
 
+## [3.12.31] — 2026-12-28
+
+### Fixed
+
+- **A blocked call stays blocked when the hook runs out of time (#2368)**: if the policy check took over 2 seconds, Claude Code received an answer it does not accept and ran the call anyway. The hook now also blocks through its exit code, which hosts read without the answer. The policy check gets up to 8 seconds, so a busy machine without a policy is no longer refused so quickly, and the message then says that the check ran out of time instead of naming a policy.
+- **The hint about large folders reads quoted search patterns correctly (#2369)**: for `grep -rn "a\|b" src`, the `|` in the pattern was taken for a pipe, so the hint named folders the search never entered.
+
 ## [3.12.30] — 2026-12-27
 
 ### Fixed

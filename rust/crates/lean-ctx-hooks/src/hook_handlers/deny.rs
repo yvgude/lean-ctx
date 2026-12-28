@@ -546,7 +546,7 @@ pub(super) fn emit_deny(msg: &str, payload: &str) -> ! {
 /// (fail-open). Anything else — other hosts, or a Claude-like payload missing
 /// its event marker — exits 2, which every host treats as a block with the
 /// stderr reason (fail-closed).
-fn deny_exit_code(payload: &serde_json::Value) -> i32 {
+pub(super) fn deny_exit_code(payload: &serde_json::Value) -> i32 {
     if super::is_claude_pretooluse_payload(payload) {
         0
     } else {
