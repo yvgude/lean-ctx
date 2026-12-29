@@ -12,6 +12,8 @@ Current positioning: [LeanCTX Engine — Context Gateway for AI Systems](docs/PO
 
 - **Functions and traps are checked where they run.** A function body or `trap`
   action is now also judged in the directories a later `cd` on the line leads to.
+  The same goes for `$( … )` after a `cd`. On Windows, `~` and relative paths are
+  now recognised when they lead to the agent records.
 - **A loop no longer affects the commands before it (#2371)**: in `cd /repo && git remote add x y; for d in a; do cd /repo/$d; done`, the `git` command was refused because of the `cd` inside the loop. Commands before the first loop are now checked in the directory they really run in.
 - **`cd "$D"` works when the line sets `D` first (#2375)**: after `D=/repo; cd "$D"`, git commands were refused because the directory counted as unknown. A plain absolute path assigned at the start of the line is now followed.
 - **The refusal names the real reason for unknown paths (#2374)**: a search in `$g/*.go` with `g=$(...)` was refused as reading agent records. The message now says that the value of `$g` could not be determined.

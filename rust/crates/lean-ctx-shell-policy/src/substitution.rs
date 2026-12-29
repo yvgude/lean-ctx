@@ -38,10 +38,12 @@ pub fn check_substitution_in_args(command: &str) -> Result<(), ShellError> {
         readings.push(&commentless);
     }
     let mut body_cmds = Vec::new();
+    let mut lines = vec![std::borrow::Cow::Borrowed(command)];
     for reading in readings {
         match super::rewrite_case_constructs(reading) {
             Ok(rewritten) if rewritten != reading => {
                 body_cmds.extend(extract_substitution_commands(&rewritten)?);
+                lines.push(rewritten.into());
             }
             Err(err) if has_case_fragment => return Err(err),
             Ok(_) | Err(_) => {}
@@ -66,13 +68,18 @@ pub fn check_substitution_in_args(command: &str) -> Result<(), ShellError> {
     }
 
     // Judged one by one, a command does not see the `cd` before it.
-    for body in substitution_bodies(command)? {
-        if ["cd", "chdir", "pushd", "popd"]
+    let changes_directory = |line: &str| {
+        ["cd", "chdir", "pushd", "popd"]
             .iter()
-            .any(|change| body.contains(change))
-        {
-            super::enforcement::check_substituted_line(&body, command)?;
+            .any(|change| line.contains(change))
+    };
+    for line in lines.iter().filter(|line| changes_directory(line)) {
+        for body in substitution_bodies(line)? {
+            if changes_directory(&body) {
+                super::enforcement::check_substituted_line(&body, line)?;
+            }
         }
+        super::enforcement::check_substitutions_after_cd(line)?;
     }
 
     // With an allowlist, each substituted command goes through the very
@@ -127,6 +134,17 @@ fn extract_substitution_commands(command: &str) -> Result<Vec<String>, ShellErro
 /// each before the ones nested in it.
 pub(super) fn substitution_bodies(command: &str) -> Result<Vec<String>, ShellError> {
     let mut results = Vec::new();
+    for body in direct_bodies(command)? {
+        results.push(strip_for_analysis(&body, false, true));
+        results.extend(substitution_bodies(&body)?);
+    }
+    Ok(results)
+}
+
+/// The scripts the substitutions of `command` run, without the ones nested
+/// in them.
+pub(super) fn direct_bodies(command: &str) -> Result<Vec<String>, ShellError> {
+    let mut results = Vec::new();
     for Expansion { body, arithmetic } in lex(command).expansions {
         // `$(( expr ))` / `(( expr ))` is arithmetic (#1664, bash's rule as in
         // #2134): it runs nothing itself, only the substitutions inside it.
@@ -140,8 +158,7 @@ pub(super) fn substitution_bodies(command: &str) -> Result<Vec<String>, ShellErr
             if trimmed.is_empty() {
                 continue;
             }
-            results.push(strip_for_analysis(trimmed, false, true));
-            results.extend(substitution_bodies(trimmed)?);
+            results.push(trimmed.to_string());
         }
     }
     Ok(results)

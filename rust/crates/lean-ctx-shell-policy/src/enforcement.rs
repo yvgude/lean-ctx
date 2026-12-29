@@ -1085,6 +1085,95 @@ pub(super) fn check_substituted_line(body: &str, command: &str) -> Result<(), Sh
     Ok(())
 }
 
+/// Most substitutions nested in each other that are followed after a `cd`;
+/// a deeper line is refused (fail closed).
+const MAX_SUBSTITUTIONS_AFTER_CD: usize = 5;
+
+thread_local! {
+    static SUBSTITUTION_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Judges the substitutions of `seg` where the line is by now:
+/// `cd ~; echo $(git checkout .)` runs git in the home directory.
+fn check_substitutions_here(seg: &str) -> Result<(), ShellError> {
+    check_bodies_here(&super::substitution::direct_bodies(seg)?)
+}
+
+fn check_bodies_here(bodies: &[String]) -> Result<(), ShellError> {
+    if bodies.is_empty() || !super::self_config::line_changed_directory() {
+        return Ok(());
+    }
+    let depth = SUBSTITUTION_DEPTH.get();
+    if depth >= MAX_SUBSTITUTIONS_AFTER_CD {
+        return Err(format!(
+            "[BLOCKED — DO NOT RETRY] more than {MAX_SUBSTITUTIONS_AFTER_CD} nested command \
+             substitutions after a `cd` are not followed. Run the inner commands first.\n\
+             Command: {}",
+            bodies[0]
+        )
+        .into());
+    }
+    SUBSTITUTION_DEPTH.set(depth + 1);
+    let judged = bodies.iter().try_for_each(|body| {
+        let _line = super::self_config::enter_line();
+        super::self_config::bind_into_line(body);
+        let segments = deferred_segments(&strip_for_analysis(body, false, true));
+        check_places(body, &segments, |_| {}, true)
+    });
+    SUBSTITUTION_DEPTH.set(depth);
+    judged
+}
+
+/// Only the rules that depend on where the `segments` of `line` run; the
+/// others have judged the line already, with all it defines in view. The
+/// segments of the line itself (not `nested`) are judged as well: here they
+/// only move the directory for the substitutions after them.
+fn check_places(
+    line: &str,
+    segments: &[String],
+    mut reach: impl FnMut(usize),
+    nested: bool,
+) -> Result<(), ShellError> {
+    let mut seen = Vec::new();
+    for (i, seg) in segments.iter().enumerate() {
+        reach(i);
+        let bodies = super::substitution::direct_bodies(seg)?;
+        check_bodies_here(&bodies)?;
+        seen.extend(bodies);
+        let mut seg = seg.as_str();
+        while let Some(rest) = after_pipeline_modifiers(seg).filter(|rest| !rest.is_empty()) {
+            seg = rest;
+        }
+        let tokens = extract_command_tokens_from_segment(seg);
+        let judged = super::self_config::check_place(seg, &tokens);
+        if nested {
+            judged?;
+            if let Some(action) = super::side_doors::trap_action(&tokens) {
+                check_nested_script_unconditional(action)?;
+            }
+            check_embedded_commands(seg, &tokens, None)?;
+        }
+    }
+    // An unquoted heredoc runs its substitutions too, but its text holds no
+    // commands: `seen` lacks them. The line may be in any of its directories.
+    let mut unseen = super::substitution::direct_bodies(line)?;
+    unseen.retain(|body| !seen.contains(body));
+    check_bodies_here(&unseen)
+}
+
+/// Follows the directory changes of `line` and judges its substitutions where
+/// each of them runs.
+pub(super) fn check_substitutions_after_cd(line: &str) -> Result<(), ShellError> {
+    let stripped = strip_for_analysis(line, false, true);
+    let _loop_vars = super::self_config::bind_loop_variables(&stripped);
+    let _line = super::self_config::enter_line();
+    let segments = extract_all_commands(&super::groups::flatten(&stripped));
+    let mut hazard = super::self_config::hold_loop_hazard(&stripped, &segments, |before| {
+        Some(extract_all_commands(before))
+    });
+    check_places(line, &segments, |i| hazard.reach(i), false)
+}
+
 /// The commands of `line`, with groups opened and also inside `case` arms.
 fn deferred_segments(line: &str) -> Vec<String> {
     let mut segments = extract_all_commands(&super::groups::flatten(line));
@@ -1359,6 +1448,8 @@ fn check_unconditional_segment(seg: &str, command: &str) -> Result<(), ShellErro
         && !rest.is_empty()
     {
         check_unconditional_segment(rest, command)?;
+    } else {
+        check_substitutions_here(seg)?;
     }
     {
         let base = extract_base_from_segment(seg);

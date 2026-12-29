@@ -932,9 +932,14 @@ fn fold(c: char) -> char {
     c.to_lowercase().next().unwrap_or(c)
 }
 
+/// `path` as a shell line writes it: `C:\Users\u` is `C:/Users/u`.
+fn with_slashes(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
+}
+
 /// A path as the records compare it: `/` separators, case folded.
 fn path_key(path: &Path) -> String {
-    path.to_string_lossy().replace('\\', "/").to_lowercase()
+    with_slashes(path).to_lowercase()
 }
 
 /// Whether `text` holds `form` as a whole path: what follows it there ends
@@ -1035,10 +1040,30 @@ fn push_comp(base: &mut Pat, comp: &[C]) {
     }
 }
 
-/// The path patterns `alt` stands for, relative words placed in `cwds`.
+/// Whether `alt` starts at a Windows drive (`C:/…`).
+fn starts_at_drive(alt: &[C]) -> bool {
+    matches!(alt, [C::Ch(drive), C::Ch(':'), C::Ch('/'), ..] if drive.is_ascii_alphabetic())
+}
+
+/// The path patterns `alt` stands for, relative words placed in `cwds`. Git
+/// Bash writes `C:/x` as `/c/x`, so such a word stands for both.
 fn to_pats(alt: &[C], cwds: &[Pat]) -> Vec<Pat> {
+    if let [C::Ch('/'), C::Ch(drive), rest @ ..] = alt
+        && drive.is_ascii_alphabetic()
+        && rest.first() == Some(&C::Ch('/'))
+    {
+        let mut native = vec![C::Ch(*drive), C::Ch(':')];
+        native.extend_from_slice(rest);
+        let mut pats = place(alt, cwds);
+        pats.extend(place(&native, cwds));
+        return pats;
+    }
+    place(alt, cwds)
+}
+
+fn place(alt: &[C], cwds: &[Pat]) -> Vec<Pat> {
     let parts: Vec<&[C]> = alt.split(|c| *c == C::Ch('/')).collect();
-    let absolute = alt.first() == Some(&C::Ch('/'));
+    let absolute = alt.first() == Some(&C::Ch('/')) || starts_at_drive(alt);
     let unknown = !absolute && parts.first().is_some_and(|c| c.contains(&C::Deep));
     let bases: Vec<Pat> = if absolute || unknown {
         vec![Vec::new()]
@@ -3171,13 +3196,13 @@ fn judge_records(
         entries: names,
         homes: homes
             .iter()
-            .map(|h| alt_of(h.to_string_lossy().trim_end_matches('/')))
+            .map(|h| alt_of(with_slashes(h).trim_end_matches('/')))
             .collect(),
         env,
         run_time,
     };
     let start: Vec<Pat> = match cwd {
-        Some(dir) => to_pats(&alt_of(&dir.to_string_lossy()), &[]),
+        Some(dir) => to_pats(&alt_of(&with_slashes(dir)), &[]),
         None => vec![vec![Tok::Deep]],
     };
     let mut parser = Parser::new(line, 0);

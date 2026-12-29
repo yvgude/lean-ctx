@@ -47,7 +47,9 @@ fn gh2374_run_time_value_is_named_as_the_reason() {
     assert!(!err.contains("ctx_agent"), "{err}");
     assert!(check_unconditional_blocked_only("g=/tmp; grep -rn \"x\" $g/impl/*.go").is_ok());
     let data = lean_ctx::core::paths::data_dir_read_only().expect("data dir");
-    let named = format!("g=$(echo x); cat {}/agents/$g", data.display());
+    // An unquoted `\` is an escape, also in a Windows path.
+    let data = data.display().to_string().replace('\\', "/");
+    let named = format!("g=$(echo x); cat {data}/agents/$g");
     assert!(refusal(&named).contains("ctx_agent"));
 }
 

@@ -1835,7 +1835,7 @@ fn literal_binding(value: &str, tokens: &[String]) -> Option<String> {
     Some(out)
 }
 
-fn bind_into_line(command: &str) {
+pub(super) fn bind_into_line(command: &str) {
     let tokens = crate::shell_tokenize(command);
     if let Some(hazard) = cd_hazard(&tokens) {
         LINE_CD_HAZARD.with(|h| *h.borrow_mut() = Some(hazard));
@@ -4869,6 +4869,17 @@ fn glob_start(token: &str) -> Option<usize> {
 /// `for` header is judged by its program (#2231), once for every value of
 /// the loop variables it expands.
 pub(super) fn check_state_tampering(segment: &str, tokens: &[String]) -> Result<(), ShellError> {
+    judge_state(segment, tokens, false)
+}
+
+/// [`check_state_tampering`] for a command judged once more because the line
+/// changed the directory. What is refused for a value set at run time does
+/// not depend on that; the first reading has decided it.
+pub(super) fn check_place(segment: &str, tokens: &[String]) -> Result<(), ShellError> {
+    judge_state(segment, tokens, true)
+}
+
+fn judge_state(segment: &str, tokens: &[String], place_only: bool) -> Result<(), ShellError> {
     let homes = homes();
     let command = crate::skip_env_assignments(segment.trim());
     let mut raw = literal_tokens(command).unwrap_or_else(|| crate::shell_tokenize(command));
@@ -4894,10 +4905,10 @@ pub(super) fn check_state_tampering(segment: &str, tokens: &[String]) -> Result<
     // The agent records are not readable from an agent shell (§37.4).
     match reads_agent_records(words, &records_guard::record_dirs(), &homes) {
         Some(RecordsHit::Named(word)) => return Err(records_guard::records_refusal(&word)),
-        Some(RecordsHit::Unresolved(word)) => {
+        Some(RecordsHit::Unresolved(word)) if !place_only => {
             return Err(records_guard::unresolved_records_refusal(&word));
         }
-        None => {}
+        Some(RecordsHit::Unresolved(_)) | None => {}
     }
     let mut verdict = match bound_variants(words) {
         // A run-time value counts only where the program writes through it.
@@ -4933,6 +4944,9 @@ pub(super) fn check_state_tampering(segment: &str, tokens: &[String]) -> Result<
     if verdict.is_none() {
         verdict = git_environment_reaching(segment, &protected, &homes)
             .map(|word| Tampering::new(format!("git {word}"), true));
+    }
+    if place_only {
+        verdict = verdict.filter(|t| !t.runtime || t.run_dir_unknown.is_some());
     }
     let words: Vec<String> = words.iter().map(|w| unmark_literals(w)).collect();
     if !subshell && let Some(mut program) = directory_change(&words) {

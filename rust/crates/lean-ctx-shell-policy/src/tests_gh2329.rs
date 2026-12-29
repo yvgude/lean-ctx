@@ -398,3 +398,39 @@ fn functions_and_traps_are_judged_after_a_later_cd() {
     let own_dir = "f() { git add .; }; X=\"$(cd \"$(dirname \"$0\")\" && pwd)\"; f";
     gate_in(project(), own_dir, "").unwrap_or_else(|err| panic!("{own_dir:?}: {err}"));
 }
+
+/// A substitution runs where the line is by then, however deep it sits. The
+/// git rule itself must refuse these, not only the agent records check.
+#[test]
+fn substitutions_are_judged_where_the_line_is() {
+    for allowlist in ["", "ls,cat,echo,git,cd,true"] {
+        for command in [
+            "cd ~; echo $(git checkout .)",
+            "cd ~; echo \"`git checkout .`\"",
+            "cd ~; cat <(git checkout .)",
+            "cd ~; if true; then echo $(git checkout .); fi",
+            "cd ~; echo $(case a in a) git checkout .;; esac)",
+            "echo $(cd ~; echo $(git checkout .))",
+            "echo $(cd ~; case a in a) git checkout .;; esac)",
+            "f() { echo $(git checkout .); }; cd ~; f",
+            "cd ~; cat <<E\nx $(git checkout .)\nE",
+            "cd ~; echo $(timeout 5 git checkout .)",
+        ] {
+            let err = gate_in(project(), command, allowlist).expect_err(command);
+            assert!(err.contains("`git checkout (run"), "{command}: {err}");
+        }
+        for command in [
+            "cd /tmp; echo $(git checkout .)",
+            "cd ~; echo $(git status)",
+            "cd ~; echo '$(git checkout .)'",
+            "x=$(git checkout .); cd ~",
+            "cd /tmp && echo $(case a in a) git status;; esac)",
+            // Text of a quoted heredoc, and values the line sets itself.
+            "cd ~; cat <<'E'\nrun `git checkout .` or `. x`\nE",
+            "cd /tmp; for r in a b; do echo \"$r $(git -C $r log -1)\"; done",
+        ] {
+            let result = gate_in(project(), command, allowlist);
+            assert!(result.is_ok(), "{command}: {result:?}");
+        }
+    }
+}
