@@ -194,7 +194,8 @@ pub fn wait_with_limits_captured(
 /// time limit only: such a run may have printed nothing at all (GH #2317).
 pub fn timeout_notice(timeout: std::time::Duration) -> String {
     format!(
-        "\n[lean-ctx: killed after {}s wall-clock limit]\n",
+        "\n[lean-ctx: killed after {}s wall-clock limit; to raise it, set shell_timeout_secs \
+         (builds and tests: shell_heavy_timeout_secs) in your config.toml]\n",
         timeout.as_secs()
     )
 }
@@ -621,7 +622,7 @@ mod tests {
         // must not claim its output was truncated at a byte limit.
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(
-            stdout.contains("[lean-ctx: killed after 0s wall-clock limit]"),
+            stdout.contains("[lean-ctx: killed after 0s wall-clock limit;"),
             "{stdout}"
         );
         assert!(!stdout.contains("truncated"), "{stdout}");

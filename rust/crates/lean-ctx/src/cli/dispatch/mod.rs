@@ -1283,8 +1283,14 @@ fn extract_and_apply_env_prefix(cmd: &str) -> String {
 }
 
 fn handle_exec(args: &[String], rest: &[String]) -> ! {
-    let raw = rest.first().is_some_and(|a| a == "--raw");
-    let cmd_args = if raw { &args[3..] } else { &args[2..] };
+    // The hook puts the time limit of the host's tool call first (#2376).
+    let timeout = rest.first().and_then(|a| shell::call_timeout_arg(a));
+    if let Some(ms) = timeout {
+        shell::set_call_timeout_ms(ms);
+    }
+    let skip = usize::from(timeout.is_some());
+    let raw = rest.get(skip).is_some_and(|a| a == "--raw");
+    let cmd_args = &args[2 + skip + usize::from(raw)..];
     let command = if cmd_args.len() == 1 {
         cmd_args[0].clone()
     } else {

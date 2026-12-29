@@ -15,7 +15,9 @@ pub mod reentry;
 pub mod tee_policy;
 
 pub use compress::compress_if_beneficial_pub;
-pub use exec::shell_timeout_with_override;
+pub use exec::{
+    CALL_TIMEOUT_FLAG, call_timeout_arg, set_call_timeout_ms, shell_timeout_with_override,
+};
 pub use exec::{STDERR_LABEL, combine_streams};
 pub use exec::{ShellDispatchObservation, execute_prepared, prepare_exec, prepare_exec_argv};
 pub use exec::{exec, exec_argv};

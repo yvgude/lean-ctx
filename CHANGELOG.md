@@ -6,6 +6,18 @@ Current positioning: [LeanCTX Engine — Context Gateway for AI Systems](docs/PO
 
 ## [Unreleased]
 
+## [3.12.32] — 2026-12-29
+
+### Fixed
+
+- **Functions and traps are checked where they run.** A function body or `trap`
+  action is now also judged in the directories a later `cd` on the line leads to.
+- **A loop no longer affects the commands before it (#2371)**: in `cd /repo && git remote add x y; for d in a; do cd /repo/$d; done`, the `git` command was refused because of the `cd` inside the loop. Commands before the first loop are now checked in the directory they really run in.
+- **`cd "$D"` works when the line sets `D` first (#2375)**: after `D=/repo; cd "$D"`, git commands were refused because the directory counted as unknown. A plain absolute path assigned at the start of the line is now followed.
+- **The refusal names the real reason for unknown paths (#2374)**: a search in `$g/*.go` with `g=$(...)` was refused as reading agent records. The message now says that the value of `$g` could not be determined.
+- **The hint about `lean-ctx allow` only appears where it helps (#2372)**: it was also printed for refusals the allowlist cannot lift.
+- **A longer `timeout` of a Claude Code Bash call is respected (#2376)**: wrapped commands were stopped after lean-ctx's own limit, 2 minutes by default, even if the call allowed more. The message for a stopped command now names the settings that raise the limit.
+
 ## [3.12.31] — 2026-12-28
 
 ### Fixed

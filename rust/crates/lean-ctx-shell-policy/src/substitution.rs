@@ -65,6 +65,16 @@ pub fn check_substitution_in_args(command: &str) -> Result<(), ShellError> {
         super::enforcement::check_unconditional_blocked_only(inner)?;
     }
 
+    // Judged one by one, a command does not see the `cd` before it.
+    for body in substitution_bodies(command)? {
+        if ["cd", "chdir", "pushd", "popd"]
+            .iter()
+            .any(|change| body.contains(change))
+        {
+            super::enforcement::check_substituted_line(&body, command)?;
+        }
+    }
+
     // With an allowlist, each substituted command goes through the very
     // checker a top-level segment does (`check_all_segments`): allowlist
     // entry, wrapper targets, dangerous flags, self-reconfiguration, `trap`/
@@ -99,6 +109,24 @@ pub fn check_substitution_in_args(command: &str) -> Result<(), ShellError> {
 /// found by the recursive scan of the unstripped body.
 fn extract_substitution_commands(command: &str) -> Result<Vec<String>, ShellError> {
     let mut results = Vec::new();
+    for body in substitution_bodies(command)? {
+        // Split like a top-level line, so a PowerShell call operator
+        // keeps its target a command (`$(& 'x')`), never an inert string.
+        for (segment, call) in super::compound::call_operator_segments(&body)? {
+            results.push(if call {
+                format!("& {segment}")
+            } else {
+                segment
+            });
+        }
+    }
+    Ok(results)
+}
+
+/// The script every expanding substitution in `command` runs, recursively,
+/// each before the ones nested in it.
+pub(super) fn substitution_bodies(command: &str) -> Result<Vec<String>, ShellError> {
+    let mut results = Vec::new();
     for Expansion { body, arithmetic } in lex(command).expansions {
         // `$(( expr ))` / `(( expr ))` is arithmetic (#1664, bash's rule as in
         // #2134): it runs nothing itself, only the substitutions inside it.
@@ -112,17 +140,8 @@ fn extract_substitution_commands(command: &str) -> Result<Vec<String>, ShellErro
             if trimmed.is_empty() {
                 continue;
             }
-            // Split like a top-level line, so a PowerShell call operator
-            // keeps its target a command (`$(& 'x')`), never an inert string.
-            let stripped = strip_for_analysis(trimmed, false, true);
-            for (segment, call) in super::compound::call_operator_segments(&stripped)? {
-                results.push(if call {
-                    format!("& {segment}")
-                } else {
-                    segment
-                });
-            }
-            results.extend(extract_substitution_commands(trimmed)?);
+            results.push(strip_for_analysis(trimmed, false, true));
+            results.extend(substitution_bodies(trimmed)?);
         }
     }
     Ok(results)

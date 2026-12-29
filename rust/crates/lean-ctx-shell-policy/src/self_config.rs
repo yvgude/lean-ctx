@@ -183,7 +183,12 @@ fn classify(args: &[String]) -> Result<Verdict, String> {
     let third = rest.get(1).map(String::as_str);
     let refused = |what: String| Err(what);
     if WRAPPER_SUBCOMMANDS.contains(&sub) {
-        return Ok(Verdict::Wrapper(1 + usize::from(next == Some("--raw"))));
+        let timeout = matches!(sub, "-c" | "exec")
+            && next.is_some_and(|a| lean_ctx::shell::call_timeout_arg(a).is_some());
+        let raw = if timeout { third } else { next } == Some("--raw");
+        return Ok(Verdict::Wrapper(
+            1 + usize::from(timeout) + usize::from(raw),
+        ));
     }
     if sub == "doctor" && rest.iter().any(|a| matches!(a.as_str(), "--fix" | "fix")) {
         return refused("lean-ctx doctor --fix".to_string());
@@ -576,6 +581,10 @@ thread_local! {
     /// `CDPATH`, `HOME` or `OLDPWD`.
     static LINE_CD_HAZARD: std::cell::RefCell<Option<String>> =
         const { std::cell::RefCell::new(None) };
+    /// The variables the top-level line opens with, each assigned one
+    /// literal directory and never set again ([`fixed_directories`]).
+    static LINE_FIXED_DIRS: std::cell::RefCell<Vec<(String, String)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
     /// The `cd` word of a line that is one leading literal `cd DIR`
     /// followed by `&&` and git commands only ([`git_chain_cd_word`]),
     /// set when the line is bound (gh-2276).
@@ -902,8 +911,16 @@ pub(super) fn bind_loop_variables(command: &str) -> LoopVars {
         LINE_CD_HAZARD.with(|h| h.borrow().clone()),
         LINE_CD_ANCHOR.with(|a| a.borrow().clone()),
         LINE_GIT_CWD.with(|g| g.borrow().clone()),
+        LINE_FIXED_DIRS.with(|f| f.borrow().clone()),
     )));
     bind_into_line(command);
+    // A nested script (`sh -c 'cd $D'`) need not see the line's variables.
+    let fixed = if is_top_level_line(command) {
+        fixed_directories(command)
+    } else {
+        Vec::new()
+    };
+    LINE_FIXED_DIRS.with(|f| *f.borrow_mut() = fixed);
     // A nested line (a group judged on its own) never inherits the git-chain
     // directory of the line around it, and only the top-level line anchors
     // one: git runs a nested script elsewhere (a submodule, the top level).
@@ -915,13 +932,14 @@ pub(super) fn bind_loop_variables(command: &str) -> LoopVars {
     guard
 }
 
-/// The bound variables, the pending directory-change hazard and the git
-/// chain's `cd` word and directory, as saved.
+/// The bound variables, the pending directory-change hazard, the git
+/// chain's `cd` word and directory and the fixed directories, as saved.
 type SavedLoopState = (
     Vec<(String, Vec<String>)>,
     Option<String>,
     Option<String>,
     Option<Vec<std::path::PathBuf>>,
+    Vec<(String, String)>,
 );
 
 /// Restores the enclosing check's loop variables when dropped.
@@ -929,10 +947,11 @@ pub(super) struct LoopVars(Option<SavedLoopState>);
 
 impl Drop for LoopVars {
     fn drop(&mut self) {
-        if let Some((vars, hazard, anchor, git_cwd)) = self.0.take() {
+        if let Some((vars, hazard, anchor, git_cwd, fixed)) = self.0.take() {
             LINE_VARS.with(|v| *v.borrow_mut() = vars);
             LINE_CD_HAZARD.with(|h| *h.borrow_mut() = hazard);
             LINE_CD_ANCHOR.with(|a| *a.borrow_mut() = anchor);
+            LINE_FIXED_DIRS.with(|f| *f.borrow_mut() = fixed);
             LINE_GIT_CWD.with(|g| *g.borrow_mut() = git_cwd);
         }
     }
@@ -1186,16 +1205,18 @@ fn loop_cd_is_literal(tokens: &[String], i: usize, loops: &[bool]) -> bool {
     shaped && plain(word.strip_prefix('~').unwrap_or(word)) && separated
 }
 
-/// Records [`LINE_CD_HAZARD`] for `tokens`: a `cd`, `pushd` or `popd` in a
+/// The reason no `cd` of `tokens` can be followed, if there is one: a `cd`, `pushd` or `popd` in a
 /// loop or function body or a trap (it runs an unknown number of times), or
 /// a line that sets `CDPATH`, `HOME` or `OLDPWD` (which move `cd`'s target).
 /// A literal absolute `cd` that opens a `for` body is no hazard
 /// ([`loop_cd_is_literal`]).
-fn record_cd_hazard(tokens: &[String]) {
+fn cd_hazard(tokens: &[String]) -> Option<String> {
     let is_cd = |w: &str| {
         let w = w.trim_start_matches(['(', '{', ';']);
-        matches!(w, "cd" | "pushd" | "popd")
-            || ["cd ", "pushd ", "popd "].iter().any(|p| w.starts_with(p))
+        matches!(w, "cd" | "chdir" | "pushd" | "popd")
+            || ["cd ", "chdir ", "pushd ", "popd "]
+                .iter()
+                .any(|p| w.starts_with(p))
             || w.contains(";cd ")
             || w.contains("; cd ")
     };
@@ -1262,9 +1283,358 @@ fn record_cd_hazard(tokens: &[String]) {
         // A function body written as one word (`f(){ cd ..;}`).
         hazard = Some("the `cd` in a function body".to_string());
     }
-    if hazard.is_some() {
-        LINE_CD_HAZARD.with(|h| *h.borrow_mut() = hazard);
+    hazard
+}
+
+/// Programs that neither set a variable of the shell nor leave it a command
+/// to run later. Named one by one: whatever is not here, or is not written
+/// out (`re""ad`, `$c`), may do either.
+const PLAIN_PROGRAMS: &[&str] = &[
+    "awk", "cargo", "cat", "cd", "cp", "date", "diff", "echo", "find", "git", "go", "grep", "head",
+    "ls", "make", "mkdir", "mv", "node", "npm", "pnpm", "pwd", "python", "python3", "rg", "rm",
+    "sed", "sort", "tail", "touch", "true", "uniq", "wc", "yarn",
+];
+
+/// Whether `text` is a list of [`PLAIN_PROGRAMS`] and assignments of plain
+/// text, joined by `;`, `&&`, `||`, `|` or a newline: no group, definition,
+/// substitution, escape, here-document, subscript or background job, and no
+/// expansion but `$NAME` and `${NAME}`.
+fn runs_plain_programs(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let mut quote: Option<u8> = None;
+    let mut commands: Vec<&str> = Vec::new();
+    let mut start = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'$' && bytes.get(i + 1) == Some(&b'{') {
+            match text[i + 2..].split_once('}') {
+                Some((name, _)) if is_identifier(name) => i += name.len() + 3,
+                _ => return false,
+            }
+            continue;
+        }
+        if matches!(b, b'(' | b')' | b'{' | b'}' | b'[' | b'`' | b'\\')
+            || bytes[i..].starts_with(b"<<")
+        {
+            return false;
+        }
+        if let Some(q) = quote {
+            if b == q {
+                quote = None;
+            }
+        } else if matches!(b, b'\'' | b'"') {
+            quote = Some(b);
+        } else if matches!(b, b';' | b'\n' | b'|') {
+            commands.push(&text[start..i]);
+            start = i + 1;
+        } else if b == b'&' {
+            if bytes.get(i + 1) == Some(&b'&') {
+                commands.push(&text[start..i]);
+                i += 1;
+                start = i + 1;
+            } else if i == 0 || bytes[i - 1] != b'>' {
+                // `2>&1` is a redirection, any other `&` a background job.
+                return false;
+            }
+        }
+        i += 1;
+        while !text.is_char_boundary(i) {
+            i += 1;
+        }
     }
+    commands.push(&text[start..]);
+    quote.is_none()
+        && commands.iter().all(|command| {
+            let mut words = command.split([' ', '\t']).filter(|w| !w.is_empty());
+            match words.next() {
+                None => true,
+                Some(word) => match word.split_once('=') {
+                    Some((name, value)) => {
+                        is_identifier(name)
+                            && !is_shell_owned(name)
+                            && is_plain_path(value.strip_prefix('~').unwrap_or(value))
+                            && words.next().is_none()
+                    }
+                    None => PLAIN_PROGRAMS.contains(&word),
+                },
+            }
+        })
+}
+
+/// The part of `line` before its first top-level loop, when the shell runs
+/// that part once, from start to end, before the loop: see
+/// [`runs_plain_programs`].
+fn straight_line_before_loop(line: &str) -> Option<&str> {
+    let bytes = line.as_bytes();
+    let mut quote: Option<u8> = None;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if matches!(b, b'(' | b')' | b'{' | b'}' | b'`' | b'\\') || bytes[i..].starts_with(b"<<") {
+            return None;
+        }
+        if let Some(q) = quote {
+            if b == q {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        let separator = match b {
+            b'\'' | b'"' => {
+                quote = Some(b);
+                0
+            }
+            b';' | b'\n' => 1,
+            b'&' if bytes.get(i + 1) == Some(&b'&') => 2,
+            // `2>&1` is a redirection, any other `&` a background job.
+            b'&' if i > 0 && bytes[i - 1] == b'>' => 0,
+            b'&' => return None,
+            _ => 0,
+        };
+        if separator == 0 {
+            i += 1;
+            continue;
+        }
+        let next = line[i + separator..].split_whitespace().next();
+        if next.is_some_and(|w| matches!(w, "for" | "while" | "until" | "select")) {
+            let before = &line[..i];
+            return runs_plain_programs(before).then_some(before);
+        }
+        i += separator;
+    }
+    None
+}
+
+/// A directory-change hazard that starts with a loop, held back while the
+/// commands before that loop are judged (#2371).
+pub(super) struct LoopHazard {
+    /// The first command the hazard applies to, and its reason.
+    pending: Option<(usize, String)>,
+}
+
+impl LoopHazard {
+    /// Call before judging command `index` of the line.
+    pub(super) fn reach(&mut self, index: usize) {
+        if self.pending.as_ref().is_some_and(|(at, _)| index >= *at)
+            && let Some((_, cause)) = self.pending.take()
+        {
+            LINE_CD_HAZARD.with(|h| *h.borrow_mut() = Some(cause));
+        }
+    }
+}
+
+/// Holds back the hazard of the top-level line `command` until its first
+/// loop: `cd /tmp/x && git remote add …; for d in a; do cd /tmp/x/$d; done`
+/// runs its first two commands once, in a directory the loop cannot change.
+/// `commands` are the commands the caller judges in order, `split` how it
+/// got them; the hazard applies to the whole line unless the commands of the
+/// text before the loop are exactly the first ones. Call it right after
+/// [`bind_loop_variables`], whose guard restores the enclosing hazard.
+pub(super) fn hold_loop_hazard(
+    command: &str,
+    commands: &[String],
+    split: impl Fn(&str) -> Option<Vec<String>>,
+) -> LoopHazard {
+    let at = is_top_level_line(command)
+        .then(|| straight_line_before_loop(command))
+        .flatten()
+        .filter(|before| cd_hazard(&crate::shell_tokenize(before)).is_none())
+        .and_then(split)
+        .filter(|before| commands.starts_with(before))
+        .map_or(0, |before| before.len());
+    let pending = if at == 0 {
+        None
+    } else {
+        LINE_CD_HAZARD
+            .with(|h| h.borrow_mut().take())
+            .map(|cause| (at, cause))
+    };
+    LoopHazard { pending }
+}
+
+/// Characters of a directory that no shell expands, splits or unquotes.
+fn is_plain_path(text: &str) -> bool {
+    text.chars()
+        .all(|c| c.is_alphanumeric() || matches!(c, '/' | '.' | '_' | '-' | '+' | '@' | ','))
+}
+
+/// Whether the shell itself gives variable `name` its value or changes it, so
+/// that an assignment does not settle what it holds.
+fn is_shell_owned(name: &str) -> bool {
+    const OWNED: &[&str] = &[
+        "_",
+        "IFS",
+        "PWD",
+        "OLDPWD",
+        "HOME",
+        "CDPATH",
+        "RANDOM",
+        "SRANDOM",
+        "SECONDS",
+        "LINENO",
+        "UID",
+        "EUID",
+        "GID",
+        "EGID",
+        "PPID",
+        "GROUPS",
+        "FUNCNAME",
+        "DIRSTACK",
+        "PIPESTATUS",
+        "OPTARG",
+        "OPTIND",
+        "REPLY",
+        "MAPFILE",
+        "COPROC",
+        "HISTCMD",
+        "KEYBOARD_HACK",
+        "SHLVL",
+        "SHELLOPTS",
+        "COLUMNS",
+        "LINES",
+        "TTYIDLE",
+        "USERNAME",
+        "path",
+        "cdpath",
+        "fpath",
+        "argv",
+        "status",
+        "pipestatus",
+        "dirstack",
+        "reply",
+        "match",
+        "mbegin",
+        "mend",
+        // zsh keeps two names for one value: setting one sets the other.
+        "MANPATH",
+        "manpath",
+        "MAILPATH",
+        "mailpath",
+        "MODULE_PATH",
+        "module_path",
+        "FIGNORE",
+        "fignore",
+        "PSVAR",
+        "psvar",
+        "HISTCHARS",
+        "histchars",
+        "WATCH",
+        "watch",
+        "prompt",
+        "PS1",
+        "PS2",
+        "PS3",
+        "PS4",
+    ];
+    OWNED.contains(&name)
+        || ["BASH", "EPOCH", "COMP_", "ZSH", "PROMPT"]
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
+}
+
+/// The variables `line` opens with (`D=/tmp/x; cd $D`), each with its one
+/// literal absolute value. Only assignments that run before everything else
+/// on the line count, only of a variable the rest of the line does nothing
+/// with but read it as `$D` or `${D}`, and only when nothing up to the last
+/// `cd` can set a variable ([`runs_plain_programs`]).
+fn fixed_directories(line: &str) -> Vec<(String, String)> {
+    let is_word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let mut fixed: Vec<(String, String)> = Vec::new();
+    // Only what the shell skips too: after any other space (U+00A0, a form
+    // feed) `D=/tmp/x` is the name of a command.
+    let blank = [' ', '\t', '\n'];
+    let mut rest = line.trim_start_matches(blank);
+    while let Some((name, tail)) = rest.split_once('=')
+        && is_identifier(name)
+    {
+        let (value, tail) = match tail.strip_prefix('"') {
+            Some(quoted) => match quoted.split_once('"') {
+                Some((value, tail)) if value.starts_with('/') => (value, tail),
+                _ => break,
+            },
+            None => tail.split_at(
+                tail.find(|c: char| c.is_whitespace() || matches!(c, ';' | '&'))
+                    .unwrap_or(tail.len()),
+            ),
+        };
+        // Anything else than plain text may fail or hold more commands
+        // (`A=$(false) && D=/tmp/x`), so nothing after it surely runs.
+        if !is_plain_path(value.strip_prefix('~').unwrap_or(value)) {
+            break;
+        }
+        let absolute = value.starts_with('/') || value == "~" || value.starts_with("~/");
+        let tail = tail.trim_start_matches([' ', '\t']);
+        let Some(next) = tail
+            .strip_prefix("&&")
+            .or_else(|| tail.strip_prefix([';', '\n']))
+        else {
+            break;
+        };
+        // The shell may refuse to set its own variable (`UID=1`) and then
+        // skip the rest of the input line, or give words another meaning.
+        if is_shell_owned(name) {
+            return Vec::new();
+        }
+        if absolute {
+            fixed.push((name.to_string(), value.to_string()));
+        }
+        rest = next.trim_start_matches(blank);
+    }
+    let Some(last_cd) = rest
+        .match_indices("cd")
+        .filter(|(at, _)| !rest[..*at].ends_with(is_word) && !rest[at + 2..].starts_with(is_word))
+        .last()
+        .map(|(at, _)| at)
+    else {
+        return Vec::new();
+    };
+    if !runs_plain_programs(&rest[..last_cd]) {
+        return Vec::new();
+    }
+    fixed.retain(|(name, _)| {
+        let mentions = line
+            .match_indices(name.as_str())
+            .filter(|(at, _)| {
+                !line[..*at].ends_with(is_word) && !line[at + name.len()..].starts_with(is_word)
+            })
+            .filter(|(at, _)| {
+                let (before, after) = (&line[..*at], &line[at + name.len()..]);
+                !(before.ends_with('$') || (before.ends_with("${") && after.starts_with('}')))
+            })
+            .count();
+        // The assignment itself is the one mention that is no read.
+        mentions == 1
+    });
+    fixed
+}
+
+/// The directory of a segment that is exactly `cd $D`, `cd "${D}/sub"` or
+/// the like, with `D` one of the line's [`fixed_directories`] (#2375).
+fn fixed_cd_word(segment: &str) -> Option<String> {
+    let word = segment
+        .trim()
+        .strip_prefix("cd")?
+        .strip_prefix([' ', '\t'])?
+        .trim();
+    let word = word
+        .strip_prefix('"')
+        .map_or(Some(word), |quoted| quoted.strip_suffix('"'))?;
+    let name = word.strip_prefix('$')?;
+    let (name, rest) = match name.strip_prefix('{') {
+        Some(braced) => braced.split_once('}')?,
+        None => name.split_at(name.find('/').unwrap_or(name.len())),
+    };
+    if !(rest.is_empty() || rest.starts_with('/')) || !is_plain_path(rest) {
+        return None;
+    }
+    LINE_FIXED_DIRS.with(|f| {
+        f.borrow()
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, value)| format!("{value}{rest}"))
+    })
 }
 
 /// The values a function's positional parameters may stand for: every word
@@ -1467,7 +1837,9 @@ fn literal_binding(value: &str, tokens: &[String]) -> Option<String> {
 
 fn bind_into_line(command: &str) {
     let tokens = crate::shell_tokenize(command);
-    record_cd_hazard(&tokens);
+    if let Some(hazard) = cd_hazard(&tokens) {
+        LINE_CD_HAZARD.with(|h| *h.borrow_mut() = Some(hazard));
+    }
     let mut bound: Vec<(String, Vec<String>)> = Vec::new();
     let functions = defined_functions(&tokens);
     let positional = positional_values(&tokens, &functions);
@@ -2000,6 +2372,11 @@ fn line_cwds() -> Option<Vec<std::path::PathBuf>> {
         LineCwd::At(dirs) => Some(dirs),
         LineCwd::Unknown(_) => None,
     }
+}
+
+/// Whether the line may have left the directory it started in.
+pub(super) fn line_changed_directory() -> bool {
+    LINE_CWD.with(|c| !matches!(*c.borrow(), LineCwd::Process))
 }
 
 /// Why relative words cannot be placed, when [`line_cwds`] is `None`: the
@@ -3483,7 +3860,7 @@ fn git_effect(tokens: &[String], place: &GitPlace<'_>) -> Option<GitRefusal> {
 }
 
 /// Builtins that move the shell into a directory.
-const DIRECTORY_CHANGERS: &[&str] = &["cd", "pushd"];
+const DIRECTORY_CHANGERS: &[&str] = &["cd", "chdir", "pushd"];
 
 /// Listing and launching programs that only read unless given one of the
 /// flags [`viewer_writes`] knows.
@@ -3914,7 +4291,11 @@ fn tar_archive_only(tokens: &[String]) -> Option<String> {
 /// The program words (`peel`) of a command when it moves the shell into a
 /// directory (`cd`, `pushd`, `popd`, also behind `builtin`/`command`).
 fn directory_change(tokens: &[String]) -> Option<Vec<String>> {
-    let program = peel(without_redirections(tokens), &|_| false).program;
+    let mut program = peel(without_redirections(tokens), &|_| false).program;
+    // zsh's other name for `cd`.
+    if program.first().is_some_and(|b| b == "chdir") {
+        program[0] = "cd".to_string();
+    }
     program
         .first()
         .is_some_and(|b| matches!(b.as_str(), "cd" | "pushd" | "popd"))
@@ -4554,7 +4935,10 @@ pub(super) fn check_state_tampering(segment: &str, tokens: &[String]) -> Result<
             .map(|word| Tampering::new(format!("git {word}"), true));
     }
     let words: Vec<String> = words.iter().map(|w| unmark_literals(w)).collect();
-    if !subshell && let Some(program) = directory_change(&words) {
+    if !subshell && let Some(mut program) = directory_change(&words) {
+        if let Some(dir) = fixed_cd_word(segment) {
+            program = vec!["cd".to_string(), dir];
+        }
         follow_directory_change(&program, &homes);
     }
     match verdict {
