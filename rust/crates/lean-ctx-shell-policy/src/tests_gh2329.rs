@@ -420,7 +420,8 @@ fn substitutions_are_judged_where_the_line_is() {
             assert!(err.contains("`git checkout (run"), "{command}: {err}");
         }
         for command in [
-            "cd /tmp; echo $(git checkout .)",
+            // Not `/tmp` itself: on Linux the test's state lies below it.
+            "cd /tmp/x; echo $(git checkout .)",
             "cd ~; echo $(git status)",
             "cd ~; echo '$(git checkout .)'",
             "x=$(git checkout .); cd ~",
