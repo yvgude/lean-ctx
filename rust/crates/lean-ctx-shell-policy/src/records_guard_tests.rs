@@ -648,3 +648,35 @@ fn gh2272_time_reserved_assignments_and_metadata_are_not_readers() {
         "head ~/.local/share/lean-ctx/agents/registry.json",
     ]);
 }
+
+/// On Windows the home and working directory are `C:\\…`: `~`, a relative
+/// word and Git Bash's `/c/…` reach the records there as anywhere else.
+#[test]
+fn windows_paths_reach_the_records() {
+    let home = PathBuf::from(r"C:\Users\u");
+    let records = [PathBuf::from(r"C:\Users\u\AppData\Local\lean-ctx\agents")];
+    let judge = |line: &str, cwd: &str| {
+        records_in_line(
+            line,
+            &records,
+            std::slice::from_ref(&home),
+            Some(Path::new(cwd)),
+            &|_| None,
+            &[],
+        )
+    };
+    for line in [
+        "cat ~/AppData/Local/lean-ctx/agents/a",
+        "cat C:/Users/u/AppData/Local/lean-ctx/agents/a",
+        "cat /c/Users/u/AppData/Local/lean-ctx/agents/a",
+        "cd ~; cat AppData/Local/lean-ctx/agents/a",
+        "cd ~/AppData/Local; cat lean-ctx/a*/x",
+        "grep -r x ~",
+    ] {
+        assert!(judge(line, r"D:\a\p").is_some(), "must stop: {line}");
+    }
+    assert!(judge("grep -r x .", r"C:\Users\u").is_some());
+    for line in ["grep -r x .", "cat *.go", "cat /c/a/p/x", "ls ~/*"] {
+        assert!(judge(line, r"D:\a\p").is_none(), "must run: {line}");
+    }
+}

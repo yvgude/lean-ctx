@@ -38,10 +38,12 @@ pub fn check_substitution_in_args(command: &str) -> Result<(), ShellError> {
         readings.push(&commentless);
     }
     let mut body_cmds = Vec::new();
+    let mut lines = vec![std::borrow::Cow::Borrowed(command)];
     for reading in readings {
         match super::rewrite_case_constructs(reading) {
             Ok(rewritten) if rewritten != reading => {
                 body_cmds.extend(extract_substitution_commands(&rewritten)?);
+                lines.push(rewritten.into());
             }
             Err(err) if has_case_fragment => return Err(err),
             Ok(_) | Err(_) => {}
@@ -63,6 +65,21 @@ pub fn check_substitution_in_args(command: &str) -> Result<(), ShellError> {
     // may not.
     for inner in &inner_cmds {
         super::enforcement::check_unconditional_blocked_only(inner)?;
+    }
+
+    // Judged one by one, a command does not see the `cd` before it.
+    let changes_directory = |line: &str| {
+        ["cd", "chdir", "pushd", "popd"]
+            .iter()
+            .any(|change| line.contains(change))
+    };
+    for line in lines.iter().filter(|line| changes_directory(line)) {
+        for body in substitution_bodies(line)? {
+            if changes_directory(&body) {
+                super::enforcement::check_substituted_line(&body, line)?;
+            }
+        }
+        super::enforcement::check_substitutions_after_cd(line)?;
     }
 
     // With an allowlist, each substituted command goes through the very
@@ -99,6 +116,35 @@ pub fn check_substitution_in_args(command: &str) -> Result<(), ShellError> {
 /// found by the recursive scan of the unstripped body.
 fn extract_substitution_commands(command: &str) -> Result<Vec<String>, ShellError> {
     let mut results = Vec::new();
+    for body in substitution_bodies(command)? {
+        // Split like a top-level line, so a PowerShell call operator
+        // keeps its target a command (`$(& 'x')`), never an inert string.
+        for (segment, call) in super::compound::call_operator_segments(&body)? {
+            results.push(if call {
+                format!("& {segment}")
+            } else {
+                segment
+            });
+        }
+    }
+    Ok(results)
+}
+
+/// The script every expanding substitution in `command` runs, recursively,
+/// each before the ones nested in it.
+pub(super) fn substitution_bodies(command: &str) -> Result<Vec<String>, ShellError> {
+    let mut results = Vec::new();
+    for body in direct_bodies(command)? {
+        results.push(strip_for_analysis(&body, false, true));
+        results.extend(substitution_bodies(&body)?);
+    }
+    Ok(results)
+}
+
+/// The scripts the substitutions of `command` run, without the ones nested
+/// in them.
+pub(super) fn direct_bodies(command: &str) -> Result<Vec<String>, ShellError> {
+    let mut results = Vec::new();
     for Expansion { body, arithmetic } in lex(command).expansions {
         // `$(( expr ))` / `(( expr ))` is arithmetic (#1664, bash's rule as in
         // #2134): it runs nothing itself, only the substitutions inside it.
@@ -112,17 +158,7 @@ fn extract_substitution_commands(command: &str) -> Result<Vec<String>, ShellErro
             if trimmed.is_empty() {
                 continue;
             }
-            // Split like a top-level line, so a PowerShell call operator
-            // keeps its target a command (`$(& 'x')`), never an inert string.
-            let stripped = strip_for_analysis(trimmed, false, true);
-            for (segment, call) in super::compound::call_operator_segments(&stripped)? {
-                results.push(if call {
-                    format!("& {segment}")
-                } else {
-                    segment
-                });
-            }
-            results.extend(extract_substitution_commands(trimmed)?);
+            results.push(trimmed.to_string());
         }
     }
     Ok(results)

@@ -97,11 +97,14 @@ fn rewrite_for_payload(v: &serde_json::Value, binary: &str) -> String {
     // The exclusion verdict is part of the key, so a config change within the
     // dedup window is never answered with the decision made before it.
     let excluded = super::exclusions::user_excluded_reason(&cmd);
+    let call_timeout = call_timeout_ms(tool_args.as_ref(), claude);
     let key_material = format!(
-        "{tool_name}\u{0}{cmd}\u{0}{claude}\u{0}{gemini}\u{0}{}",
-        excluded.unwrap_or("")
+        "{tool_name}\u{0}{cmd}\u{0}{claude}\u{0}{gemini}\u{0}{}\u{0}{}",
+        excluded.unwrap_or(""),
+        call_timeout.unwrap_or(0)
     );
-    dedup::deduped("rewrite", &key_material, || {
+    CALL_TIMEOUT_MS.with(|t| t.set(call_timeout));
+    let output = dedup::deduped("rewrite", &key_material, || {
         if let Some(reason) = excluded {
             return excluded_output(&cmd, &binary, &tool_name, reason, v);
         }
@@ -177,7 +180,9 @@ fn rewrite_for_payload(v: &serde_json::Value, binary: &str) -> String {
             record_native_passthrough();
             build_passthrough_output()
         }
-    })
+    });
+    CALL_TIMEOUT_MS.with(|t| t.set(None));
+    output
 }
 
 /// The hook output for a command the user excluded from lean-ctx (#2194): it
@@ -395,7 +400,30 @@ pub(super) fn is_compound(cmd: &str) -> bool {
 /// Bash expand `$vars` and run `$(…)` before lean-ctx sees the command (#1862).
 /// PowerShell tools never get here (#1848).
 pub(super) fn wrap_single_command(cmd: &str, binary: &str) -> String {
-    lean_ctx::shell::join_command_for(&[binary.to_owned(), "-c".to_owned(), cmd.to_owned()], "-c")
+    let mut words = vec![binary.to_owned(), "-c".to_owned()];
+    if let Some(ms) = CALL_TIMEOUT_MS.with(std::cell::Cell::get) {
+        words.push(format!("{}{ms}", lean_ctx::shell::CALL_TIMEOUT_FLAG));
+    }
+    words.push(cmd.to_owned());
+    lean_ctx::shell::join_command_for(&words, "-c")
+}
+
+thread_local! {
+    /// The time limit of the tool call being rewritten, when it is one the
+    /// wrapped command must be allowed to reach ([`call_timeout_ms`]).
+    static CALL_TIMEOUT_MS: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+/// The `timeout` (milliseconds) of a Claude Code Bash call, when it is longer
+/// than the shortest limit lean-ctx applies by itself (#2376). Other hosts
+/// name or scale theirs differently.
+fn call_timeout_ms(tool_input: Option<&serde_json::Value>, claude: bool) -> Option<u64> {
+    const DEFAULT_LIMIT_MS: u64 = 120_000;
+    tool_input
+        .filter(|_| claude)?
+        .get("timeout")?
+        .as_u64()
+        .filter(|ms| *ms > DEFAULT_LIMIT_MS)
 }
 
 /// Quote-aware check for stdout file redirects (`>`, `>>`).
@@ -1416,6 +1444,26 @@ mod tests {
             rewrite_candidate("npm install express", binary).is_none(),
             "npm install must skip rewrite (package-manager passthrough)"
         );
+    }
+
+    /// #2376: a Claude Code call that may run longer says so to the wrapped
+    /// command, in every shape the wrap takes.
+    #[test]
+    fn long_call_timeout_reaches_the_wrapped_command() {
+        let wrapped = |timeout: serde_json::Value, claude: bool| {
+            let input = serde_json::json!({ "command": "git status", "timeout": timeout });
+            super::CALL_TIMEOUT_MS.with(|t| t.set(super::call_timeout_ms(Some(&input), claude)));
+            let line = super::rewrite_candidate("git status", "lean-ctx");
+            super::CALL_TIMEOUT_MS.with(|t| t.set(None));
+            line.expect("rewritten")
+        };
+        let plain = "lean-ctx -c 'git status'";
+        assert_eq!(
+            wrapped(590_000.into(), true),
+            "lean-ctx -c --timeout-ms=590000 'git status'"
+        );
+        assert_eq!(wrapped(60_000.into(), true), plain);
+        assert_eq!(wrapped(590_000.into(), false), plain);
     }
 
     #[test]

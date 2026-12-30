@@ -504,7 +504,7 @@ fn process_statement(segment: &str, flow: &mut Flow, depth: usize) {
                 .find(|a| !a.starts_with('-'))
         })
         .flatten();
-    if ["cd", "pushd", "popd"]
+    if ["cd", "chdir", "pushd", "popd"]
         .iter()
         .any(|c| command == *c || wrapped.as_deref() == Some(*c))
     {

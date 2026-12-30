@@ -11,7 +11,44 @@ pub(in crate::shell) fn exec_limits(command: &str) -> (usize, std::time::Duratio
     } else {
         DEFAULT_MAX_BYTES
     };
-    (max_bytes, shell_timeout(command))
+    let call = CALL_TIMEOUT_MS.load(std::sync::atomic::Ordering::Relaxed);
+    (max_bytes, raised_to_call(shell_timeout(command), call))
+}
+
+/// The time limit the host's own tool call carries, in milliseconds, for the
+/// one command a `lean-ctx -c` process runs; 0 when it named none.
+static CALL_TIMEOUT_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// `--timeout-ms=N`: the option of `lean-ctx -c` with which the hook passes
+/// on the time limit of the host's tool call (#2376).
+pub const CALL_TIMEOUT_FLAG: &str = "--timeout-ms=";
+
+/// The milliseconds of a [`CALL_TIMEOUT_FLAG`] argument.
+#[must_use]
+pub fn call_timeout_arg(arg: &str) -> Option<u64> {
+    let digits = arg.strip_prefix(CALL_TIMEOUT_FLAG)?;
+    digits
+        .bytes()
+        .all(|b| b.is_ascii_digit())
+        .then(|| digits.parse().ok())
+        .flatten()
+}
+
+/// Records the host's time limit for the command this process runs.
+pub fn set_call_timeout_ms(ms: u64) {
+    CALL_TIMEOUT_MS.store(ms, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// `limit`, raised to the host's own limit for the call. Never lowered: the
+/// host ends a call at its shorter limit itself. An operator's
+/// `LEAN_CTX_SHELL_TIMEOUT_MS` pin stays as it is.
+fn raised_to_call(limit: std::time::Duration, call_ms: u64) -> std::time::Duration {
+    if call_ms == 0 || env_u64("LEAN_CTX_SHELL_TIMEOUT_MS").is_some() {
+        return limit;
+    }
+    limit.max(std::time::Duration::from_millis(
+        call_ms.min(MAX_CALL_TIMEOUT_MS),
+    ))
 }
 
 /// Resolve the timeout `ctx_shell` / the shell hook grants a command.
@@ -313,6 +350,25 @@ fn is_heavy_command(command: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    /// #2376: the host's limit for the call raises lean-ctx's own, never
+    /// lowers it.
+    #[test]
+    fn call_timeout_only_raises_the_limit() {
+        let _lock = crate::core::data_dir::test_env_lock();
+        let limit = std::time::Duration::from_mins(2);
+        for (arg, secs) in [
+            ("--timeout-ms=590000", 590),
+            ("--timeout-ms=5000", 120),
+            ("--timeout-ms=99999999", 3600),
+        ] {
+            let ms = super::call_timeout_arg(arg).expect(arg);
+            assert_eq!(super::raised_to_call(limit, ms).as_secs(), secs, "{arg}");
+        }
+        for other in ["--timeout-ms=", "--timeout-ms=1s", "--timeout-ms", "ls"] {
+            assert_eq!(super::call_timeout_arg(other), None, "{other}");
+        }
+    }
+
     #[test]
     fn heavy_commands_get_higher_byte_limits() {
         // exec_limits owns the byte ceiling; timeout resolution is covered by

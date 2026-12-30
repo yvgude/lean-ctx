@@ -1881,7 +1881,7 @@ fn downloads_after_an_unfollowable_cd_judge_only_their_output_files() {
     );
     let (_, verdict) = verdicts(
         WRITER_ALLOWLIST,
-        &["S=/tmp; cd $S && curl -s -m 1 -o out.json http://127.0.0.1:9/"],
+        &["cd $S && curl -s -m 1 -o out.json http://127.0.0.1:9/"],
     )
     .remove(0);
     let message = verdict

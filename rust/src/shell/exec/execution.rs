@@ -381,6 +381,13 @@ fn command_has_file_redirect(cmd: &str) -> bool {
     false
 }
 
+/// Whether `message` refuses a program the allowlist does not name, the only
+/// refusal `lean-ctx allow` can lift.
+fn is_allowlist_miss(message: &str) -> bool {
+    message.contains("not in the shell allowlist")
+        && !message.contains("Do NOT run `lean-ctx allow")
+}
+
 /// Shared allowlist gate for the CLI shell entrypoints — `-c` (via [`exec`]) and
 /// `-t` (via [`exec_argv`]). Both must apply the SAME boundary so the track path
 /// (the default shell hook) cannot be weaker than the compress path.
@@ -405,11 +412,13 @@ pub fn allowlist_gate(command: &str) -> Option<i32> {
     if let Err(msg) = crate::core::shell_allowlist::check_registered(command) {
         if allowlist_must_enforce() {
             eprintln!("{msg}");
-            eprintln!(
-                "lean-ctx: command blocked by shell allowlist. \
-                 To allow it, run `lean-ctx allow <cmd>` in your own terminal \
-                 (or set shell_security = \"warn\" in your config.toml)."
-            );
+            if is_allowlist_miss(msg.message()) {
+                eprintln!(
+                    "lean-ctx: command blocked by shell allowlist. \
+                     To allow it, run `lean-ctx allow <cmd>` in your own terminal \
+                     (or set shell_security = \"warn\" in your config.toml)."
+                );
+            }
             return Some(126);
         }
         // Diagnostic, not user feedback: an interactive human at a TTY can run
@@ -785,6 +794,31 @@ mod nested_lean_ctx_exec_tests;
 
 #[cfg(test)]
 mod exec_tests {
+    /// #2372: `lean-ctx allow` cannot lift a refusal of another guard.
+    #[test]
+    fn allow_hint_only_for_an_allowlist_miss() {
+        for (message, hint) in [
+            (
+                "[BLOCKED — DO NOT RETRY] 'foo' is not in the shell allowlist. Ask the user.",
+                true,
+            ),
+            (
+                "[BLOCKED — DO NOT RETRY] 'git checkout' changes lean-ctx's own state.",
+                false,
+            ),
+            (
+                "'f' is not in the shell allowlist. Do NOT run `lean-ctx allow f`: a function.",
+                false,
+            ),
+            (
+                "[BLOCKED — DO NOT RETRY] 'x' runs code the shell allowlist cannot check.",
+                false,
+            ),
+        ] {
+            assert_eq!(super::is_allowlist_miss(message), hint, "{message}");
+        }
+    }
+
     #[test]
     fn combine_streams_labels_stderr_on_failure() {
         let out = super::combine_streams("build ok", "linker: undefined symbol", 1);

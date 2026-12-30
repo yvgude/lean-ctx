@@ -80,9 +80,9 @@ const LISTERS: &[&str] = &[
 const FEEDERS: &[&str] = &["xargs", "parallel", "rush", "read", "mapfile", "readarray"];
 /// Programs that change the shell's state and read no files.
 const STRUCTURAL: &[&str] = &[
-    "cd", "pushd", "popd", "pwd", "export", "local", "declare", "typeset", "readonly", "unset",
-    "set", "shift", "true", "false", ":", "test", "[", "[[", "]]", "exit", "return", "wait",
-    "alias", "unalias", "shopt", "type", "hash", "for", "select", "case", "function", "in",
+    "cd", "chdir", "pushd", "popd", "pwd", "export", "local", "declare", "typeset", "readonly",
+    "unset", "set", "shift", "true", "false", ":", "test", "[", "[[", "]]", "exit", "return",
+    "wait", "alias", "unalias", "shopt", "type", "hash", "for", "select", "case", "function", "in",
 ];
 /// Shells whose `-c` script, heredoc or herestring is a command line.
 const SHELLS: &[&str] = &["bash", "sh", "zsh", "dash", "ksh", "mksh", "ash", "fish"];
@@ -932,9 +932,14 @@ fn fold(c: char) -> char {
     c.to_lowercase().next().unwrap_or(c)
 }
 
+/// `path` as a shell line writes it: `C:\Users\u` is `C:/Users/u`.
+fn with_slashes(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
+}
+
 /// A path as the records compare it: `/` separators, case folded.
 fn path_key(path: &Path) -> String {
-    path.to_string_lossy().replace('\\', "/").to_lowercase()
+    with_slashes(path).to_lowercase()
 }
 
 /// Whether `text` holds `form` as a whole path: what follows it there ends
@@ -1035,10 +1040,30 @@ fn push_comp(base: &mut Pat, comp: &[C]) {
     }
 }
 
-/// The path patterns `alt` stands for, relative words placed in `cwds`.
+/// Whether `alt` starts at a Windows drive (`C:/…`).
+fn starts_at_drive(alt: &[C]) -> bool {
+    matches!(alt, [C::Ch(drive), C::Ch(':'), C::Ch('/'), ..] if drive.is_ascii_alphabetic())
+}
+
+/// The path patterns `alt` stands for, relative words placed in `cwds`. Git
+/// Bash writes `C:/x` as `/c/x`, so such a word stands for both.
 fn to_pats(alt: &[C], cwds: &[Pat]) -> Vec<Pat> {
+    if let [C::Ch('/'), C::Ch(drive), rest @ ..] = alt
+        && drive.is_ascii_alphabetic()
+        && rest.first() == Some(&C::Ch('/'))
+    {
+        let mut native = vec![C::Ch(*drive), C::Ch(':')];
+        native.extend_from_slice(rest);
+        let mut pats = place(alt, cwds);
+        pats.extend(place(&native, cwds));
+        return pats;
+    }
+    place(alt, cwds)
+}
+
+fn place(alt: &[C], cwds: &[Pat]) -> Vec<Pat> {
     let parts: Vec<&[C]> = alt.split(|c| *c == C::Ch('/')).collect();
-    let absolute = alt.first() == Some(&C::Ch('/'));
+    let absolute = alt.first() == Some(&C::Ch('/')) || starts_at_drive(alt);
     let unknown = !absolute && parts.first().is_some_and(|c| c.contains(&C::Deep));
     let bases: Vec<Pat> = if absolute || unknown {
         vec![Vec::new()]
@@ -1239,6 +1264,10 @@ struct Ctx<'a> {
     entries: Vec<String>,
     homes: Vec<Alt>,
     env: &'a dyn Fn(&str) -> Option<String>,
+    /// What a value only known at run time stands for: any path
+    /// ([`C::Deep`]) when judging a line, a plain name when asking whether
+    /// the refusal rests on such a value alone.
+    run_time: Alt,
 }
 
 impl Ctx<'_> {
@@ -1679,7 +1708,7 @@ impl Env<'_> {
                 out.extend(self.resolve(word));
                 out
             }
-            Part::Sub(_) | Part::Unknown(_) => vec![vec![C::Deep]],
+            Part::Sub(_) | Part::Unknown(_) => vec![self.ctx.run_time.clone()],
         }
     }
 
@@ -1739,10 +1768,9 @@ impl Env<'_> {
                 || under_home("/.local/state/lean-ctx"),
                 |v| vec![alt_of(&v)],
             ),
-            _ if is_identifier(name) => {
-                (self.ctx.env)(name).map_or_else(|| vec![vec![C::Deep]], |v| vec![alt_of(&v)])
-            }
-            _ => vec![vec![C::Deep]],
+            _ if is_identifier(name) => (self.ctx.env)(name)
+                .map_or_else(|| vec![self.ctx.run_time.clone()], |v| vec![alt_of(&v)]),
+            _ => vec![self.ctx.run_time.clone()],
         }
     }
 
@@ -1987,7 +2015,7 @@ impl Env<'_> {
                 {
                     words[3..].iter().flat_map(|w| w.alts.clone()).collect()
                 } else {
-                    vec![vec![C::Deep]]
+                    vec![self.ctx.run_time.clone()]
                 };
                 self.assign(name, values);
             }
@@ -2091,7 +2119,7 @@ impl Env<'_> {
             }
         }
         match program.as_str() {
-            "cd" | "pushd" => {
+            "cd" | "chdir" | "pushd" => {
                 self.change_dir(args);
                 Ok(())
             }
@@ -2113,7 +2141,7 @@ impl Env<'_> {
             "read" | "mapfile" | "readarray" => {
                 for word in args {
                     if let Some(name) = word.lit().filter(|n| is_identifier(n)) {
-                        self.assign(name, vec![vec![C::Deep]]);
+                        self.assign(name, vec![self.ctx.run_time.clone()]);
                     }
                 }
                 Ok(())
@@ -3099,6 +3127,35 @@ pub(super) fn records_in_line(
     env: &dyn Fn(&str) -> Option<String>,
     entries: &[String],
 ) -> Option<String> {
+    judge_records(line, records, homes, cwd, env, entries, vec![C::Deep])
+}
+
+/// Whether the refusal of `line` for `word` rests only on values known at
+/// run time (`g=$(echo /tmp); grep x $g/*.go`, #2374): it is gone once each
+/// of them is read as a plain name. Decides the message, never the refusal.
+fn rests_on_run_time_value(
+    line: &str,
+    word: &str,
+    records: &[PathBuf],
+    homes: &[PathBuf],
+    cwd: Option<&Path>,
+    env: &dyn Fn(&str) -> Option<String>,
+    entries: &[String],
+) -> bool {
+    word.contains(['$', '`'])
+        && judge_records(line, records, homes, cwd, env, entries, alt_of("unknown")).is_none()
+}
+
+/// [`records_in_line`] with every run-time value standing for `run_time`.
+fn judge_records(
+    line: &str,
+    records: &[PathBuf],
+    homes: &[PathBuf],
+    cwd: Option<&Path>,
+    env: &dyn Fn(&str) -> Option<String>,
+    entries: &[String],
+    run_time: Alt,
+) -> Option<String> {
     let records_comps: Vec<Vec<String>> = records.iter().map(|r| comps(r)).collect();
     let data: Vec<Vec<String>> = records_comps
         .iter()
@@ -3139,12 +3196,13 @@ pub(super) fn records_in_line(
         entries: names,
         homes: homes
             .iter()
-            .map(|h| alt_of(h.to_string_lossy().trim_end_matches('/')))
+            .map(|h| alt_of(with_slashes(h).trim_end_matches('/')))
             .collect(),
         env,
+        run_time,
     };
     let start: Vec<Pat> = match cwd {
-        Some(dir) => to_pats(&alt_of(&dir.to_string_lossy()), &[]),
+        Some(dir) => to_pats(&alt_of(&with_slashes(dir)), &[]),
         None => vec![vec![Tok::Deep]],
     };
     let mut parser = Parser::new(line, 0);
@@ -3311,7 +3369,14 @@ pub(crate) fn check_records_line(line: &str) -> Result<(), ShellError> {
     let entries = record_entries(&records);
     let cwd = super::start_cwd();
     let env = |name: &str| std::env::var(name).ok();
-    match records_in_line(line, &records, &homes(), cwd.as_deref(), &env, &entries) {
+    let homes = homes();
+    let cwd = cwd.as_deref();
+    match records_in_line(line, &records, &homes, cwd, &env, &entries) {
+        Some(word)
+            if rests_on_run_time_value(line, &word, &records, &homes, cwd, &env, &entries) =>
+        {
+            Err(unresolved_records_refusal(&word))
+        }
         Some(word) => Err(records_refusal(&word)),
         None => Ok(()),
     }

@@ -36,6 +36,23 @@ fn gh2319_unresolved_word_is_named_as_written() {
     assert_eq!(err, refusal(REPRO));
 }
 
+/// #2374: a line that never names the records is refused for its unknown
+/// value, not for reading them; one that names them still is.
+#[test]
+fn gh2374_run_time_value_is_named_as_the_reason() {
+    let _lock = lean_ctx::core::data_dir::test_env_lock();
+    let cmd = "g=$(echo /tmp); grep -rn \"x\" $g/*.go";
+    let err = refusal(cmd);
+    assert!(err.contains("could not be determined"), "{err}");
+    assert!(!err.contains("ctx_agent"), "{err}");
+    assert!(check_unconditional_blocked_only("g=/tmp; grep -rn \"x\" $g/impl/*.go").is_ok());
+    let data = lean_ctx::core::paths::data_dir_read_only().expect("data dir");
+    // An unquoted `\` is an escape, also in a Windows path.
+    let data = data.display().to_string().replace('\\', "/");
+    let named = format!("g=$(echo x); cat {data}/agents/$g");
+    assert!(refusal(&named).contains("ctx_agent"));
+}
+
 #[test]
 fn gh2319_unresolved_word_with_an_allowlist() {
     let _lock = lean_ctx::core::data_dir::test_env_lock();

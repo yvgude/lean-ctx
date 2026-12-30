@@ -996,9 +996,15 @@ pub(super) fn check_unconditional_blocked_only(command: &str) -> Result<(), Shel
     let _loop_vars = super::self_config::bind_loop_variables(command);
     {
         let _line = super::self_config::enter_line();
-        for seg in &extract_all_commands(command) {
+        let segments = extract_all_commands(command);
+        let mut hazard = super::self_config::hold_loop_hazard(command, &segments, |before| {
+            Some(extract_all_commands(before))
+        });
+        for (i, seg) in segments.iter().enumerate() {
+            hazard.reach(i);
             check_unconditional_segment(seg, command)?;
         }
+        check_deferred_scripts(command)?;
     }
     if super::groups::flatten(command) != command {
         check_inside_groups(command, false)?;
@@ -1017,17 +1023,402 @@ pub(super) fn check_inside_groups(command: &str, trailing_only: bool) -> Result<
     let flat = super::groups::flatten(command);
     let _loop_vars = super::self_config::bind_loop_variables(command);
     let _line = super::self_config::enter_line();
-    for seg in &extract_all_commands(&flat) {
+    let segments = extract_all_commands(&flat);
+    let mut hazard = super::self_config::hold_loop_hazard(command, &segments, |before| {
+        Some(extract_all_commands(before))
+    });
+    for (i, seg) in segments.iter().enumerate() {
+        hazard.reach(i);
         if trailing_only {
             let first = seg.split_whitespace().next().unwrap_or("");
             let closer = matches!(first, ":" | "done" | "fi" | "esac") && seg.contains(['<', '>']);
-            if !closer && !matches!(first, "cd" | "pushd" | "popd") {
+            if !closer && !matches!(first, "cd" | "chdir" | "pushd" | "popd") {
                 continue;
             }
         }
         check_unconditional_segment(seg, command)?;
     }
+    if trailing_only {
+        // The leaf walk has judged them.
+        return Ok(());
+    }
+    check_deferred_scripts(command)
+}
+
+/// The function bodies and `trap` actions of `command`, judged once more
+/// where the line may be when they run: `f() { git checkout .; }; cd ~; f`
+/// runs its body after the `cd` that follows the definition. Call it after
+/// the line's segments, whose directory changes all count by then.
+fn check_deferred_scripts(command: &str) -> Result<(), ShellError> {
+    if !super::self_config::line_changed_directory() {
+        return Ok(());
+    }
+    let mut deferred = Deferred::default();
+    deferred.collect(command, 0);
+    for script in &deferred.scripts {
+        for seg in deferred_segments(script) {
+            check_unconditional_segment(&seg, command)?;
+        }
+    }
     Ok(())
+}
+
+/// Judges `body`, a substitution in `command` that changes the directory, as
+/// the line it is: `$(cd ~; git checkout .)` runs git where its `cd` leads,
+/// and so do the functions and traps of `command` that may run in `body`.
+pub(super) fn check_substituted_line(body: &str, command: &str) -> Result<(), ShellError> {
+    check_unconditional_blocked_only(body)?;
+    let _line = super::self_config::enter_line();
+    for seg in deferred_segments(body) {
+        check_unconditional_segment(&seg, command)?;
+    }
+    // Heredoc bodies and comments define nothing.
+    let command = strip_for_analysis(command, false, true);
+    let mut deferred = Deferred {
+        anywhere: runs_functions_by_itself(&command),
+        ..Deferred::default()
+    };
+    deferred.collect(&command, 0);
+    if deferred.may_run_in(body) {
+        check_deferred_scripts(&command)?;
+    }
+    Ok(())
+}
+
+/// Most substitutions nested in each other that are followed after a `cd`;
+/// a deeper line is refused (fail closed).
+const MAX_SUBSTITUTIONS_AFTER_CD: usize = 5;
+
+thread_local! {
+    static SUBSTITUTION_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Judges the substitutions of `seg` where the line is by now:
+/// `cd ~; echo $(git checkout .)` runs git in the home directory.
+fn check_substitutions_here(seg: &str) -> Result<(), ShellError> {
+    check_bodies_here(&super::substitution::direct_bodies(seg)?)
+}
+
+fn check_bodies_here(bodies: &[String]) -> Result<(), ShellError> {
+    if bodies.is_empty() || !super::self_config::line_changed_directory() {
+        return Ok(());
+    }
+    let depth = SUBSTITUTION_DEPTH.get();
+    if depth >= MAX_SUBSTITUTIONS_AFTER_CD {
+        return Err(format!(
+            "[BLOCKED — DO NOT RETRY] more than {MAX_SUBSTITUTIONS_AFTER_CD} nested command \
+             substitutions after a `cd` are not followed. Run the inner commands first.\n\
+             Command: {}",
+            bodies[0]
+        )
+        .into());
+    }
+    SUBSTITUTION_DEPTH.set(depth + 1);
+    let judged = bodies.iter().try_for_each(|body| {
+        let _line = super::self_config::enter_line();
+        super::self_config::bind_into_line(body);
+        let segments = deferred_segments(&strip_for_analysis(body, false, true));
+        check_places(body, &segments, |_| {}, true)
+    });
+    SUBSTITUTION_DEPTH.set(depth);
+    judged
+}
+
+/// Only the rules that depend on where the `segments` of `line` run; the
+/// others have judged the line already, with all it defines in view. The
+/// segments of the line itself (not `nested`) are judged as well: here they
+/// only move the directory for the substitutions after them.
+fn check_places(
+    line: &str,
+    segments: &[String],
+    mut reach: impl FnMut(usize),
+    nested: bool,
+) -> Result<(), ShellError> {
+    let mut seen = Vec::new();
+    for (i, seg) in segments.iter().enumerate() {
+        reach(i);
+        let bodies = super::substitution::direct_bodies(seg)?;
+        check_bodies_here(&bodies)?;
+        seen.extend(bodies);
+        let mut seg = seg.as_str();
+        while let Some(rest) = after_pipeline_modifiers(seg).filter(|rest| !rest.is_empty()) {
+            seg = rest;
+        }
+        let tokens = extract_command_tokens_from_segment(seg);
+        let judged = super::self_config::check_place(seg, &tokens);
+        if nested {
+            judged?;
+            if let Some(action) = super::side_doors::trap_action(&tokens) {
+                check_nested_script_unconditional(action)?;
+            }
+            check_embedded_commands(seg, &tokens, None)?;
+        }
+    }
+    // An unquoted heredoc runs its substitutions too, but its text holds no
+    // commands: `seen` lacks them. The line may be in any of its directories.
+    let mut unseen = super::substitution::direct_bodies(line)?;
+    unseen.retain(|body| !seen.contains(body));
+    check_bodies_here(&unseen)
+}
+
+/// Follows the directory changes of `line` and judges its substitutions where
+/// each of them runs.
+pub(super) fn check_substitutions_after_cd(line: &str) -> Result<(), ShellError> {
+    let stripped = strip_for_analysis(line, false, true);
+    let _loop_vars = super::self_config::bind_loop_variables(&stripped);
+    let _line = super::self_config::enter_line();
+    let segments = extract_all_commands(&super::groups::flatten(&stripped));
+    let mut hazard = super::self_config::hold_loop_hazard(&stripped, &segments, |before| {
+        Some(extract_all_commands(before))
+    });
+    check_places(line, &segments, |i| hazard.reach(i), false)
+}
+
+/// The commands of `line`, with groups opened and also inside `case` arms.
+fn deferred_segments(line: &str) -> Vec<String> {
+    let mut segments = extract_all_commands(&super::groups::flatten(line));
+    for leaf in expand_to_leaf_segments(line).unwrap_or_default() {
+        if !segments.contains(&leaf) {
+            segments.push(leaf);
+        }
+    }
+    segments
+}
+
+/// What a line defines now and runs later.
+#[derive(Default)]
+struct Deferred {
+    /// Function bodies (with any redirection after them) and `trap` actions.
+    scripts: Vec<String>,
+    /// The names of the functions, without quotes.
+    names: Vec<String>,
+    /// Whether a script may run without a call to it.
+    anywhere: bool,
+}
+
+impl Deferred {
+    /// Adds what `line` defines, also inside groups, control flow and other
+    /// definitions.
+    fn collect(&mut self, line: &str, depth: usize) {
+        if depth > 8 {
+            return;
+        }
+        let split: Vec<String> = segments_with_separators(line)
+            .into_iter()
+            .map(|(seg, _)| seg)
+            .collect();
+        for segments in [split, expand_to_leaf_segments(line).unwrap_or_default()] {
+            self.collect_segments(&segments, depth);
+        }
+    }
+
+    fn collect_segments(&mut self, segments: &[String], depth: usize) {
+        // After a definition whose body goes on, any later segment may be
+        // part of it.
+        let mut body_open = false;
+        for seg in segments {
+            if body_open && !self.scripts.contains(seg) {
+                self.scripts.push(seg.clone());
+            }
+            let seg = after_pipeline_modifiers(seg).unwrap_or(seg);
+            let mut found = Vec::new();
+            if let Some((bodies, complete)) = defined_body(seg) {
+                found = bodies;
+                body_open |= !complete;
+                self.add_names(seg);
+            }
+            if let Some(action) = trap_script(seg) {
+                self.anywhere |= traps_inside_substitutions(seg, &action);
+                found.push(action);
+            }
+            if found.is_empty() {
+                if let Some(inner) = group_inner(seg) {
+                    self.collect(inner, depth + 1);
+                }
+                continue;
+            }
+            for script in found {
+                if !self.scripts.contains(&script) {
+                    self.collect(&script, depth + 1);
+                    self.scripts.push(script);
+                }
+            }
+        }
+    }
+
+    fn add_names(&mut self, definition: &str) {
+        let head = definition.trim();
+        let (head, rest) = head.split_at(unquoted(head, &['(', '{']).unwrap_or(head.len()));
+        // A `{` that touches a word belongs to the name: zsh expands `l{s,x}`.
+        self.anywhere |= rest.strip_prefix('{').is_some_and(|inner| {
+            head.ends_with(|c: char| !c.is_whitespace())
+                || inner.starts_with(|c: char| !c.is_whitespace())
+        });
+        self.names.extend(
+            without_quotes(head)
+                .split_whitespace()
+                .filter(|word| *word != "function")
+                .map(str::to_string),
+        );
+    }
+
+    /// Whether the substitution `body` may run one of the scripts. Only one
+    /// made of plain builtins and readers that names no function is certain
+    /// not to, on a line without anything that runs by itself.
+    fn may_run_in(&self, body: &str) -> bool {
+        self.anywhere
+            || self
+                .names
+                .iter()
+                .any(|name| name.contains(['$', '`', '*', '?', '[', '~']))
+            || without_quotes(body)
+                .split(|c: char| c.is_whitespace() || ";&|(){}<>`".contains(c))
+                .any(|word| self.names.iter().any(|name| name == word))
+            || !runs_only_plain_commands(body)
+    }
+}
+
+/// Commands that run nothing their operands name.
+const PLAIN_COMMANDS: &[&str] = &[
+    "basename", "cat", "cd", "chdir", "dirname", "echo", "false", "git", "grep", "head", "ls",
+    "popd", "pushd", "pwd", "readlink", "realpath", "tail", "true", "wc",
+];
+
+/// Whether each command of `body`, also in the substitutions in it, starts
+/// with a literal word from [`PLAIN_COMMANDS`] and nothing in it is
+/// arithmetic, which runs the substitutions a variable holds.
+fn runs_only_plain_commands(body: &str) -> bool {
+    let plain = |script: &str| {
+        deferred_segments(script).iter().all(|seg| {
+            seg.split_whitespace()
+                .next()
+                .is_none_or(|word| PLAIN_COMMANDS.contains(&word))
+        })
+    };
+    plain(body)
+        && !may_evaluate_arithmetic(body)
+        && super::substitution::substitution_bodies(body)
+            .is_ok_and(|nested| nested.iter().all(|script| plain(script)))
+}
+
+/// Whether `body` holds `((`, a subscript or a `${…}` that is more than a
+/// name. `${BASH_SOURCE[0]}`, how scripts find their directory, is none.
+fn may_evaluate_arithmetic(body: &str) -> bool {
+    let body = body.replace("${BASH_SOURCE[0]}", "");
+    body.contains("((")
+        || body.contains('[')
+        || body.split("${").skip(1).any(|rest| {
+            let name = rest.split('}').next().unwrap_or(rest);
+            name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        })
+}
+
+/// Whether `line` holds a word that makes a function run without a call:
+/// an alias, `eval`, or a hook of bash or zsh.
+fn runs_functions_by_itself(line: &str) -> bool {
+    let line = without_quotes(line);
+    [
+        "alias",
+        "eval",
+        "functions",
+        "chpwd",
+        "command_not_found",
+        "TRAP",
+    ]
+    .iter()
+    .any(|word| line.contains(word))
+}
+
+/// Whether the `trap` in `seg` also fires inside a substitution: any signal
+/// but the end of the shell and what stops it from outside.
+fn traps_inside_substitutions(seg: &str, action: &str) -> bool {
+    extract_command_tokens_from_segment(seg)
+        .iter()
+        .skip_while(|token| *token != action)
+        .skip(1)
+        .any(|signal| {
+            let signal = signal.to_ascii_uppercase();
+            !matches!(
+                signal.strip_prefix("SIG").unwrap_or(&signal),
+                "EXIT" | "0" | "INT" | "TERM" | "HUP" | "QUIT"
+            )
+        })
+}
+
+fn without_quotes(text: &str) -> String {
+    text.replace(['\'', '"', '\\'], "")
+}
+
+/// The body of the function `seg` defines, and a redirection after it, which
+/// each call opens, and whether `seg` holds that body to its end. A compound
+/// body without braces (`f() if …; then …; fi`) goes on in the segments after
+/// it. Also reads what only zsh defines: several names (`a b() { …; }`), a
+/// quoted name and a bare command as the body.
+fn defined_body(seg: &str) -> Option<(Vec<String>, bool)> {
+    if let Some(body) = super::tokenizer::function_body(seg) {
+        return Some((vec![body.to_string()], true));
+    }
+    let seg = seg.trim();
+    let keyword = seg
+        .strip_prefix("function")
+        .filter(|rest| rest.starts_with(char::is_whitespace));
+    // After `function`, a `{` before the first `(` opens the body.
+    let openers: &[char] = if keyword.is_some() {
+        &['(', '{']
+    } else {
+        &['(']
+    };
+    let parens = unquoted(seg, openers).and_then(|open| {
+        if seg[open..].starts_with('{') {
+            return None;
+        }
+        let after = seg[open + 1..].trim_start().strip_prefix(')')?;
+        // `x=()` is an array, `$()` and `<()` are substitutions.
+        (!seg[..open].trim().is_empty() && !seg[..open].ends_with(['=', '$', '<', '>']))
+            .then(|| after.trim_start())
+    });
+    let body = match (parens, keyword) {
+        (Some(body), _) => body,
+        (None, Some(rest)) => unquoted(rest, &['{', '(']).map_or(rest, |open| &rest[open..]),
+        (None, None) => return None,
+    };
+    Some(match (group_inner(body), body.rfind(['}', ')'])) {
+        (Some(inner), Some(end)) => (
+            vec![inner.to_string(), format!(": {}", &body[end + 1..])],
+            true,
+        ),
+        _ => (vec![body.to_string()], false),
+    })
+}
+
+/// Where the first of `wanted` stands in `text` outside quotes.
+fn unquoted(text: &str, wanted: &[char]) -> Option<usize> {
+    let mut quote = None;
+    let mut escaped = false;
+    for (at, c) in text.char_indices() {
+        if std::mem::take(&mut escaped) {
+            continue;
+        }
+        match quote {
+            _ if c == '\\' && quote != Some('\'') => escaped = true,
+            Some(open) if c == open => quote = None,
+            None if matches!(c, '\'' | '"' | '`') => quote = Some(c),
+            None if wanted.contains(&c) => return Some(at),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The action a `trap` sets, also behind `command`/`builtin`.
+fn trap_script(seg: &str) -> Option<String> {
+    let mut tokens = extract_command_tokens_from_segment(seg);
+    while let Some(wrapper) = tokens.first()
+        && matches!(wrapper.as_str(), "command" | "builtin")
+    {
+        tokens = delegated_command_tokens(&wrapper.clone(), &tokens[1..]);
+    }
+    super::side_doors::trap_action(&tokens).map(str::to_string)
 }
 
 /// `segment` after the `time` (with `-p`/`--`) and `!` words and the
@@ -1057,6 +1448,8 @@ fn check_unconditional_segment(seg: &str, command: &str) -> Result<(), ShellErro
         && !rest.is_empty()
     {
         check_unconditional_segment(rest, command)?;
+    } else {
+        check_substitutions_here(seg)?;
     }
     {
         let base = extract_base_from_segment(seg);
@@ -1974,8 +2367,8 @@ pub(super) const DELEGATION_COMMANDS: &[&str] = &[
 ];
 
 /// Safe PowerShell aliases that are also POSIX programs able to write a
-/// file they name.
-const POSIX_WRITING_ALIASES: &[&str] = &["sort"];
+/// file they name, or that move a zsh line into another directory (`chdir`).
+const POSIX_WRITING_ALIASES: &[&str] = &["chdir", "sort"];
 
 /// How many of `tokens` (after cmd's `start`) are its own options: the flag
 /// words (`/b`, `/WAIT`, `/min`, …) and the value words (`/d DIR` or `/dDIR`,
@@ -3652,7 +4045,11 @@ pub(super) fn check_all_segments(command: &str, allowlist: &Allowlist) -> Result
         .filter_map(|seg| super::tokenizer::detect_function_def(seg))
         .collect();
     let mut local_functions: Vec<String> = Vec::new();
+    let mut hazard = super::self_config::hold_loop_hazard(command, &segments, |before| {
+        expand_to_leaf_segments(before).ok()
+    });
     for (idx, seg) in segments.iter().enumerate() {
+        hazard.reach(idx);
         check_inline_env_block(seg)?;
 
         // #1488: a function definition (`name() { ... }`) is not a command
@@ -3824,7 +4221,7 @@ pub(super) fn check_all_segments(command: &str, allowlist: &Allowlist) -> Result
             return Err(msg.into());
         }
     }
-    Ok(())
+    check_deferred_scripts(command)
 }
 
 #[path = "enforcement_patterns.rs"]
