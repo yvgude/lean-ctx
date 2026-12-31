@@ -67,8 +67,10 @@ pub fn find_import_cycles(edges: &[EdgeInfo], limit: usize) -> Vec<ImportCycle> 
     cycles
 }
 
-/// Iterative Tarjan strongly-connected-components.
-fn tarjan_scc(adj: &[Vec<usize>]) -> Vec<Vec<usize>> {
+/// Strongly connected components in reverse topological order: for an edge
+/// from A to B in different components, B's component is emitted first.
+/// Each adjacency entry must be an index into `adj`.
+pub fn tarjan_scc(adj: &[Vec<usize>]) -> Vec<Vec<usize>> {
     let n = adj.len();
     const UNVISITED: usize = usize::MAX;
 

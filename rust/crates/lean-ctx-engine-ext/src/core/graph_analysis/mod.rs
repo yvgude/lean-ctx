@@ -12,7 +12,7 @@ mod god_nodes;
 mod surprising;
 
 pub use centrality::{BridgeCentrality, compute_bridge_centrality, compute_bridge_nodes};
-pub use cycles::{ImportCycle, find_import_cycles};
+pub use cycles::{ImportCycle, find_import_cycles, tarjan_scc};
 pub use god_nodes::{GodNode, compute_god_nodes};
 pub use surprising::{SurprisingConnection, find_surprising_connections};
 
