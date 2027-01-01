@@ -23,6 +23,11 @@ pub fn coordinator() -> Option<&'static BuiltinCacheCoordinator> {
             let root = crate::core::paths::cache_dir().ok()?.join("delivery-v2");
             let ttl = Duration::from_secs(config.ocla.delivery.ttl_minutes.saturating_mul(60));
             let l3 = L3DiskCache::open(root).ok()?;
+            // Drop entries past the delivery TTL on startup, like the
+            // global cache does; without this the manifest only grows
+            // (#2380). No byte budget is configured for delivery, so
+            // max_bytes stays 0 (no trim).
+            l3.startup_validate(ttl, 0);
             Some(BuiltinCacheCoordinator::new(
                 L1ProcessCache::new(ttl),
                 L2DaemonCache::new(config.ocla.delivery.max_entries, ttl),

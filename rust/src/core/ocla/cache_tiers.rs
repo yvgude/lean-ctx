@@ -314,6 +314,20 @@ impl L3DiskCache {
     }
 
     fn persist_manifest(&self) -> io::Result<()> {
+        // Expired entries leave the manifest here too, not only at
+        // startup: a long-running process would otherwise keep every
+        // entry it ever recorded and rewrite all of them on each
+        // insert (#2380).
+        let now_ms = epoch_ms();
+        let expired: Vec<CacheKey> = self
+            .manifest
+            .iter()
+            .filter(|item| item.entry.expires_at_epoch_ms <= now_ms)
+            .map(|item| item.key().clone())
+            .collect();
+        for key in expired {
+            self.manifest.remove(&key);
+        }
         let mut records = self
             .manifest
             .iter()
@@ -444,6 +458,22 @@ mod tests {
             "GC must trim to max_bytes budget, got {}",
             cache.len()
         );
+    }
+
+    #[test]
+    fn l3_insert_drops_expired_entries_from_manifest() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = L3DiskCache::open(dir.path()).unwrap();
+        let mut expired = entry("expired");
+        expired.expires_at_epoch_ms = 1;
+        cache.insert(expired).unwrap();
+        let live = entry("live");
+        cache.insert(live.clone()).unwrap();
+        assert_eq!(cache.len(), 1, "expired entry must leave the manifest");
+        drop(cache);
+        let reopened = L3DiskCache::open(dir.path()).unwrap();
+        assert_eq!(reopened.len(), 1);
+        assert_eq!(reopened.get(&live.key), Some(live));
     }
 
     #[test]
