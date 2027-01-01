@@ -360,6 +360,10 @@ pub fn run() {
                 super::cmd_knowledge(&rest);
                 return;
             }
+            "memory-dump" | "memory" => {
+                super::cmd_memory_dump(&rest);
+                return;
+            }
             "skillify" => {
                 super::cmd_skillify(&rest);
                 return;

@@ -167,6 +167,36 @@ fn is_safe_scan_root(path: &str) -> bool {
         }
     }
 
+    // Block known system/internal paths that should never be scanned as project
+    // roots. These are deep internal directories (Nix store, build sandboxes)
+    // containing massive source trees that cause unbounded memory growth.
+    // (#1084: serve daemon memory explosion from indexing /task-runner/root/nix/store)
+    // Deliberately narrow: /tmp and friends stay scannable (tests, tooling).
+    // Blocks prefix matches (/task-runner) and /nix/store appearing mid-path
+    // as consecutive components (e.g. /pastebin/root/nix/store/...).
+    const BLOCKED_SYSTEM_PATHS: &[&str] = &[
+        "/task-runner",
+    ];
+    for blocked in BLOCKED_SYSTEM_PATHS {
+        let blocked_path = Path::new(blocked);
+        if p == blocked_path || p.starts_with(blocked_path) {
+            tracing::warn!(
+                "[graph_index: refusing to scan {normalized} — blocked system path ({blocked})]"
+            );
+            return false;
+        }
+    }
+    let mut prev_was_nix = false;
+    for component in p.components() {
+        if prev_was_nix && component.as_os_str() == "store" {
+            tracing::warn!(
+                "[graph_index: refusing to scan {normalized} — blocked system path (nix store)]"
+            );
+            return false;
+        }
+        prev_was_nix = component.as_os_str() == "nix";
+    }
+
     let breadth_markers = [
         ".git",
         "Cargo.toml",

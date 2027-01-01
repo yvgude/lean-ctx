@@ -350,6 +350,43 @@ async fn v1_shutdown() -> impl IntoResponse {
     (StatusCode::OK, "shutting down\n")
 }
 
+/// Prune heap: run eviction + jemalloc purge, return RSS before/after.
+async fn v1_prune() -> impl IntoResponse {
+    let before = crate::core::memory_guard::get_rss_bytes().unwrap_or(0);
+    crate::core::eviction_orchestrator::on_memory_pressure(
+        crate::core::memory_guard::PressureLevel::Critical,
+    );
+    crate::core::memory_guard::force_purge();
+    let after = crate::core::memory_guard::get_rss_bytes().unwrap_or(0);
+    (
+        StatusCode::OK,
+        format!(
+            "{{\"rss_before_bytes\": {before}, \"rss_after_bytes\": {after}}}\n"
+        ),
+    )
+}
+
+/// Memory snapshot: RSS, pressure level, jemalloc stats.
+async fn v1_memory() -> impl IntoResponse {
+    let snapshot = crate::core::memory_guard::MemorySnapshot::capture();
+    let pressure = crate::core::memory_guard::current_pressure();
+    let rss = crate::core::memory_guard::get_rss_bytes().unwrap_or(0);
+    let pressure_str = match pressure {
+        crate::core::memory_guard::PressureLevel::Normal => "normal",
+        crate::core::memory_guard::PressureLevel::Soft => "soft",
+        crate::core::memory_guard::PressureLevel::Medium => "medium",
+        crate::core::memory_guard::PressureLevel::Hard => "hard",
+        crate::core::memory_guard::PressureLevel::Critical => "critical",
+    };
+    let snap_present = snapshot.is_some();
+    (
+        StatusCode::OK,
+        format!(
+            "{{\"rss_bytes\": {rss}, \"pressure\": \"{pressure_str}\", \"snapshot_present\": {snap_present}}}\n"
+        ),
+    )
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct IndexEnsureBody {
@@ -370,7 +407,31 @@ async fn v1_index_ensure(Json(body): Json<IndexEnsureBody>) -> impl IntoResponse
         return (StatusCode::BAD_REQUEST, "root is required\n");
     }
     let root = body.root;
+    // Validate root is safe to scan before building an index
+    if !crate::core::graph_index::is_safe_scan_root_public(&root) {
+        tracing::warn!(
+            "[http] refusing to build index for unsafe root: {}",
+            root
+        );
+        return (
+            StatusCode::BAD_REQUEST,
+            "root is not a valid project directory (blocked: system path, no project markers, or too broad)\n",
+        );
+    }
     let extra = body.extra_roots;
+    // Also validate extra roots
+    for r in &extra {
+        if !crate::core::graph_index::is_safe_scan_root_public(r) {
+            tracing::warn!(
+                "[http] refusing to build index for unsafe extra root: {}",
+                r
+            );
+            return (
+                StatusCode::BAD_REQUEST,
+                "extra root is not a valid project directory\n",
+            );
+        }
+    }
     tokio::task::spawn_blocking(move || {
         crate::core::index_orchestrator::ensure_all_background(&root);
         if !extra.is_empty() {
@@ -837,6 +898,8 @@ fn build_app_router_with_auth(cfg: &HttpServerConfig, require_auth: bool) -> Rou
     Router::new()
         .route("/health", get(health))
         .route("/v1/shutdown", axum::routing::post(v1_shutdown))
+        .route("/v1/prune", axum::routing::post(v1_prune))
+        .route("/v1/memory", get(v1_memory))
         .route("/v1/index/ensure", axum::routing::post(v1_index_ensure))
         .route("/v1/manifest", get(v1_manifest))
         .route("/v1/capabilities", get(v1_capabilities))
