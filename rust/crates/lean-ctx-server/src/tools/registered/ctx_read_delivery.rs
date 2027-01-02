@@ -230,6 +230,7 @@ impl PendingReadDelivery {
                 .then(|| cache_lock.clone());
             let ledger_output = ledger_cache.as_ref().map(|_| output.clone());
             let ledger_source = self.cache_delivery.identity.clone();
+            let ledger_mode = resolved_mode.clone();
             lean_ctx::core::execution_lifecycle::record_heatmap_access(&path_bg, original, saved);
             lean_ctx::core::task_spine::TaskSpine::spawn_thread(move || {
                 // A panic in telemetry must not poison locks or leave a zombie thread;
@@ -237,11 +238,11 @@ impl PendingReadDelivery {
                 let completed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
                     // #685: verified savings ledger, decoupled from the heatmap so it
                     // can denominate in the active model's tokenizer family. O200kBase
-                    // reuses the o200k counts; other families re-tokenize raw (cache)
-                    // + output. A cache miss falls back to o200k (conservative).
+                    // reuses the o200k counts; other families re-tokenize the requested
+                    // raw text (cache) + output. A cache miss falls back to o200k (conservative).
                     {
                         use lean_ctx::core::savings_ledger as ledger;
-                        let (lbase, lsaved) = match (&ledger_cache, &ledger_output) {
+                        let (baseline, actual) = match (&ledger_cache, &ledger_output) {
                             (Some(cl), Some(out)) => match cl.try_read().ok().and_then(|c| {
                                 c.get(&path_bg)
                                     .filter(|entry| {
@@ -252,14 +253,20 @@ impl PendingReadDelivery {
                                     .and_then(lean_ctx::core::cache::CacheEntry::content)
                             }) {
                                 Some(raw) => {
-                                    let lo = ledger::count_for_ledger(&raw);
-                                    (lo, lo.saturating_sub(ledger::count_for_ledger(out)))
+                                    let requested =
+                                        crate::tools::ctx_read::requested_text(&raw, &ledger_mode);
+                                    (
+                                        ledger::count_for_ledger(
+                                            requested.as_deref().unwrap_or(&raw),
+                                        ),
+                                        ledger::count_for_ledger(out),
+                                    )
                                 }
-                                None => (original, saved),
+                                None => (original, output_tokens),
                             },
-                            _ => (original, saved),
+                            _ => (original, output_tokens),
                         };
-                        ledger::record_read_event(lbase, lsaved, None, None);
+                        ledger::record_tool_event("ctx_read", baseline, actual, None, None);
                     }
 
                     // A read supplies observed metrics, not task acceptance.

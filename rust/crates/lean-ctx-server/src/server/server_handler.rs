@@ -299,7 +299,13 @@ impl LeanCtxServer {
                 std::time::Duration::from_mins(2),
             );
             if maintenance.is_some() {
-                if let Some(home) = dirs::home_dir() {
+                // Only the installed binary writes to the user's agent configs; a
+                // test or side-by-side build that merely starts changes nothing.
+                let installed = lean_ctx_hooks::hooks::start_guard::may_refresh_at_start();
+                let steering_home = dirs::home_dir().filter(|home| {
+                    installed || !lean_ctx::core::portable_binary::is_account_home(home)
+                });
+                if let Some(home) = steering_home {
                     startup_rule_maintenance_at_home(&home);
                     // The on-demand SKILL.md belongs to the same steering surface
                     // as the rules block: the session-start heal writes rules for
@@ -315,8 +321,10 @@ impl LeanCtxServer {
                         let _ = lean_ctx::rules_inject::install_all_skills(&home);
                     }
                 }
-                lean_ctx_hooks::hooks::refresh_installed_hooks();
-                lean_ctx::shell_hook::refresh_installed_shell_hooks();
+                if installed {
+                    lean_ctx_hooks::hooks::refresh_installed_hooks();
+                    lean_ctx::shell_hook::refresh_installed_shell_hooks();
+                }
                 lean_ctx::core::version_check::check_background();
                 // Enforce the on-disk budget: prune accumulated quarantined BM25
                 // indexes and cap the archive FTS DB (#2364). Silent (tracing

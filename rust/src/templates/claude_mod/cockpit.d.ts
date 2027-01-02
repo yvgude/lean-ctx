@@ -104,6 +104,6 @@ export type Frame = { tick: number }
 
 declare module 'claude-code' {
   interface PluginState {
-    'lean-ctx': { gateway: Board; clock: Frame }
+    'lean-ctx': { gateway: Board; clock: Frame; switches: { n: number } }
   }
 }

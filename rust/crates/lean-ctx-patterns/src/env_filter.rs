@@ -17,6 +17,8 @@ pub fn compress(output: &str) -> Option<String> {
         "TOKEN",
         "PASSWORD",
         "PASSWD",
+        "PASSWORT",
+        "KENNWORT",
         "CREDENTIALS",
         "AUTH",
         "API_KEY",

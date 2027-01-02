@@ -24,14 +24,25 @@
 //! reappears after its group closed refuses). R6 needs line numbers, so a
 //! Grep run with `-n: false` is never touched.
 
-use super::{Decision, MIN_SAVED_TOKENS, Policy, RuleMode};
+use super::{Decision, Policy, RuleMode};
 use crate::hook_handlers::read_dedup;
-use lean_ctx::core::tokens::count_tokens;
 
-/// Below this size the repeated paths cost too little to regroup.
-const R6_MIN_TOKENS: usize = 400;
-/// The heading view must save at least this share of the original.
-const R6_MIN_SAVED_SHARE: f64 = 0.2;
+/// Below this size the repeated paths cost too little to regroup. The rule is
+/// decided on bytes: loading the tokenizer takes longer than everything else
+/// in this hook, and the model waits for it on every Grep.
+const R6_MIN_BYTES: usize = 1_600;
+/// Smallest saving worth a replacement (`MIN_SAVED_TOKENS` in bytes).
+const R6_MIN_SAVED_BYTES: usize = 512;
+/// The heading view must save at least this share of the original. Paths and
+/// line numbers cost more tokens per byte than the matched text, so 18 % of
+/// the bytes corresponds to about 20 % of the tokens.
+const R6_MIN_SAVED_SHARE: f64 = 0.18;
+/// Claude Code sends a Grep result of more than 20 000 characters to a file
+/// and shows the model a 2 KB preview (measured with 2.1.358: 20 000 arrives
+/// whole, 20 001 does not). Regrouping such a result would lift it back under
+/// that limit, so the model would pay for all of it. 200 characters stay free
+/// for the pagination note Claude Code appends after this hook.
+const HOST_GREP_WHOLE_CHARS: usize = 20_000 - 200;
 
 pub(super) fn decide(v: &serde_json::Value, policy: &Policy, session_id: &str) -> Decision {
     if policy.r6 == RuleMode::Off {
@@ -57,22 +68,21 @@ pub(super) fn decide(v: &serde_json::Value, policy: &Policy, session_id: &str) -
     let Some(content) = resp.get("content").and_then(|c| c.as_str()) else {
         return Decision::default();
     };
-    let baseline = count_tokens(content);
-    if baseline < R6_MIN_TOKENS {
+    // The host counts JavaScript string units, not bytes.
+    if content.len() < R6_MIN_BYTES || content.encode_utf16().count() > HOST_GREP_WHOLE_CHARS {
         return Decision::default();
     }
     let Some(view) = heading_view(content) else {
         return Decision::default();
     };
-    let actual = count_tokens(&view);
-    let saved = baseline.saturating_sub(actual);
-    if saved < MIN_SAVED_TOKENS || (saved as f64) < baseline as f64 * R6_MIN_SAVED_SHARE {
+    let saved = content.len().saturating_sub(view.len());
+    if saved < R6_MIN_SAVED_BYTES || (saved as f64) < content.len() as f64 * R6_MIN_SAVED_SHARE {
         return Decision::default();
     }
     let mut updated = serde_json::Value::Object(resp.clone());
     updated["content"] = serde_json::Value::String(view.clone());
     let output = read_dedup::post_tool_use_output(&updated);
-    Decision::from_rule(policy.r6, output, "R6", baseline, actual, session_id).with_view(view)
+    Decision::uncounted(policy.r6, output, "R6", content, &view, session_id).with_view(view)
 }
 
 /// One parsed result line: the path it belongs to (`None` for a `--` hunk

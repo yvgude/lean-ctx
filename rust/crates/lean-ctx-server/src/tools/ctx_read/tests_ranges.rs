@@ -204,6 +204,42 @@ fn gh1759_tail_part_inside_multi_select() {
 }
 
 #[test]
+fn line_window_baseline_is_the_requested_raw_lines() {
+    use crate::tools::ctx_read::{requested_baseline_tokens, requested_text};
+    let content = (1..=10)
+        .map(|i| format!("line {i}\n"))
+        .collect::<Vec<_>>()
+        .concat();
+    for (mode, raw) in [
+        ("lines:4-5", "line 4\nline 5"),
+        ("lines:9-99", "line 9\nline 10"),
+        ("lines:-2", "line 9\nline 10"),
+        ("lines:1,-1", "line 1\nline 10"),
+        ("lines:50-60", ""),
+        ("anchored:4-5", "line 4\nline 5"),
+    ] {
+        assert_eq!(
+            requested_text(&content, mode).as_deref(),
+            Some(raw),
+            "{mode}"
+        );
+        assert_eq!(
+            requested_baseline_tokens(&content, mode, 7777),
+            lean_ctx::core::tokens::count_tokens(raw),
+            "{mode}"
+        );
+    }
+    // Every other mode reads the whole file, so the whole file is the baseline.
+    for mode in ["full", "anchored", "map", "signatures"] {
+        assert_eq!(
+            requested_baseline_tokens(&content, mode, 7777),
+            7777,
+            "{mode}"
+        );
+    }
+}
+
+#[test]
 fn gh775_cold_ranged_read_returns_only_window() {
     let _iso = lean_ctx::core::data_dir::isolated_data_dir();
     lean_ctx::test_env::set_var("LEAN_CTX_SHOW_SAVINGS", "0");

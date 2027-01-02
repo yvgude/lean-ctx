@@ -93,6 +93,23 @@ fn read(path: &Path) -> Option<Instance> {
     (path.file_name()?.to_str()? == format!("{}.json", instance.pid)).then_some(instance)
 }
 
+/// How many MCP servers of this data directory run right now, this one
+/// included. Reads the records instead of listing the machine's processes: it
+/// runs before the handshake, where two `pgrep` calls cost about 50 ms.
+pub(super) fn live_servers() -> usize {
+    let entries = directory().and_then(|path| std::fs::read_dir(path).ok());
+    let me = std::process::id();
+    let others = entries
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| read(&entry.path()))
+        .filter(|other| other.pid != me)
+        .filter(|other| process::identity(other.pid).as_ref() == Some(&other.identity))
+        .count();
+    others + 1
+}
+
 /// Terminate recorded servers of this installation that lost their parent.
 /// `lost_parent` is asked only for a process whose recorded identity was just
 /// re-proven.
@@ -241,6 +258,10 @@ mod tests {
         let foreign = record(&directory, &other_binary, |_| {});
         let orphan = record(&directory, &own_orphan, |_| {});
         let own = register().expect("own record");
+        // Neither the reused PID nor a damaged record is a running server; the
+        // other three and this process are.
+        std::fs::write(directory.join("1.json"), "{").unwrap();
+        assert_eq!(live_servers(), 4);
 
         terminate_orphans_of(&ours, |_| true);
 

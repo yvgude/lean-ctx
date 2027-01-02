@@ -9,39 +9,174 @@ use super::{
     RESEARCH_PROSE_CAP, RESEARCH_PROSE_CAP_ENV, RecoveryCopy, RecoveryId, carries_recovery_stub,
     compress_tool_result, compress_tool_result_gateway, extract_command_hint, infer_command,
     looks_like_prose, output_looks_like_build_failure, output_looks_like_test_run, recovery_copy,
-    recovery_stub, reference_stub, research_prose_cap, shape_command_output,
+    recovery_stub, reference_stub, research_prose_cap, shape_command_output, with_tool_command,
 };
 use serial_test::serial;
 
-/// #980/#985: search tool results must compress without corrupting source.
+/// Code lines, distinct and long enough to leave the verbatim budget.
+fn source_sample(language: &str) -> String {
+    (0..70)
+        .map(|i| match language {
+            "rust" => format!(
+                "/// Loads part {i}.\npub fn load_{i}(path: &Path) -> Result<Part> {{\n    \
+                 let raw = read(path, {i})?;\n    Ok(Part::new(raw))\n}}\n\n"
+            ),
+            "ts" => format!(
+                "export const part{i} = async (id: string) => {{\n  const row = await \
+                 db.get(id, {i});\n  if (!row) return null;\n  return {{ ...row, n: {i} }};\n}};\n\n"
+            ),
+            "python" => format!(
+                "def load_{i}(path):\n    raw = read(path, {i})\n    if not raw:\n        \
+                 return None\n    return Part(raw)\n\n"
+            ),
+            "html" => format!(
+                "<section id=\"s{i}\">\n  <h2>Part {i}</h2>\n  <p class=\"lead\">Text \
+                 {i}</p>\n</section>\n"
+            ),
+            "css" => format!(
+                ".card-{i} {{\n  color: #0a0a{i:02};\n  padding: {i}px 4px;\n}}\n\n"
+            ),
+            "json" => format!("  \"part{i}\": {{\n    \"size\": {i},\n    \"on\": true\n  }},\n"),
+            _ => format!("## Part {i}\n\nThe part number {i} is described here.\n\n- point {i}\n\n"),
+        })
+        .collect()
+}
+
+/// No code line and no search hit leaves the funnel without being counted.
 #[test]
-fn search_tool_result_is_compressed_without_corrupting_source() {
+fn source_and_search_hits_stay_whole_while_logs_shrink() {
     let _data = lean_ctx::core::data_dir::isolated_data_dir();
     let _community = lean_ctx::core::policy::runtime::TestPolicyOverride::set(None);
-    // Above the verbatim budget (60 lines / 4 KiB): this one is pruned.
-    let raw = (0..90)
+    let numbered = |text: &str, sign: &str| {
+        text.lines()
+            .enumerate()
+            .map(|(at, line)| format!("{:>6}{sign}{line}\n", at + 1))
+            .collect::<Vec<_>>()
+            .concat()
+    };
+    let log: String = (0..400)
         .map(|i| {
             format!(
-                "src/h.go:{i}:func handler{i}(ctx context.Context) (api.Result, error) \
-                 {{ return doWork(ctx) }}"
+                "2026-12-31T10:00:{:02}Z INFO worker heartbeat ok seq={i}\n",
+                i % 60
             )
         })
         .collect::<Vec<_>>()
-        .join("\n");
-    let out = compress_tool_result(&raw, Some("search_files"));
+        .concat();
+    for language in ["rust", "ts", "python", "html", "css", "json", "markdown"] {
+        let code = source_sample(language);
+        let added: String = code
+            .lines()
+            .map(|line| format!("+{line}\n"))
+            .collect::<Vec<_>>()
+            .concat();
+        let diff = format!("diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -0,0 +1,9 @@\n{added}");
+        let hits: String = numbered(&code, ":")
+            .lines()
+            .map(|line| format!("src/x:{}\n", line.trim_start()))
+            .collect::<Vec<_>>()
+            .concat();
+        for (command, output) in [
+            ("cat src/x", code.clone()),
+            ("LC_ALL=C cat src/x", code.clone()),
+            ("sed -n '1,900p' src/x", code.clone()),
+            ("cat -n src/x", numbered(&code, "\t")),
+            ("git show HEAD:src/x", code.clone()),
+            ("git show HEAD", diff.clone()),
+            ("git diff", diff),
+            ("grep -rn part src", hits),
+            (
+                "ls; cat src/x",
+                format!("Cargo.toml\nREADME.md\nsrc\n{code}"),
+            ),
+        ] {
+            let case = format!("{language}: {command}");
+            let known = with_tool_command(Some(command), || {
+                compress_tool_result(&output, Some("Bash"))
+            });
+            assert_eq!(known, output, "{case}");
+            assert_eq!(
+                shape_command_output(command, &output, Some(0)),
+                output,
+                "{case}"
+            );
+            // Without the command only the text speaks; JSON and prose have
+            // compressors of their own there.
+            if !matches!(language, "json" | "markdown") {
+                assert_eq!(
+                    compress_tool_result(&output, Some("Bash")),
+                    output,
+                    "{case}"
+                );
+            }
+        }
+    }
 
-    assert!(
-        out.len() < raw.len(),
-        "search results must still compress ({} -> {})",
-        raw.len(),
-        out.len()
-    );
-    for keyword in ["context.Context", "(api.Result, error)", "return"] {
+    for command in [None, Some("cat app.log"), Some("./run.sh")] {
+        let out = with_tool_command(command, || compress_tool_result(&log, Some("Bash")));
         assert!(
-            out.contains(keyword),
-            "the terse dictionary rewrote `{keyword}` out of a search result:\n{out}"
+            out.len() * 2 < log.len(),
+            "a log still shrinks: {command:?}"
         );
     }
+    let code = source_sample("rust")
+        .lines()
+        .take(40)
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mixed = compress_tool_result(&format!("{log}{code}\n{log}"), Some("Bash"));
+    assert!(
+        mixed.contains(&code),
+        "the code inside a log stays:\n{mixed}"
+    );
+    assert!(mixed.len() < log.len(), "the log around it shrinks");
+    // Hits among other lines, as `grep -n … | head` in a loop prints them.
+    let found: String = (0..40)
+        .map(|i| format!("== part_{i}.py\n{i}:def test_part_{i}() -> None:\n"))
+        .collect::<Vec<_>>()
+        .concat();
+    let listed: String = (0..60)
+        .map(|i| format!("module_{i}_draft\n"))
+        .collect::<Vec<_>>()
+        .concat();
+    let loop_hits = compress_tool_result(&format!("{listed}{found}"), Some("Bash"));
+    assert!(loop_hits.contains(&found), "{loop_hits}");
+    // Two blocks so close that both reach for the plain lines between them.
+    let names = "alpha\nbeta\ngamma\ndelta\nomega\n";
+    let near = format!("{log}{code}\n{names}{code}\n{log}");
+    let near = compress_tool_result(&near, Some("Bash"));
+    assert_eq!(near.matches(code.as_str()).count(), 2, "{near}");
+    assert_eq!(near.matches(names).count(), 1, "{near}");
+    // Commands in a Markdown fence are content, however few they are.
+    let prose: String = (0..90)
+        .map(|i| format!("Paragraph {i} explains the migration step by step in plain words.\n\n"))
+        .collect::<Vec<_>>()
+        .concat();
+    let fence = "```bash\nlean-ctx migrate task-receipt old-dir\nls old-dir\n```\n";
+    let guide = compress_tool_result(&format!("{prose}{fence}{prose}"), Some("Bash"));
+    assert!(guide.contains(fence), "{guide}");
+    assert!(guide.len() < prose.len() * 2, "the prose around it shrinks");
+    // With headings it is a document: its prose stays too.
+    let chapters: String = (0..6)
+        .map(|i| format!("## Step {i}\n\n{}{fence}\n", &prose[..prose.len() / 6]))
+        .collect::<Vec<_>>()
+        .concat();
+    assert_eq!(compress_tool_result(&chapters, Some("Bash")), chapters);
+
+    let many: String = (0..2000)
+        .map(|i| format!("src/h.go:{i}:func handler{i}()\n"))
+        .collect::<Vec<_>>()
+        .concat();
+    let cut = compress_tool_result(&many, Some("search_files"));
+    let kept = cut
+        .lines()
+        .filter(|line| line.starts_with("src/h.go:"))
+        .count();
+    let note = format!("[{} of 2000 search result lines omitted]", 2000 - kept);
+    assert!(
+        cut.contains(&note) && cut.contains("full original at"),
+        "{note}:\n{cut}"
+    );
 }
 
 #[test]

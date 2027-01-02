@@ -25,10 +25,14 @@ pub fn get_thread_cache() -> Option<crate::core::bm25_cache::SharedBm25Cache> {
     BM25_SHARED_CACHE.with(|c| c.borrow().clone())
 }
 
-/// Result of BM25 index loading — may indicate background build in progress.
+/// Result of BM25 index loading.
 pub enum Bm25LoadResult {
     Ready(std::sync::Arc<BM25Index>),
+    /// A build is under way (here or in another process); ask again later.
     Building,
+    /// The build ended without a stored index, for this reason. Asking again
+    /// does not help until the cause is fixed.
+    Failed(String),
 }
 
 pub fn load_or_refresh_bm25(root: &Path) -> Bm25LoadResult {
@@ -84,10 +88,14 @@ pub fn load_or_refresh_bm25(root: &Path) -> Bm25LoadResult {
 
     let deadline = std::time::Instant::now() + bm25_cold_build_budget();
     loop {
+        let finished = crate::core::index_orchestrator::finished_bm25_build(&root_str);
         if let Some(idx) = crate::core::index_orchestrator::try_load_bm25_index(&root_str) {
             let idx = std::sync::Arc::new(idx);
             store_in_thread_cache(root, &idx);
             return Bm25LoadResult::Ready(idx);
+        }
+        if let Some(reason) = finished {
+            return Bm25LoadResult::Failed(reason);
         }
         if std::time::Instant::now() >= deadline {
             return Bm25LoadResult::Building;

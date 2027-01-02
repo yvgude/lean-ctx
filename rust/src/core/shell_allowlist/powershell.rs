@@ -243,6 +243,8 @@ pub fn is_known_cmdlet(base: &str) -> bool {
         && (is_safe_exception(base) || is_safe_verb(base) || is_blocked_verb(base))
 }
 
+/// `Verb-Noun`. A name with a dot has a file extension (`start-server.sh`): it
+/// is a script, judged like any other.
 fn looks_like_cmdlet(s: &str) -> bool {
     let Some(hyphen_pos) = s.find('-') else {
         return false;
@@ -257,6 +259,7 @@ fn looks_like_cmdlet(s: &str) -> bool {
             .chars()
             .next()
             .is_some_and(|c| c.is_ascii_alphabetic())
+        && !suffix.contains('.')
 }
 
 fn is_safe_verb(base: &str) -> bool {

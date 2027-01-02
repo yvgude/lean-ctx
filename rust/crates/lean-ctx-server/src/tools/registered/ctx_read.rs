@@ -1119,10 +1119,15 @@ impl CtxReadTool {
                             record_bounce_read: true,
                             diff_baseline: None,
                         };
+                    let baseline = crate::tools::ctx_read::requested_baseline_tokens(
+                        &compute_content,
+                        &rmode,
+                        original_tokens,
+                    );
                     let _ = tx.send((
                         computed,
                         rmode,
-                        original_tokens,
+                        baseline,
                         false,
                         Some(file_ref),
                         (0, 0),

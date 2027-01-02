@@ -1085,6 +1085,24 @@ pub(super) fn check_substituted_line(body: &str, command: &str) -> Result<(), Sh
     Ok(())
 }
 
+/// Judges `body`, the script of a substitution, by the rules for a whole line:
+/// the ones that look across its segments (pipes, loop variables, the
+/// redirection after a loop) and those for each command in it.
+pub(super) fn check_substituted_script(
+    body: &str,
+    allowlist: &Allowlist,
+) -> Result<(), ShellError> {
+    let body = &*super::redirections::canonical(body)?;
+    let strict = lean_ctx::core::config::shell_policy::config().shell_strict_mode;
+    check_pipe_to_bare_interpreter(body, strict)?;
+    check_editor_keys_from_input(body, true)?;
+    check_editor_home(body)?;
+    check_unconditional_blocked_only(body)?;
+    super::dataflow::check_dataflow(body)?;
+    check_all_segments(body, allowlist)?;
+    check_inside_groups(body, true)
+}
+
 /// Most substitutions nested in each other that are followed after a `cd`;
 /// a deeper line is refused (fail closed).
 const MAX_SUBSTITUTIONS_AFTER_CD: usize = 5;
@@ -4140,7 +4158,12 @@ pub(super) fn check_all_segments(command: &str, allowlist: &Allowlist) -> Result
         }
         // #1442: PowerShell verb-prefix matching — safe cmdlets (Get-*, Test-*,
         // etc.) pass without explicit allowlist entries.
-        match super::powershell::check_powershell_cmdlet(&base) {
+        // A path (`~/bin/start-server`) names a file, never a cmdlet.
+        let is_script = base.contains('-') && raw_program_token(seg).contains('/');
+        let cmdlet = (!is_script)
+            .then(|| super::powershell::check_powershell_cmdlet(&base))
+            .flatten();
+        match cmdlet {
             // A safe PowerShell alias may also be a POSIX program that
             // writes (`sort -o FILE`): its state check still runs. Reading
             // cmdlets and aliases (`Get-Content`, `gc`, `type`) may name

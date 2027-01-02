@@ -25,6 +25,28 @@ pub fn is_lean_ctx_hook_binary(binary: &str) -> bool {
         "lean-ctx" | "lean-ctx.exe" | "lean-ctx.cmd" | "lean-ctx.bat"
     ) || hook_binary_override()
         .is_some_and(|configured| configured.trim_matches(['\'', '"']) == binary)
+        || is_renamed_build(binary, name)
+}
+
+/// A LeanCTX build under another file name (`lean-ctx-test`, a side-by-side
+/// build), which registered itself as a hook before the start guard existed.
+///
+/// The name alone does not tell it from a user's wrapper script
+/// (`lean-ctx-wrapper`), so the file must be a native executable. A script, a
+/// missing file or an unexpanded `$HOME/…` path stays the user's.
+fn is_renamed_build(binary: &str, name: &str) -> bool {
+    use std::io::Read;
+    if !name.starts_with("lean-ctx-") {
+        return false;
+    }
+    let mut magic = [0_u8; 4];
+    let read = std::path::Path::new(binary).is_file()
+        && std::fs::File::open(binary).is_ok_and(|mut f| f.read_exact(&mut magic).is_ok());
+    read && (matches!(
+        magic,
+        // ELF, Mach-O (64-bit, universal)
+        [0x7f, b'E', b'L', b'F'] | [0xcf, 0xfa, 0xed, 0xfe] | [0xca, 0xfe, 0xba, 0xbe]
+    ) || magic.starts_with(b"MZ"))
 }
 
 /// True when `command` is `<our hook binary> hook <operation>`: the binary is
@@ -114,6 +136,18 @@ pub fn refuses_transient_binary_for_home(binary: &str, home: &std::path::Path) -
     refused
 }
 
+/// True when `home` is the account's own home directory, not a temporary
+/// `HOME`. Without an account-database entry there is none to protect.
+pub fn is_account_home(home: &std::path::Path) -> bool {
+    crate::core::config::shell_policy::real_user_home()
+        .is_some_and(|real_home| same_directory(home, &real_home))
+}
+
+fn same_directory(a: &std::path::Path, b: &std::path::Path) -> bool {
+    let canonical = |p: &std::path::Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.into());
+    canonical(a) == canonical(b)
+}
+
 fn transient_binary_for_real_home(
     binary: &str,
     home: &std::path::Path,
@@ -126,8 +160,7 @@ fn transient_binary_for_real_home(
     let Some(real_home) = real_home else {
         return false;
     };
-    let canonical = |p: &std::path::Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.into());
-    canonical(home) == canonical(real_home)
+    same_directory(home, real_home)
 }
 
 /// File names a `lean-ctx` launcher can have inside a `PATH` directory.
@@ -215,7 +248,7 @@ fn stable_shell_binary_in(binary: &str, path_dirs: &[std::path::PathBuf]) -> Str
 
 /// True when running `launcher` is verified to execute the installation of
 /// `target` (canonical) — never merely because it is named `lean-ctx`.
-fn launcher_runs(launcher: &std::path::Path, target: &std::path::Path) -> bool {
+pub fn launcher_runs(launcher: &std::path::Path, target: &std::path::Path) -> bool {
     std::fs::canonicalize(launcher).is_ok_and(|l| l == target)
         || scoop_shim_target(launcher)
             .is_some_and(|t| std::fs::canonicalize(t).is_ok_and(|t| t == target))

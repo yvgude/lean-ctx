@@ -18,11 +18,11 @@ fn text(result: &CallToolResult) -> String {
 }
 
 /// The flag the guarded path computes from the registered tool.
-fn machine_readable(server: &crate::tools::LeanCtxServer, args: &Value) -> bool {
+fn machine_readable(server: &crate::tools::LeanCtxServer, tool: &str, args: &Value) -> bool {
     server
         .registry
         .as_ref()
-        .and_then(|registry| registry.get_arc("ctx_read"))
+        .and_then(|registry| registry.get_arc(tool))
         .is_some_and(|tool| tool.produces_machine_readable(args.as_object()))
 }
 
@@ -41,7 +41,7 @@ async fn a_raw_read_is_the_file_and_nothing_else() {
         json!({"path": path, "mode": "raw"}),
     ] {
         let server = crate::tools::LeanCtxServer::new_with_project_root(Some(&root));
-        let byte_exact = machine_readable(&server, &args);
+        let byte_exact = machine_readable(&server, "ctx_read", &args);
         assert!(byte_exact, "{args}: a raw read is byte-exact");
         let result = super::dispatch_and_post_process(
             &server,
@@ -72,8 +72,43 @@ async fn a_raw_read_is_the_file_and_nothing_else() {
     let server = crate::tools::LeanCtxServer::new_with_project_root(Some(&root));
     assert!(!machine_readable(
         &server,
+        "ctx_read",
         &json!({"path": path, "mode": "full"})
     ));
+}
+
+/// `mode=both` answers with one JSON object. Kernel context, a warning or a
+/// hint behind it broke the client's parser.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_both_rankings_answer_is_json_and_nothing_else() {
+    let _data = lean_ctx::core::data_dir::isolated_data_dir_with(|dir| {
+        std::fs::write(dir.join("config.toml"), "memory_profile = \"low\"\n").unwrap();
+    });
+    let _policy = lean_ctx::core::policy::runtime::TestPolicyOverride::set(None);
+    let dir = tempfile::tempdir().unwrap();
+    let root = lean_ctx::core::pathutil::safe_canonicalize(dir.path()).unwrap();
+    std::fs::create_dir_all(root.join(".git")).unwrap();
+    std::fs::write(root.join("auth.rs"), "pub fn validate_token() {}\n").unwrap();
+    let root = root.to_string_lossy().into_owned();
+    let server = crate::tools::LeanCtxServer::new_with_project_root(Some(&root));
+    let args = json!({"action": "semantic", "query": "validate_token", "mode": "both"});
+    let result = super::dispatch_and_post_process(
+        &server,
+        "ctx_search",
+        args.as_object(),
+        false,
+        lean_ctx::core::config::Config::load_arc(),
+        machine_readable(&server, "ctx_search", &args),
+        None,
+        Some("[THROTTLE] slow down".to_string()),
+        "both-rankings".to_string(),
+        None,
+    )
+    .await
+    .expect("both rankings are a tool result");
+    let answer = text(&result);
+    let doc: Value = serde_json::from_str(&answer).unwrap_or_else(|e| panic!("{e}: {answer}"));
+    assert_eq!(doc["bm25"]["results"][0]["file"], "auth.rs");
 }
 
 /// rc7-13: a caller that never named itself (the app over `/v1/tools/call`)

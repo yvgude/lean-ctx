@@ -149,7 +149,7 @@ pub const MAX_CONTEXT_CHECKPOINT_STEPS: u32 = 4_096;
 /// These deliberately require value-bearing syntax.  Words such as “secret”,
 /// “lock”, or “provider” are valid task vocabulary and must not make otherwise
 /// portable semantic state impossible to checkpoint.
-const REJECTED_ASSIGNMENTS: [&str; 19] = [
+const REJECTED_ASSIGNMENTS: [&str; 23] = [
     "-----begin",
     "pid=",
     "process_id=",
@@ -164,6 +164,10 @@ const REJECTED_ASSIGNMENTS: [&str; 19] = [
     "password=",
     "password:",
     "passwd=",
+    "passwort=",
+    "passwort:",
+    "kennwort=",
+    "kennwort:",
     "api_key=",
     "access_key=",
     "aws_secret=",

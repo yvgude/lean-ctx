@@ -72,6 +72,12 @@ pub(super) fn decide(
     if flag("interrupted") || flag("isImage") {
         return Decision::default();
     }
+    // Claude Code moved the output to a file: the model gets a 2 KB preview,
+    // whatever this hook returns. A rule would book a saving that never
+    // happened and remember text the model has not seen.
+    if scope == Scope::Model && resp.contains_key("persistedOutputPath") {
+        return Decision::default();
+    }
     // Whole-output guard for R1–R3. R4 judges line by line instead: it keeps
     // every error, traceback and test line visible and refuses diffs whole.
     let diagnostics = has_diagnostics(stdout) || has_diagnostics(stderr);

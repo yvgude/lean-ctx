@@ -160,6 +160,38 @@ fn redacts_api_key_param_value() {
     assert!(!out.contains("hunter2"));
 }
 
+/// The German names are read exactly like `password`: same case, separator,
+/// quoting and word-boundary rules, same benign values, and the detector
+/// reports what the redactor masks.
+#[test]
+fn german_password_names_are_read_like_password() {
+    let secret = "Sommer-2026-Zug";
+    for name in ["passwort", "kennwort"] {
+        let upper = name.to_uppercase();
+        for line in [
+            format!("{upper}={secret}"),
+            format!("DB_{upper} = {secret}"),
+            format!("{name}: {secret}"),
+            format!("{{\"{name}\": \"{secret}\"}}"),
+        ] {
+            let out = redact_text(&line);
+            assert!(!out.contains(secret), "{line} -> {out}");
+        }
+        let long = format!("{name}={secret}-nach-Bern-und-zurueck");
+        assert!(!crate::core::secret_detection::detect_secrets(&long).is_empty());
+        for line in [
+            format!("{name}_label: 2026-Zug steht im Formular"),
+            format!("const {name}_label = 2026;"),
+            format!("Das {name} steht im Tresor {secret}."),
+            format!("super{name}: {secret}"),
+            format!("{name}: undefined"),
+            format!("{name}: siehe Tresor"),
+        ] {
+            assert_eq!(redact_text(&line), line);
+        }
+    }
+}
+
 /// GH #430: TypeScript type annotations and language literals must NOT be
 /// redacted — over-eager masking corrupted source files read via ctx_read.
 #[test]

@@ -30,9 +30,7 @@ pub fn check_substitution_in_args(command: &str) -> Result<(), ShellError> {
     // `case` in a substitution that either reading cannot parse is refused:
     // its bodies would go unchecked in every mode.
     let commentless = super::enforcement::without_comments(command)?;
-    let has_case_fragment = inner_cmds
-        .iter()
-        .any(|inner| matches!(extract_base_from_segment(inner).as_str(), "case" | "esac"));
+    let has_case_fragment = inner_cmds.iter().any(|inner| is_case_fragment(inner));
     let mut readings = vec![command];
     if *commentless != *command {
         readings.push(&commentless);
@@ -50,8 +48,7 @@ pub fn check_substitution_in_args(command: &str) -> Result<(), ShellError> {
         }
     }
     if !body_cmds.is_empty() {
-        inner_cmds
-            .retain(|inner| !matches!(extract_base_from_segment(inner).as_str(), "case" | "esac"));
+        inner_cmds.retain(|inner| !is_case_fragment(inner));
         inner_cmds.extend(body_cmds);
     }
     if inner_cmds.is_empty() {
@@ -92,18 +89,55 @@ pub fn check_substitution_in_args(command: &str) -> Result<(), ShellError> {
     }
     let scoping = lean_ctx::core::config::shell_policy::config().shell_allowlist_subcommand_scoping;
     let allowlist = super::enforcement::Allowlist::new(allowlist, scoping);
-    for inner in &inner_cmds {
-        super::enforcement::check_all_segments(inner, &allowlist).map_err(|err| {
-            ShellError::from(format!(
-                "[BLOCKED — DO NOT RETRY] Command substitution runs a command that is gated \
-                 like one at the top level: {}\n\
-                 Command: {command}",
-                err.message()
-                    .trim_start_matches("[BLOCKED — DO NOT RETRY] ")
-            ))
-        })?;
+    let gated = |err: ShellError| {
+        ShellError::from(format!(
+            "[BLOCKED — DO NOT RETRY] Command substitution runs a command that is gated \
+             like one at the top level: {}\n\
+             Command: {command}",
+            err.message()
+                .trim_start_matches("[BLOCKED — DO NOT RETRY] ")
+        ))
+    };
+    // `for f in …`, `done` and `fi` name no command, so alone they would be an
+    // empty one. A body with such a segment is judged as a whole as well: only
+    // there does a command in the loop meet the loop's variable, and the
+    // redirection after `done` the commands before it.
+    let (control, commands): (Vec<_>, Vec<_>) = inner_cmds
+        .iter()
+        .partition(|inner| super::compound::is_control_flow_only(inner));
+    for inner in commands {
+        super::enforcement::check_all_segments(inner, &allowlist).map_err(gated)?;
+    }
+    if control.is_empty() {
+        return Ok(());
+    }
+    for line in &lines {
+        for body in substitution_bodies(line)? {
+            let segments = super::compound::call_operator_segments(&body)?;
+            // Cut short at its first pattern; the rewritten line has it whole.
+            let cut = lines.len() > 1
+                && segments
+                    .iter()
+                    .any(|(segment, _)| is_case_fragment(segment));
+            if !cut
+                && segments
+                    .iter()
+                    .any(|(segment, _)| super::compound::is_control_flow_only(segment))
+            {
+                super::enforcement::check_substituted_script(&body, &allowlist).map_err(gated)?;
+            }
+        }
     }
     Ok(())
+}
+
+/// Whether `segment` is a piece of a `case` construct, also behind a keyword
+/// (`do case $f in a`).
+fn is_case_fragment(segment: &str) -> bool {
+    matches!(
+        extract_base_from_segment(super::compound::without_intro_keywords(segment)).as_str(),
+        "case" | "esac"
+    )
 }
 
 /// The commands every expanding substitution in `command` runs, recursively.

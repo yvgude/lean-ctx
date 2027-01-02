@@ -278,6 +278,24 @@ fn is_assignment(word: &str) -> bool {
     })
 }
 
+/// The words of the simple command `segment` without its redirections and their
+/// targets (`read a b <<<"$f"` → `read a b`). `None` where it holds more than
+/// one command, assigns a descriptor to a name (`{fd}<f`) or cannot be read.
+pub(super) fn words_without_redirections(segment: &str) -> Option<String> {
+    let mut words = Vec::new();
+    for lexed in lex(segment)? {
+        match lexed {
+            Lex::Word { start, end } => words.push(&segment[start..end]),
+            Lex::Space
+            | Lex::Redir {
+                named_fd: false, ..
+            } => {}
+            Lex::Redir { .. } | Lex::Sep(_) => return None,
+        }
+    }
+    Some(words.join(" "))
+}
+
 /// `line` with every simple command rewritten as bash reads it: its words in
 /// order, then its redirections (`>/tmp/cat rm -rf x` → `rm -rf x >/tmp/cat`,
 /// `cat a>f` → `cat a >f`, `ls {fd}>f` → `ls >f`). A command that is only

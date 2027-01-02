@@ -150,7 +150,7 @@ fn handle_inner(
     let index = if mode == "bm25" {
         // The scan names its own phases (walk, source admission).
         match admitted::fresh_index(root, &filter, tool) {
-            Ok(index) => std::sync::Arc::new(index),
+            Ok(index) => index,
             Err(error) => return format!("ERR: {error}"),
         }
     } else {
@@ -158,6 +158,7 @@ fn handle_inner(
         match load_or_refresh_bm25(root) {
             Bm25LoadResult::Ready(idx) => idx,
             Bm25LoadResult::Building => return BM25_BUILDING.to_string(),
+            Bm25LoadResult::Failed(reason) => return bm25_failed(&reason),
         }
     };
     let incomplete = index.incomplete_note();
@@ -241,8 +242,8 @@ fn handle_inner(
     with_note(answer, incomplete)
 }
 
-/// `out` with the note that the searched index is incomplete, as its last
-/// line. An error keeps its text.
+/// `out` with the note that the searched index is incomplete, after a blank
+/// line so it is not read as part of the last hit. An error keeps its text.
 pub(super) fn with_note(mut out: String, note: Option<&str>) -> String {
     if let Some(note) = note
         && !out.starts_with("ERR:")
@@ -251,6 +252,7 @@ pub(super) fn with_note(mut out: String, note: Option<&str>) -> String {
         if !out.ends_with('\n') {
             out.push('\n');
         }
+        out.push('\n');
         out.push_str(note);
         out.push('\n');
     }
@@ -270,7 +272,7 @@ fn default_hybrid(
         let _index_phase = lean_ctx::core::phase_timing::enter("semantic: BM25 index load");
         match load_or_refresh_bm25(root) {
             Bm25LoadResult::Ready(idx) => idx,
-            Bm25LoadResult::Building => return None,
+            Bm25LoadResult::Building | Bm25LoadResult::Failed(_) => return None,
         }
     };
     if index.doc_count == 0 {
@@ -314,6 +316,16 @@ fn show_asked(out: String, searched: &str, asked: &str) -> String {
 const BM25_BUILDING: &str = "BM25 index is being built in the background. \
     Run ctx_search(action=\"semantic\") again in ~30s, or ctx_index(action=\"build\") to wait for completion.";
 
+/// The answer of a mode that needs the stored index when its build failed. An
+/// error, so nobody waits for a build that is not running.
+fn bm25_failed(reason: &str) -> String {
+    let reason = reason.trim_end_matches('.');
+    format!(
+        "ERR: BM25 index build failed: {reason}. Fix the cause, then run \
+         ctx_index(action=\"build\"). mode=\"bm25\" searches without the stored index."
+    )
+}
+
 /// Runs one dense or hybrid search and settles the resident cache afterwards.
 ///
 /// Only a run whose vectors were aligned with `index` shrinks the resident
@@ -353,6 +365,7 @@ fn run_dense_mode(
         }
         Bm25LoadResult::Ready(_) => DenseRun::TruncatedUnaligned.into_text(),
         Bm25LoadResult::Building => BM25_BUILDING.to_string(),
+        Bm25LoadResult::Failed(reason) => bm25_failed(&reason),
     }
 }
 
@@ -430,7 +443,7 @@ fn search_hits_inner(
     let index = if mode.eq_ignore_ascii_case("bm25") {
         admitted::fresh_index(root, &filter, "ctx_search")?
     } else {
-        BM25Index::load_or_build(root)
+        std::sync::Arc::new(BM25Index::load_or_build(root))
     };
     if let Some(note) = index.incomplete_note() {
         // The hits are structured; the note goes to the log (stderr).

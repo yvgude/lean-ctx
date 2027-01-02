@@ -335,6 +335,8 @@ fn contains_sensitive_material(text: &str) -> bool {
         "bearer ",
         "password",
         "passwd",
+        "passwort",
+        "kennwort",
         "private key",
         "secret",
         "token ",

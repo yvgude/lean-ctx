@@ -123,7 +123,13 @@ pub fn record_file_read_accounting(
     // counts; the model-correct re-tokenization happens on the MCP read path,
     // which holds the source text. For the default O200kBase model these are
     // identical anyway.
-    crate::core::savings_ledger::record_read_event(original_tokens, saved, None, None);
+    crate::core::savings_ledger::record_tool_event(
+        "ctx_read",
+        original_tokens,
+        output_tokens,
+        None,
+        None,
+    );
 
     if is_cache_hit {
         crate::core::telemetry::global_metrics().record_cache(true);
@@ -353,7 +359,7 @@ pub(crate) fn record_shell_command_named(
         );
     }
     // Shell compression is *measured* (raw output vs sent output), so it belongs
-    // in the verified ledger too (GL #479 D2). Zero-saving calls are skipped.
+    // in the verified ledger too (GL #479 D2). Calls without a difference are skipped.
     crate::core::savings_ledger::record_tool_event(
         "cli_shell",
         original_tokens,

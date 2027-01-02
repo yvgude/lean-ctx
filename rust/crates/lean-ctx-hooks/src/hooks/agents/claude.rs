@@ -476,27 +476,34 @@ pub(super) fn is_lean_ctx_command_for(hook: &serde_json::Value, action: &str) ->
 
 /// True if `program` (the part of a hook command before ` hook <action>`) is the lean-ctx
 /// binary: a bare `lean-ctx`, any path to it (quoted or not, with spaces, `.exe`, `$HOME/…`
-/// portable forms), the configured `hook_binary` override verbatim, or the binary path the
-/// installer currently renders (covers renamed binaries, which would otherwise be re-added on
-/// every refresh).
+/// portable forms), the configured `hook_binary` override verbatim, a LeanCTX build under
+/// another name, or the binary path the installer currently renders.
 fn is_lean_ctx_program(program: &str) -> bool {
     let program = program.trim().trim_matches(|c| c == '"' || c == '\'');
     let name = program.rsplit(['/', '\\']).next().unwrap_or(program);
     name.eq_ignore_ascii_case("lean-ctx")
         || name.eq_ignore_ascii_case("lean-ctx.exe")
-        || lean_ctx::core::portable_binary::hook_binary_override().is_some_and(|o| o == program)
+        || lean_ctx::core::portable_binary::is_lean_ctx_hook_binary(program)
         || crate::hooks::resolve_binary_path() == program
 }
 
 /// Remove every lean-ctx hook for `action` (any path, any matcher group), dropping groups
 /// left empty. Non-lean-ctx hooks are untouched.
 pub(super) fn strip_lean_ctx_hooks(pre_arr: &mut Vec<serde_json::Value>, action: &str) {
-    for group in pre_arr.iter_mut() {
+    retain_group_hooks(pre_arr, |h| !is_lean_ctx_command_for(h, action));
+}
+
+/// Keep the hooks `keep` admits, in order, and drop every group left empty.
+pub(super) fn retain_group_hooks(
+    groups: &mut Vec<serde_json::Value>,
+    mut keep: impl FnMut(&serde_json::Value) -> bool,
+) {
+    for group in groups.iter_mut() {
         if let Some(hooks) = group.get_mut("hooks").and_then(|h| h.as_array_mut()) {
-            hooks.retain(|h| !is_lean_ctx_command_for(h, action));
+            hooks.retain(&mut keep);
         }
     }
-    pre_arr.retain(|g| {
+    groups.retain(|g| {
         g.get("hooks")
             .and_then(|h| h.as_array())
             .is_none_or(|hooks| !hooks.is_empty())
@@ -608,7 +615,8 @@ fn ensure_claude_observe_hooks(
 
 /// Ensure each event in `events` runs the lean-ctx observe hook as currently rendered.
 ///
-/// An event that already carries exactly this hook is left alone. A lean-ctx observe hook in
+/// An event that already carries exactly this hook keeps it, and only further lean-ctx observe
+/// hooks beside it (another build's registration) go. A lean-ctx observe hook in
 /// another rendering (an older binary path, or an unquoted path with a space that the host
 /// splits) is replaced, so `init`/`update` heal it. A user's own command that merely ends in
 /// `hook observe` keeps the event untouched, as before.
@@ -640,6 +648,14 @@ pub(super) fn ensure_observe_on_events(
         };
         let all: Vec<serde_json::Value> = arr.iter().flat_map(hooks_of).collect();
         if all.iter().any(same_hook) {
+            let mut kept = false;
+            retain_group_hooks(arr, |h| {
+                if same_hook(h) {
+                    !std::mem::replace(&mut kept, true)
+                } else {
+                    !is_lean_ctx_command_for(h, "hook observe")
+                }
+            });
             continue;
         }
         if all

@@ -752,7 +752,7 @@ action = "redact"         # "redact" masks the spans, "drop" withholds the item
 | Level | Raised by (high-precision signals only) |
 |-------|------------------------------------------|
 | `secret` | secret-like paths (`.env`, `.ssh/…`, `*.pem`) or detected credentials |
-| `confidential` | Luhn-validated card numbers, mod-97-validated IBANs |
+| `confidential` | Luhn-validated card numbers (IBAN, Swiss AHV and US SSN are left to the filter packs) |
 | `internal` | reserved for explicit tagging |
 | `public` | default |
 

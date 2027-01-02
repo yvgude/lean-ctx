@@ -225,6 +225,8 @@ fn redacted_stdio_env(values: &BTreeMap<String, String>) -> BTreeMap<&str, &str>
             let value = if upper.contains("TOKEN")
                 || upper.contains("SECRET")
                 || upper.contains("PASSWORD")
+                || upper.contains("PASSWORT")
+                || upper.contains("KENNWORT")
                 || upper.contains("KEY")
             {
                 "<redacted>"

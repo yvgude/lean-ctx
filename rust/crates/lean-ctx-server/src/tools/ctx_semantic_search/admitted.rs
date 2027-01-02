@@ -3,6 +3,7 @@
 //! are discovery/performance artifacts, never authorization evidence.
 
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use lean_ctx::core::bm25_index::BM25Index;
@@ -25,7 +26,7 @@ pub(super) fn fresh_index(
     root: &Path,
     filter: &super::SearchFilter,
     tool: &str,
-) -> Result<BM25Index, String> {
+) -> Result<Arc<BM25Index>, String> {
     fresh_index_within(root, filter, tool, Instant::now() + SCAN_BUDGET)
 }
 
@@ -35,7 +36,7 @@ pub(super) fn fresh_index_within(
     filter: &super::SearchFilter,
     tool: &str,
     deadline: Instant,
-) -> Result<BM25Index, String> {
+) -> Result<Arc<BM25Index>, String> {
     let _scan_phase = lean_ctx::core::phase_timing::enter(SCAN_PHASE);
     let role = lean_ctx::core::roles::active_role();
     // Compose ranking is a source search: a role that explicitly denies
@@ -134,7 +135,9 @@ pub(super) fn fresh_index_within(
     }
     let _external_phase = lean_ctx::core::phase_timing::enter(EXTERNAL_PHASE);
     Ok(match BM25Index::load(&root) {
-        Some(stored) => built.with_served_external_from(&stored, &root),
+        Some(stored) => {
+            Arc::new(Arc::unwrap_or_clone(built).with_served_external_from(&stored, &root))
+        }
         None => built,
     })
 }
@@ -151,7 +154,7 @@ mod tests {
         .unwrap()
     }
 
-    fn view(root: &Path) -> BM25Index {
+    fn view(root: &Path) -> Arc<BM25Index> {
         let filter = super::super::SearchFilter::new(None, None).unwrap();
         with_project_source_view(&root.to_string_lossy(), || {
             fresh_index(root, &filter, "ctx_search")

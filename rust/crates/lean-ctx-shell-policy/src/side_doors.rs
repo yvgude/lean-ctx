@@ -76,6 +76,24 @@ const BLOCKED_ENV: &[&str] = &[
 /// the environment, dynamic-loader controls.
 const BLOCKED_ENV_PREFIXES: &[&str] = &["BASH_FUNC_", "GIT_CONFIG", "LD_", "DYLD_"];
 
+/// The tables in which a shell looks up what a command name runs, as
+/// variables: `functions+=(ls CODE)`, `commands[ls]=FILE` (zsh) and
+/// `BASH_CMDS=([ls]=FILE)` make a listed name run something else. They are no
+/// environment variables, so only assignments on a command line count.
+const COMMAND_TABLES: &[&str] = &[
+    "functions",
+    "dis_functions",
+    "commands",
+    "aliases",
+    "dis_aliases",
+    "galiases",
+    "dis_galiases",
+    "saliases",
+    "dis_saliases",
+    "BASH_CMDS",
+    "BASH_ALIASES",
+];
+
 /// Builtins and wrappers whose arguments assign variables.
 const SETTERS: &[&str] = &[
     "export", "readonly", "local", "declare", "typeset", "let", "env",
@@ -241,6 +259,7 @@ fn is_blocked_assignment(entry: &str) -> bool {
         && !entry.contains("+=")
         && value.is_some_and(|v| matches!(v, "" | "''" | "\"\""));
     is_dynamic_name(name)
+        || COMMAND_TABLES.contains(&name)
         || (is_blocked_env(name)
             && !emptied
             && !(COMMAND_VALUED_ENV.contains(&name)
@@ -265,8 +284,17 @@ fn program_name(token: &str) -> String {
 /// delegation walk, which checks each target like a segment of its own.
 pub(super) fn assigned_names(segment: &str) -> Vec<String> {
     let tokens = shell_tokenize(segment.trim());
+    let inside = words_inside_assigned_values(segment);
     let mut names = Vec::new();
     for (i, token) in tokens.iter().enumerate() {
+        if inside.get(i) == Some(&true) {
+            // `n=$(awk '/x/{s=1}' f)`: a word of the substitution, which is
+            // judged as a command of its own. A plain name still counts.
+            if assigned_name(token).is_some_and(is_plain_name) {
+                names.push(token.clone());
+            }
+            continue;
+        }
         if assigned_name(token).is_some() {
             names.push(token.clone());
             continue;
@@ -296,8 +324,18 @@ pub(super) fn assigned_names(segment: &str) -> Vec<String> {
             // `read NAME…`, `getopts SPEC NAME`, `printf -v NAME` assign the
             // variables they name.
             "read" => {
+                // `read a b <<<"$f"`: a redirection names no variable.
+                let plain = super::redirections::words_without_redirections(segment.trim())
+                    .map(|words| shell_tokenize(&words));
+                let operands = plain
+                    .as_deref()
+                    .and_then(|words| {
+                        let at = words.iter().position(|w| program_name(w) == "read")?;
+                        Some(&words[at + 1..])
+                    })
+                    .unwrap_or(&tokens[i + 1..]);
                 let mut skip = false;
-                for word in &tokens[i + 1..] {
+                for word in operands {
                     if std::mem::take(&mut skip) {
                         continue;
                     }
@@ -326,6 +364,15 @@ pub(super) fn assigned_names(segment: &str) -> Vec<String> {
                         }
                         PrintfTarget::NoVariable => {}
                     }
+                }
+            }
+            // zsh: `set -A NAME VALUE…` assigns an array.
+            "set" => {
+                if let Some(at) = tokens[i + 1..]
+                    .iter()
+                    .position(|t| t.starts_with(['-', '+']) && t.contains('A'))
+                {
+                    names.extend(tokens.get(i + 2 + at).cloned());
                 }
             }
             // `wait -p NAME` (bash 5.1) assigns NAME, evaluating a subscript
@@ -374,17 +421,49 @@ pub(super) fn assigned_names(segment: &str) -> Vec<String> {
     names
 }
 
-/// Names a `${NAME:=value}` / `${NAME=value}` expansion assigns.
+fn is_plain_name(name: &str) -> bool {
+    !name.starts_with(|c: char| c.is_ascii_digit())
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// For each token of `segment`, whether it lies inside the value of a leading
+/// assignment: `shell_tokenize` cuts `n=$(cmd a b)` at its blanks. Empty when
+/// the two readings of the segment do not fit together.
+fn words_inside_assigned_values(segment: &str) -> Vec<bool> {
+    let mut inside = Vec::new();
+    let mut leading = true;
+    for word in super::operand_eval::raw_words(segment.trim()) {
+        let parts = shell_tokenize(word);
+        leading &= parts
+            .first()
+            .and_then(|part| assigned_name(part))
+            .is_some_and(is_plain_name);
+        inside.extend((0..parts.len()).map(|at| leading && at > 0));
+    }
+    if inside.len() != shell_tokenize(segment.trim()).len() {
+        inside.clear();
+    }
+    inside
+}
+
+/// Names a `${NAME:=value}` / `${NAME=value}` expansion assigns, also with a
+/// subscript (`${NAME[key]:=value}`) and in zsh's `${(flags)NAME::=value}`.
 fn default_assigned_names(segment: &str) -> Vec<String> {
     let mut names = Vec::new();
     let mut rest = segment;
     while let Some(at) = rest.find("${") {
         rest = &rest[at + 2..];
+        if let Some((_, name)) = rest.strip_prefix('(').and_then(|r| r.split_once(')')) {
+            rest = name;
+        }
         let end = rest
             .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
             .unwrap_or(rest.len());
-        let after = &rest[end..];
-        if end > 0 && (after.starts_with(":=") || after.starts_with('=')) {
+        let mut after = &rest[end..];
+        if let Some((_, tail)) = after.strip_prefix('[').and_then(|a| a.split_once(']')) {
+            after = tail;
+        }
+        if end > 0 && after.trim_start_matches(':').starts_with('=') {
             names.push(rest[..end].to_string());
         }
     }
@@ -474,12 +553,47 @@ fn rg_ignores_config(segment: &str, entry: &str) -> bool {
         && tokens.get(1).is_some_and(|t| t == "--no-config")
 }
 
+/// Whether `segment` sets the program search path by a way other than a plain
+/// assignment: as a loop variable (`path` is the same variable in zsh), through `read`, as zsh's `path=( … )`, or
+/// behind an assignment whose value is an array, a backtick substitution or a
+/// substituted loop. A `PATH=` behind plain assignments stays allowed.
+fn moves_path_indirectly(segment: &str) -> bool {
+    let command = super::compound::without_intro_keywords(segment);
+    let words = super::operand_eval::raw_words(command);
+    let sets_path = |word: &str| word.starts_with("PATH=") || word.starts_with("PATH+=");
+    if matches!(words.first(), Some(&("for" | "select"))) {
+        return words
+            .get(1)
+            .is_some_and(|name| matches!(*name, "PATH" | "path"));
+    }
+    let program = words.iter().find(|word| assigned_name(word).is_none());
+    if program.is_some_and(|word| program_name(word) == "read")
+        && assigned_names(command).iter().any(|name| name == "PATH")
+    {
+        return true;
+    }
+    let mut computed = false;
+    for word in words {
+        if word.starts_with("path=(") || (computed && sets_path(word)) {
+            return true;
+        }
+        computed |= word.contains("=(")
+            || word.contains('`')
+            || (word.contains("$(")
+                && word
+                    .split(|c: char| !c.is_ascii_alphanumeric())
+                    .any(|w| matches!(w, "for" | "select" | "while" | "until" | "if" | "case")));
+    }
+    false
+}
+
 /// Block assignments to [`BLOCKED_ENV`] anywhere in the assignment prefix of
 /// `segment` or through a variable-setting builtin.
 pub(super) fn check_env_assignments(segment: &str) -> Result<(), ShellError> {
-    let leading_path = segment
-        .trim_start()
-        .starts_with("PATH=")
+    let leading_path = ["PATH=", "PATH+="]
+        .iter()
+        .any(|assigns| segment.trim_start().starts_with(assigns))
+        .max(moves_path_indirectly(segment))
         .then(|| "PATH=".to_string());
     // `HOME=/tmp/x lean-ctx -c …` would load a config the agent wrote.
     let tokens = shell_tokenize(segment.trim());
@@ -582,7 +696,8 @@ pub(super) fn trap_action(tokens: &[String]) -> Option<&str> {
     }
 }
 
-/// `hash -p PATH NAME` makes `NAME` run `PATH`; `enable -f LIB NAME` loads a
+/// `hash -p PATH NAME` and zsh's `hash NAME=PATH` make `NAME` run `PATH`
+/// (`hash -d NAME=DIR` only names a directory); `enable -f LIB NAME` loads a
 /// shared object into the shell. Neither is visible as a command.
 pub(super) fn check_builtin_options(tokens: &[String]) -> Result<(), ShellError> {
     let (Some(base), options) = (tokens.first(), tokens.get(1..).unwrap_or_default()) else {
@@ -617,6 +732,18 @@ pub(super) fn check_builtin_options(tokens: &[String]) -> Result<(), ShellError>
              not visible as a command, so it cannot be gated."
         )
         .into());
+    }
+    if base == "hash"
+        && options.iter().any(|t| t.contains('='))
+        && !options
+            .iter()
+            .any(|t| t.starts_with('-') && t.contains('d') && !t.contains('='))
+    {
+        return Err(
+            "[BLOCKED — DO NOT RETRY] 'hash NAME=PATH' makes a command name run another \
+             file, so later commands cannot be gated by their name."
+                .into(),
+        );
     }
     if super::operand_eval::wordlist_expands(tokens) {
         return Err(format!(

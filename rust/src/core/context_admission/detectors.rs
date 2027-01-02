@@ -52,6 +52,9 @@ use crate::core::secret_detection;
 
 /// Version of the built-in detector set; bump when a detector's semantics change.
 ///
+/// 2.2.0: the secret detector reads the German names `passwort` and `kennwort`
+/// like `password`.
+///
 /// 2.1.0: prompt injection reads code, logs and prose differently (role
 /// markers and chat-template tokens count only in prose; a quoted pattern
 /// literal in code does not), and an object counts as one injection signal
@@ -65,7 +68,7 @@ use crate::core::secret_detection;
 /// field across a chunk boundary, and a custom secret pattern that matches
 /// across lines, are found where 1.1.0 missed them. No rule was added or
 /// removed. (1.1.0 was the coverage change of the chunked scan itself.)
-const BUILTIN_VERSION: &str = "2.1.0";
+const BUILTIN_VERSION: &str = "2.2.0";
 
 /// Target chunk size; chunks end on a line boundary, so a chunk can be longer.
 pub(super) const CHUNK_BYTES: usize = 256 * 1024;

@@ -64,10 +64,10 @@ fn listing() -> String {
     })
 }
 
-/// A 540-line Rust file whose every line names `tag`, so two fixtures never
+/// A 1080-line Rust file whose every line names `tag`, so two fixtures never
 /// share content (views match by content).
 fn code_file(tag: &str) -> String {
-    (0..60).fold(String::new(), |mut acc, i| {
+    (0..120).fold(String::new(), |mut acc, i| {
         acc.push_str(&format!(
             "pub fn {tag}_{i}(input: &str) -> usize {{\n    let trimmed = input.trim(); // {tag}\n    \
              let words = trimmed.split_whitespace().count();\n    let bytes = trimmed.len() + {i};\n    \
@@ -630,8 +630,8 @@ fn r5_outlines_the_first_whole_read_of_a_large_code_file_once() {
     let _lock = lean_ctx::core::data_dir::test_env_lock();
     lean_ctx::test_env::set_var("LEAN_CTX_READ_DEDUP", "on");
     let dir = tempfile::tempdir().unwrap();
-    // 60 functions of 9 lines: bodies dominate, as in real code.
-    let big = (0..60).fold(String::new(), |mut s, i| {
+    // 120 functions of 9 lines: bodies dominate, as in real code.
+    let big = (0..120).fold(String::new(), |mut s, i| {
         s.push_str(&format!(
             "pub fn handler_{i}(input: &str) -> usize {{\n    let trimmed = input.trim_start_matches('#');\n    \
              let words = trimmed.split_whitespace().count();\n    let bytes = trimmed.len() + {i};\n    \
@@ -675,7 +675,7 @@ fn r5_outlines_the_first_whole_read_of_a_large_code_file_once() {
     let first = decide(&read("t1", &big_rs, &big, serde_json::json!({})), &policy);
     assert_eq!(first.receipt.as_ref().map(|r| r.rule_id), Some("R5"));
     let outline = content(&first);
-    assert!(outline.contains("[outline 540L"), "{outline}");
+    assert!(outline.contains("[outline 1080L"), "{outline}");
     assert!(
         outline.contains("fn pub handler_7(input:&str) → usize @L64-72"),
         "{outline}"
@@ -779,9 +779,9 @@ fn r5_outlines_the_first_whole_read_of_a_large_code_file_once() {
     })
     .to_string();
     let capped = content(&decide(&capped_read, &policy));
-    assert!(capped.contains("[outline 1-540 of 5000L"), "{capped}");
+    assert!(capped.contains("[outline 1-1080 of 5000L"), "{capped}");
     assert!(
-        capped.contains("Lines 541-5000 are not covered"),
+        capped.contains("Lines 1081-5000 are not covered"),
         "{capped}"
     );
     lean_ctx::test_env::remove_var("LEAN_CTX_READ_DEDUP");
@@ -1325,7 +1325,7 @@ fn code_mode_never_rewrites_inner_calls_and_shapes_the_repl_result() {
     );
     let out = shaped(&decide(&repl("r3", "undefined", &numbered(&big)), &policy));
     let stdout = out["stdout"].as_str().unwrap();
-    assert!(stdout.contains("[outline 540L"), "{stdout}");
+    assert!(stdout.contains("[outline 1080L"), "{stdout}");
     assert!(stdout.contains("handler_7"), "{stdout}");
     // A second inner whole Read is R5's escape: its eval hands back the full
     // text.
@@ -1378,7 +1378,7 @@ fn code_mode_never_rewrites_inner_calls_and_shapes_the_repl_result() {
     let content = out["content"].as_str().unwrap();
     assert!(content.starts_with("<system>authentic event nonces: a1</system>\n<event "));
     assert!(content.ends_with("</result></event>"), "{content}");
-    assert!(content.contains("[outline 540L"), "{content}");
+    assert!(content.contains("[outline 1080L"), "{content}");
     assert!(content.contains("(input:&amp;str)"), "{content}");
     assert!(!content.contains("&str"), "{content}");
 }
@@ -1436,7 +1436,7 @@ fn code_mode_outlines_a_builtin_first_read_of_a_project_file_once() {
     let stdout = v["hookSpecificOutput"]["updatedToolOutput"]["stdout"]
         .as_str()
         .unwrap();
-    assert!(stdout.contains("[outline 540L"), "{stdout}");
+    assert!(stdout.contains("[outline 1080L"), "{stdout}");
     assert!(stdout.contains("src_big_rs_7"), "{stdout}");
     assert!(!stdout.contains("let trimmed"), "{stdout}");
 
@@ -1507,7 +1507,7 @@ fn code_mode_outlines_a_builtin_first_read_of_a_project_file_once() {
     let first = decide(&cat("b1", "cat 'src/cat.rs'", &cat_rs), &policy);
     assert_eq!(first.receipt.as_ref().map(|r| r.rule_id), Some("R5"));
     let stdout = replaced_stdout(&first).expect("outlined");
-    assert!(stdout.contains("[outline 540L"), "{stdout}");
+    assert!(stdout.contains("[outline 1080L"), "{stdout}");
     assert!(!stdout.contains("let trimmed"), "{stdout}");
     // Duplicate fire: same answer; a later cat is the escape.
     assert_eq!(
@@ -1565,7 +1565,7 @@ fn code_mode_outlines_a_builtin_first_read_of_a_project_file_once() {
         1,
         &format!("<log>{}</log>\n<result/>", esc(inner_rs.trim_end())),
     ));
-    assert!(content.contains("[outline 540L"), "{content}");
+    assert!(content.contains("[outline 1080L"), "{content}");
     assert!(!content.contains("let trimmed"), "{content}");
     assert!(
         content.ends_with("</log>\n<result/>\n</event>"),
@@ -1618,26 +1618,26 @@ fn code_mode_outlines_a_builtin_first_read_of_a_project_file_once() {
         2,
         &format!(
             "<result>{}</result>",
-            esc(&format!("{file}\n=====BASH=====\nLINES 540"))
+            esc(&format!("{file}\n=====BASH=====\nLINES 1080"))
         ),
     ));
-    assert!(joined.contains("[outline 540L"), "{joined}");
+    assert!(joined.contains("[outline 1080L"), "{joined}");
     assert!(
-        joined.contains("\n=====BASH=====\nLINES 540</result>"),
+        joined.contains("\n=====BASH=====\nLINES 1080</result>"),
         "{joined}"
     );
     assert!(!joined.contains("let trimmed"), "{joined}");
 
     let object_rs = put("src/object.rs");
     dispatch("r7", 3, "({ a: await file('src/object.rs').text() })");
-    let object = serde_json::json!({ "a": object_rs.trim_end(), "lines": 540 }).to_string();
+    let object = serde_json::json!({ "a": object_rs.trim_end(), "lines": 1080 }).to_string();
     let field = content_of(&poll(
         "toolu_p4",
         3,
         &format!("<result>{}</result>", esc(&object)),
     ));
-    assert!(field.contains("[outline 540L"), "{field}");
-    assert!(field.contains("\"lines\":540}"), "{field}");
+    assert!(field.contains("[outline 1080L"), "{field}");
+    assert!(field.contains("\"lines\":1080}"), "{field}");
     assert!(!field.contains("let trimmed"), "{field}");
 
     let cut_rs = put("src/cut.rs");
@@ -1709,10 +1709,18 @@ fn r6_regroups_a_large_grep_content_result_losslessly() {
         1,
         "each path once"
     );
-    let r = d.receipt.as_ref().unwrap();
+    // Decided without the tokenizer; the counting process books exact tokens.
+    let booked = account::decode(&account::encode(&d).unwrap()).expect("job parses");
+    let r = booked.receipt.as_ref().unwrap();
     assert_eq!((r.rule_id, r.mode), ("R6", RuleMode::On));
-    assert!(r.actual_tokens < r.baseline_tokens);
-    assert!(d.applied_stats().is_some(), "counted as a governor saving");
+    let tokens = lean_ctx::core::tokens::count_tokens;
+    assert_eq!(
+        booked.applied_stats(),
+        Some(("governor:R6".to_owned(), tokens(&content), tokens(view)))
+    );
+    assert!(tokens(view) < tokens(&content));
+    let cut = account::encode(&d).unwrap();
+    assert!(account::decode(&cut[..cut.len() - 1]).is_none(), "cut job");
 
     // Deterministic (#498): the same result gives the same bytes.
     let again = decide(&grep_payload(&s, &grep_response(&content)), &ALL_ON);
@@ -1728,7 +1736,9 @@ fn r6_respects_its_mode_and_leaves_other_results_alone() {
 
     let shadow = decide(&payload, &with(RuleMode::Shadow));
     assert!(shadow.output.is_empty(), "shadow never replaces");
-    assert_eq!(shadow.receipt.map(|r| r.rule_id), Some("R6"));
+    assert_eq!(shadow.receipt.as_ref().map(|r| r.rule_id), Some("R6"));
+    let booked = account::decode(&account::encode(&shadow).unwrap()).unwrap();
+    assert!(booked.applied_stats().is_none(), "shadow saves nothing");
     let off = decide(&payload, &with(RuleMode::Off));
     assert!(off.output.is_empty() && off.receipt.is_none());
 
@@ -1821,6 +1831,47 @@ fn r6_leaves_grep_without_line_numbers_alone() {
     payload["tool_input"]["-n"] = serde_json::json!(false);
     let d = decide(&payload.to_string(), &ALL_ON);
     assert!(d.output.is_empty() && d.receipt.is_none());
+}
+
+/// Claude Code 2.1.358 shows a Grep result above 20 000 characters, and a
+/// Bash output it moved to a file, only as a 2 KB preview. Shaping one of them
+/// made the model pay for more than without LeanCTX (18 327 characters instead
+/// of 2 273), so both pass untouched; just under the limit the rules apply.
+#[test]
+fn a_result_the_host_only_previews_is_left_alone() {
+    let s = unique_session("host-preview");
+    // Many hits in few files, filled up to the exact size with a short line.
+    let sized = |chars: usize| {
+        let hit = |n: usize| {
+            format!(
+                "rust/src/a_long_folder/module_{}.rs:{n}:fn grün();\n",
+                n / 90
+            )
+        };
+        let mut out = String::new();
+        for line in (100..).map(hit) {
+            if out.chars().count() + line.chars().count() + 60 > chars {
+                break;
+            }
+            out.push_str(&line);
+        }
+        let end = format!("rust/src/last.rs:1:{}", "x".repeat(120));
+        let free = chars - out.chars().count();
+        out + &end[..free]
+    };
+    let run = |c: &str| decide(&grep_payload(&s, &grep_response(c)), &ALL_ON);
+    let under = run(&sized(19_800));
+    assert_eq!(under.receipt.map(|r| r.rule_id), Some("R6"));
+    let over = run(&sized(20_001));
+    assert!(over.output.is_empty() && over.receipt.is_none());
+
+    let mut moved: serde_json::Value =
+        serde_json::from_str(&bash(&s, "t1", "ls -R", &listing())).unwrap();
+    moved["tool_response"]["persistedOutputPath"] = serde_json::json!("/tmp/out.txt");
+    for _ in 0..2 {
+        let d = decide(&moved.to_string(), &ALL_ON);
+        assert!(d.output.is_empty() && d.receipt.is_none());
+    }
 }
 
 /// The PreToolUse half stays security only (owner decision O-1): an

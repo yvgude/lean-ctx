@@ -10,20 +10,29 @@
 //! No metadata (length, mtime) decides anything here, and nothing persists.
 
 use std::path::Path;
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use super::BM25Index;
 
 /// Views kept. Each is one corpus a client searches repeatedly.
 const VIEWS: usize = 4;
-/// Admitted text of the largest view kept; a larger corpus is folded batch
-/// by batch as before, so the admitted texts are never all held at once.
-pub(super) const MAX_TEXT_BYTES: usize = 8 * 1024 * 1024;
+/// Admitted text of all kept views together. As large as the byte budget of
+/// one source scan, so a corpus a search accepts is also one it can reuse; a
+/// larger one is folded batch by batch and never held at once.
+pub(super) const MAX_TEXT_BYTES: usize = 64 * 1024 * 1024;
 
 type Digest = [u8; 32];
 
-fn views() -> &'static Mutex<Vec<(Digest, BM25Index)>> {
-    static CACHE: OnceLock<Mutex<Vec<(Digest, BM25Index)>>> = OnceLock::new();
+/// The identity of a view, with the size of the text it was built from.
+pub(super) struct Admitted {
+    digest: Digest,
+    text_bytes: usize,
+}
+
+type Views = Vec<(Admitted, Arc<BM25Index>)>;
+
+fn views() -> &'static Mutex<Views> {
+    static CACHE: OnceLock<Mutex<Views>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(Vec::with_capacity(VIEWS)))
 }
 
@@ -54,8 +63,11 @@ impl ViewKey {
         self.text_bytes <= MAX_TEXT_BYTES
     }
 
-    pub(super) fn finish(self) -> Digest {
-        *self.hasher.finalize().as_bytes()
+    pub(super) fn finish(self) -> Admitted {
+        Admitted {
+            digest: *self.hasher.finalize().as_bytes(),
+            text_bytes: self.text_bytes,
+        }
     }
 }
 
@@ -66,28 +78,36 @@ fn add_field(hasher: &mut blake3::Hasher, bytes: &[u8]) {
 }
 
 /// The view built before from the same admitted sources, if still kept.
-pub(super) fn get(key: &Digest) -> Option<BM25Index> {
+pub(super) fn get(key: &Admitted) -> Option<Arc<BM25Index>> {
     let mut views = views().lock().unwrap_or_else(PoisonError::into_inner);
-    let position = views.iter().position(|(held, _)| held == key)?;
+    let position = views
+        .iter()
+        .position(|(held, _)| held.digest == key.digest)?;
     let entry = views.remove(position);
-    let view = entry.1.clone();
+    let view = Arc::clone(&entry.1);
     views.push(entry);
     Some(view)
 }
 
-/// Keep `view` for later calls that admit the same sources. Nothing is kept
-/// under memory pressure.
-pub(super) fn put(key: Digest, view: &BM25Index) {
+/// Keep `view` for later calls that admit the same sources, dropping the
+/// longest unused ones over the limits. Nothing is kept under memory pressure.
+pub(super) fn put(key: Admitted, view: &Arc<BM25Index>) {
     if crate::core::memory_guard::is_under_pressure() {
         let _ = clear();
         return;
     }
     let mut views = views().lock().unwrap_or_else(PoisonError::into_inner);
-    views.retain(|(held, _)| *held != key);
-    if views.len() >= VIEWS {
-        views.remove(0);
-    }
-    views.push((key, view.clone()));
+    views.retain(|(held, _)| held.digest != key.digest);
+    let mut text_bytes = key.text_bytes;
+    let mut kept = 1;
+    let fitting = views.iter().rev().take_while(|(held, _)| {
+        text_bytes = text_bytes.saturating_add(held.text_bytes);
+        kept += 1;
+        kept <= VIEWS && text_bytes <= MAX_TEXT_BYTES
+    });
+    let dropped = views.len() - fitting.count();
+    views.drain(..dropped);
+    views.push((key, Arc::clone(view)));
 }
 
 /// Drop every kept view; `true` when one was held. The memory guardian

@@ -367,7 +367,8 @@ pub(crate) fn process_mode_tuned(
                 ""
             };
             let sent = count_tokens(&extracted);
-            let savings = protocol::format_savings(original_tokens, sent);
+            let baseline = requested_baseline_tokens(content, mode, original_tokens);
+            let savings = protocol::format_savings(baseline, sent);
             (
                 format!("{header}\n{extracted}{multi_hint}\n{savings}"),
                 sent,
@@ -532,9 +533,21 @@ pub fn no_structure_marker(ext: &str) -> String {
 
 pub fn extract_line_range(content: &str, range_str: &str) -> String {
     let lines: Vec<&str> = content.lines().collect();
-    let total = lines.len();
-    let mut selected = Vec::new();
+    let selected: Vec<String> = selected_line_numbers(lines.len(), range_str)
+        .into_iter()
+        .map(|n| format!("{n:>4}| {}", lines[n - 1]))
+        .collect();
+    if selected.is_empty() {
+        "No lines matched the range.".to_string()
+    } else {
+        selected.join("\n")
+    }
+}
 
+/// The 1-based line numbers a `lines:` payload selects from a file of `total`
+/// lines, in the order of its comma parts.
+fn selected_line_numbers(total: usize, range_str: &str) -> Vec<usize> {
+    let mut selected = Vec::new();
     for part in range_str.split(',') {
         let part = part.trim();
         if let Some(count_s) = part.strip_prefix('-') {
@@ -544,32 +557,43 @@ pub fn extract_line_range(content: &str, range_str: &str) -> String {
             if let Ok(count) = count_s.trim().parse::<usize>()
                 && count >= 1
             {
-                let start = total.saturating_sub(count) + 1;
-                for i in start..=total {
-                    selected.push(format!("{i:>4}| {}", lines[i - 1]));
-                }
+                selected.extend(total.saturating_sub(count) + 1..=total);
             }
         } else if let Some((start_s, end_s)) = part.split_once('-') {
             let start = start_s.trim().parse::<usize>().unwrap_or(1).max(1);
             let end = end_s.trim().parse::<usize>().unwrap_or(total).min(total);
-            for i in start..=end {
-                if i >= 1 && i <= total {
-                    selected.push(format!("{i:>4}| {}", lines[i - 1]));
-                }
-            }
+            selected.extend(start..=end);
         } else if let Ok(n) = part.parse::<usize>()
             && n >= 1
             && n <= total
         {
-            selected.push(format!("{n:>4}| {}", lines[n - 1]));
+            selected.push(n);
         }
     }
+    selected
+}
 
-    if selected.is_empty() {
-        "No lines matched the range.".to_string()
-    } else {
-        selected.join("\n")
+/// The raw lines a line-window mode (`lines:…`, `anchored:N-M`) asks for: what a
+/// native ranged read or `sed -n` returns for the same request. `None` for every
+/// mode that reads the whole file.
+pub fn requested_text(content: &str, mode: &str) -> Option<String> {
+    let lines: Vec<&str> = content.lines().collect();
+    if let Some(range) = mode.strip_prefix("lines:") {
+        let picked: Vec<&str> = selected_line_numbers(lines.len(), range)
+            .into_iter()
+            .map(|n| lines[n - 1])
+            .collect();
+        return Some(picked.join("\n"));
     }
+    let (start, end) = parse_anchored_range(mode.strip_prefix("anchored:")?, lines.len());
+    Some(slice_window(content, start, end).0)
+}
+
+/// Token baseline of a read: the requested lines for a line window, else the whole
+/// file (`file_tokens`). Savings are measured against this, so a window never books
+/// the lines nobody asked for.
+pub fn requested_baseline_tokens(content: &str, mode: &str, file_tokens: usize) -> usize {
+    requested_text(content, mode).map_or(file_tokens, |text| count_tokens(&text))
 }
 
 /// Parses a single `"start-end"` (or bare `"start"`, meaning "to EOF") window

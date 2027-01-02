@@ -418,7 +418,7 @@ impl BM25Index {
 
     fn load_or_build_inner(root: &Path, fast_stale: bool) -> StoredBuild {
         if !is_safe_bm25_root(root) {
-            return (Self::default(), None);
+            return (Self::default(), Some(Err(unsafe_root(root))));
         }
         let request = index_dir(root).join(REBUILD_REQUEST);
         let requested = request.exists();

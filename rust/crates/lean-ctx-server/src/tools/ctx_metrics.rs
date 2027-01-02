@@ -273,11 +273,11 @@ pub fn handle(cache: &SessionCache, tool_calls: &[ToolCallRecord], crp_mode: Crp
         out.push(String::new());
         if crp_mode.is_tdd() {
             out.push(format!(
-                "∴ session savings (incl. thinking): ${projected_session:.3}"
+                "∴ session savings (input + assumed output): ${projected_session:.3}"
             ));
         } else {
             out.push(format!(
-                "Projected session savings (incl. thinking): ${projected_session:.3}"
+                "Projected session savings (input rate + assumed output, not measured): ${projected_session:.3}"
             ));
         }
     }

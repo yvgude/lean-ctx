@@ -93,6 +93,9 @@ fn dense_ranking(query: &str, root: &Path, top_k: usize, filter: &SearchFilter) 
         match load_or_refresh_bm25(root) {
             Bm25LoadResult::Ready(idx) => idx,
             Bm25LoadResult::Building => return error(BM25_BUILDING),
+            Bm25LoadResult::Failed(reason) => {
+                return error(bm25_failed(&reason).trim_start_matches("ERR: "));
+            }
         }
     };
     let incomplete = index.incomplete_note();

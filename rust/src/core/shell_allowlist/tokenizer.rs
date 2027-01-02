@@ -102,6 +102,10 @@ pub fn quote_aware_token_end(input: &str) -> usize {
                 parameter_depth -= 1;
                 i += 1;
             }
+            // `` n=`cmd a b` `` is one word like `n=$(cmd a b)`.
+            b'`' if !in_single && !in_double => {
+                i = super::case_construct::skip_backticks(bytes, i).unwrap_or(i + 1);
+            }
             b if b.is_ascii_whitespace()
                 && !in_single
                 && !in_double
@@ -153,6 +157,8 @@ struct Frame {
     /// shielding, `[[ -x a && -x b ]]` was split mid-condition into fragments
     /// like `[[ -x a` and `-x b ]]`, none of which resolve to a real command.
     bracket_depth: u32,
+    /// Open `{` of the current word (`{a,b}`, `x{`): text, not a group.
+    word_braces: u32,
     kind: FrameKind,
 }
 
@@ -175,6 +181,7 @@ impl Frame {
             paren_depth: 0,
             brace_depth: 0,
             bracket_depth: 0,
+            word_braces: 0,
             kind,
         }
     }
@@ -324,6 +331,22 @@ pub fn sequence_statements(command: &str) -> Vec<&str> {
         .collect()
 }
 
+/// Whether the unquoted `{` at `at` is text inside a word (`{x`, `x{`, `{a,b}`)
+/// rather than the start of a group. POSIX shells open a group only at a `{`
+/// that stands alone, so `echo x{ ; cmd` runs `cmd`. `${` is an expansion, and
+/// PowerShell opens a script block without a blank (`{$_.Name}`).
+pub(super) fn is_word_brace(bytes: &[u8], at: usize) -> bool {
+    let previous = at.checked_sub(1).map(|i| bytes[i]);
+    if previous == Some(b'$') || super::ps_statements::host_is_powershell() {
+        return false;
+    }
+    let starts_word = previous.is_none_or(|p| {
+        p.is_ascii_whitespace() || matches!(p, b';' | b'&' | b'|' | b'(' | b')' | b'`')
+    });
+    let ends_word = bytes.get(at + 1).is_none_or(u8::is_ascii_whitespace);
+    !(starts_word && ends_word)
+}
+
 fn split_with_separators(command: &str) -> Vec<(&str, Option<Separator>)> {
     let mut segments = Vec::new();
     let mut start = 0;
@@ -408,6 +431,9 @@ fn split_with_separators(command: &str) -> Vec<(&str, Option<Separator>)> {
             continue;
         }
 
+        if ch.is_ascii_whitespace() || matches!(ch, b';' | b'&' | b'|') {
+            stack.last_mut().expect("frame").word_braces = 0;
+        }
         match ch {
             b'\\' => {
                 // Escaped char is data (bash semantics outside quotes) — never
@@ -438,12 +464,21 @@ fn split_with_separators(command: &str) -> Vec<(&str, Option<Separator>)> {
                 i += 1;
             }
             b'{' => {
-                stack.last_mut().expect("frame").brace_depth += 1;
+                let top = stack.last_mut().expect("frame");
+                if is_word_brace(bytes, i) {
+                    top.word_braces += 1;
+                } else {
+                    top.brace_depth += 1;
+                }
                 i += 1;
             }
             b'}' => {
                 let top = stack.last_mut().expect("frame");
-                top.brace_depth = top.brace_depth.saturating_sub(1);
+                if top.word_braces > 0 {
+                    top.word_braces -= 1;
+                } else {
+                    top.brace_depth = top.brace_depth.saturating_sub(1);
+                }
                 i += 1;
             }
             // GH #2131: bash allows line breaks between a function head and
@@ -935,6 +970,23 @@ pub fn assigns_evaluated_special(token: &str) -> bool {
     })
 }
 
+/// Whether `raw_token` is an array append `NAME+=( … )`, an assignment like
+/// `NAME=( … )`. Only this form is one everywhere: dash, which has no `+=`,
+/// reads `NAME+=value` as the name of a program and refuses the parenthesis as
+/// a syntax error. zsh ties arrays to variables that decide what runs (`path`
+/// is `PATH`, `chpwd_functions` runs at every `cd`), so those are left out.
+fn is_array_append(raw_token: &str) -> bool {
+    const ZSH_ARRAYS: &[&str] = &["path", "fpath", "cdpath", "module_path"];
+    raw_token.split_once("+=").is_some_and(|(name, value)| {
+        value.starts_with('(')
+            && value.ends_with(')')
+            && is_identifier(name)
+            && !name.eq_ignore_ascii_case("PATH")
+            && !ZSH_ARRAYS.contains(&name)
+            && !name.ends_with("_functions")
+    })
+}
+
 /// What stands in for the command of a segment whose builtin operand was
 /// refused: no allowlist entry can ever match it, and the NUL cannot be typed,
 /// so it cannot be approved either.
@@ -997,14 +1049,10 @@ fn skip_env_prefix(segment: &str) -> Result<&str, String> {
             rest = &rest_trimmed[end..];
             continue;
         }
-        let is_posix_assignment = unquoted.split_once('=').is_some_and(|(name, _)| {
-            let mut bytes = name.bytes();
-            bytes
-                .next()
-                .is_some_and(|byte| byte.is_ascii_alphabetic() || byte == b'_')
-                && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-        });
-        if is_posix_assignment {
+        let is_posix_assignment = unquoted
+            .split_once('=')
+            .is_some_and(|(name, _)| is_identifier(name));
+        if is_posix_assignment || is_array_append(raw_token) {
             if assigns_evaluated_special(&unquoted) {
                 return Err(raw_token.to_string());
             }

@@ -186,6 +186,8 @@ fn is_sensitive_key(key: &str) -> bool {
         || lower.contains("secret")
         || lower.contains("password")
         || lower.contains("passwd")
+        || lower.contains("passwort")
+        || lower.contains("kennwort")
         || lower.contains("auth")
         || lower.contains("credential")
         || lower.contains("api_key")

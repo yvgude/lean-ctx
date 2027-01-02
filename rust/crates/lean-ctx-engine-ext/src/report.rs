@@ -414,6 +414,8 @@ fn mask_secrets(text: &str) -> String {
             || line.contains("key")
             || line.contains("secret")
             || line.contains("password")
+            || line.contains("passwort")
+            || line.contains("kennwort")
             || line.contains("api_key")
         {
             if let Some(eq) = line.find('=') {

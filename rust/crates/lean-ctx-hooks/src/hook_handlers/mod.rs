@@ -37,7 +37,7 @@ mod govern;
 // Kiro (exit-code) and Cline (`cancel`) enforcement dialects.
 mod kiro_cline;
 pub(crate) use govern::HOST_TIMEOUT_SECS as GOVERN_HOST_TIMEOUT_SECS;
-pub use govern::{handle_govern, handle_rewrite_enforce};
+pub use govern::{handle_govern, handle_govern_account, handle_rewrite_enforce};
 pub use kiro_cline::{handle_cline_enforce, handle_kiro_enforce};
 
 /// `hook rewrite-enforce` for one payload, as the governor host tests see it.

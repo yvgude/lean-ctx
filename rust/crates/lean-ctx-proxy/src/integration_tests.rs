@@ -249,7 +249,7 @@ fn repeated_errors_deduped() {
 }
 
 #[test]
-fn search_results_compressed() {
+fn search_results_keep_every_hit() {
     let _data = lean_ctx::core::data_dir::isolated_data_dir();
     let _community = lean_ctx::core::policy::runtime::TestPolicyOverride::set(None);
     let mut lines = (1..=120)
@@ -263,31 +263,8 @@ fn search_results_compressed() {
         "src/auth.rs:400: error: legacy fallback accepts an unauthenticated request".to_string(),
     );
     let raw_search = lines.join("\n");
-    let messages = vec![
-        json!({"role": "user", "content": "Find every auth validation call and any errors."}),
-        json!({
-            "role": "assistant",
-            "content": null,
-            "tool_calls": [{"id": "search-auth", "type": "function", "function": {"name": "ctx_search", "arguments": "{\"query\":\"validate_session\"}"}}]
-        }),
-        json!({"role": "tool", "tool_call_id": "search-auth", "name": "search_files", "content": raw_search}),
-    ];
-    let before = conversation_tokens(&messages);
-    let compressed = compress_tool_result(tool_content(&messages[2]), Some("search_files"));
-    let mut rewritten = messages.clone();
-    rewritten[2]["content"] = Value::String(compressed.clone());
-
-    assert_savings_at_least(
-        before,
-        conversation_tokens(&rewritten),
-        50,
-        "search result listing",
-    );
-    assert!(compressed.contains("src/auth.rs"), "file path disappeared");
-    assert!(
-        compressed.contains("auth") || compressed.contains("error"),
-        "search anomaly disappeared: {compressed}"
-    );
+    let compressed = compress_tool_result(&raw_search, Some("search_files"));
+    assert_eq!(compressed, raw_search);
 }
 
 fn documentation_fixture() -> String {

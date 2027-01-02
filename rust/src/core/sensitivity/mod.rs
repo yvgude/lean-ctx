@@ -10,7 +10,7 @@
 //!   `LEAN_CTX_SENSITIVITY` env override). Nothing changes for existing users.
 //! - **Honest classification.** Only high-precision signals raise a level:
 //!   secret-like paths and detected secrets → `Secret`; Luhn-validated card
-//!   numbers and IBANs → `Confidential`. No speculative heuristics.
+//!   numbers → `Confidential`. IBANs come with a filter pack. No speculative heuristics.
 //! - **Uniform enforcement.** One [`enforce_text`] entry point used at the
 //!   pre-prompt choke points (tool output, knowledge injection).
 
@@ -35,7 +35,7 @@ pub enum SensitivityLevel {
     Public,
     /// Internal-only material; reserved for explicit/manual tagging.
     Internal,
-    /// Personally identifiable / regulated data (card numbers, IBANs).
+    /// Personally identifiable / regulated data (card numbers).
     Confidential,
     /// Secrets and credentials. Must never reach the model when enforced.
     Secret,
@@ -80,7 +80,7 @@ impl From<SensitivityLevel> for lean_ctx_protocol::context_gateway::Classificati
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, Hash)]
 #[serde(rename_all = "snake_case")]
 pub enum FloorAction {
-    /// Mask the offending spans (secrets, cards, IBANs), keep the rest.
+    /// Mask the offending spans (secrets, cards), keep the rest.
     #[default]
     Redact,
     /// Replace the whole item with a short notice.
