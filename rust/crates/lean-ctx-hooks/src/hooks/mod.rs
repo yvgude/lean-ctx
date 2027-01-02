@@ -5,6 +5,7 @@ pub mod agents;
 pub mod governor_default;
 pub mod project_pins;
 pub mod setup_writer;
+pub mod start_guard;
 mod support;
 pub(crate) use project_pins::strip_project_scoped_env_toml;
 
@@ -88,8 +89,8 @@ const REFRESH_EXEMPT_HYBRID_AGENTS: &[&str] = &[
 ];
 
 /// Silently refresh all hook scripts for agents that are already configured.
-/// Called after updates and on MCP server start to ensure hooks match the
-/// current binary version. Registry-driven: every Hybrid agent with a global
+/// Called on MCP server start, once [`start_guard::may_refresh_at_start`]
+/// allows it, to ensure hooks match the current binary version. Registry-driven: every Hybrid agent with a global
 /// shell hook is covered (the rest are explicitly exempted, enforced by test).
 ///
 /// `[setup] manage_hooks = false` turns this into a no-op (#1879): users who

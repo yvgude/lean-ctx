@@ -216,6 +216,15 @@ fn ensure_codex_observe_hooks(root: &mut serde_json::Value, observe_cmd: &str) -
             timeout_secs,
             POST_TOOL_EDIT_MATCHER,
         );
+        // Every observer now runs the same command; one per event is enough.
+        let mut kept = false;
+        super::claude::retain_group_hooks(entries, |hook| {
+            let observe = hook
+                .get("command")
+                .and_then(|c| c.as_str())
+                .is_some_and(is_observe);
+            !observe || !std::mem::replace(&mut kept, true)
+        });
 
         // Migration: if observe exists as a standalone entry (separate from the
         // lean-ctx session-start entry), merge it into the lean-ctx entry and

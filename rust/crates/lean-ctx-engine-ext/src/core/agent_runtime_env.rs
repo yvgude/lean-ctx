@@ -43,6 +43,8 @@ const CREDENTIAL_MARKERS: &[&str] = &[
     "TOKEN",      // *_TOKEN, *_ACCESS_TOKEN, *_REFRESH_TOKEN
     "PASSWORD",   // *_PASSWORD, *_SERVER_PASSWORD
     "PASSWD",     // unseparated spelling
+    "PASSWORT",   // German
+    "KENNWORT",   // German
     "CREDENTIAL", // *_CREDENTIAL(S)
     "AUTH",       // *_AUTH, *_OAUTH, *_AUTHORIZATION
 ];
@@ -468,6 +470,8 @@ mod tests {
         assert!(!is_forwardable("GEMINI_API_KEY"));
         assert!(!is_forwardable("OPENCODE_API_KEY"));
         assert!(!is_forwardable("OPENCODE_SERVER_PASSWORD"));
+        assert!(!is_forwardable("OPENCODE_SERVER_PASSWORT"));
+        assert!(!is_forwardable("OPENCODE_SERVER_KENNWORT"));
         assert!(!is_forwardable("CLAUDE_CODE_OAUTH_TOKEN"));
         assert!(!is_forwardable("CODEX_ACCESS_TOKEN"));
         assert!(!is_forwardable("CODEX_CLIENT_SECRET"));

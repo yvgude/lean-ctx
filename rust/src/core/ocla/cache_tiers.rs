@@ -313,7 +313,12 @@ impl L3DiskCache {
         self.manifest.is_empty()
     }
 
+    /// Writes the manifest. Expired entries leave it here: no lookup may serve
+    /// them, and every write rewrites the whole file (#2380).
     fn persist_manifest(&self) -> io::Result<()> {
+        let now = epoch_ms();
+        self.manifest
+            .retain(|_, persisted| !persisted.entry.is_expired_at(now));
         let mut records = self
             .manifest
             .iter()
@@ -425,6 +430,22 @@ mod tests {
         // With max_age=0, everything should be expired
         cache.startup_validate(Duration::ZERO, u64::MAX);
         assert_eq!(cache.len(), 0, "expired entries must be removed");
+    }
+
+    /// #2380: nothing removed expired entries, and each insert rewrote them all.
+    #[test]
+    fn l3_insert_drops_expired_entries_from_the_manifest() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = L3DiskCache::open(dir.path()).unwrap();
+        let mut short = entry("short");
+        short.expires_at_epoch_ms = epoch_ms() + 50;
+        cache.insert(short.clone()).unwrap();
+        std::thread::sleep(Duration::from_millis(80));
+        let fresh = entry("fresh");
+        cache.insert(fresh.clone()).unwrap();
+        let reopened = L3DiskCache::open(dir.path()).unwrap();
+        assert_eq!(reopened.get(&short.key), None);
+        assert_eq!(reopened.get(&fresh.key), Some(fresh));
     }
 
     #[test]

@@ -1177,7 +1177,7 @@ mod tests {
     /// the shell compressors would otherwise shorten.
     fn filtered_grep_output() -> String {
         (1..=300)
-            .map(|i| format!("build.log:{i}:[info] processed item {i:04} ok"))
+            .map(|i| format!("[info] processed item {i:04} ok"))
             .collect::<Vec<_>>()
             .join("\n")
     }
@@ -1202,7 +1202,7 @@ mod tests {
         };
 
         // Codex `shell`: an argv that runs a script names that script.
-        let filtered = result(r#"{"command":["bash","-lc","grep -n processed build.log"]}"#);
+        let filtered = result(r#"{"command":["bash","-lc","grep processed build.log"]}"#);
         assert_eq!(filtered, output, "the grep call keeps its result whole");
         assert_ne!(
             result(r#"{"command":["bash","-lc","make build"]}"#),

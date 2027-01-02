@@ -1,5 +1,5 @@
 schema = "leanctx.third-party-notices-approval/v1"
-approved_content_sha256 = "d9303fa9d32961ed934c41b8e22d65c155ebd71c7b99b339e3ec83dbd59acc74"
+approved_content_sha256 = "524eca36f1730f842d31bd84290c672a8f356595737483702b03be7442050a08"
 approving_owner = "Yves Gugger"
-approval_evidence = "Copyright owner approval of the generated THIRD_PARTY_NOTICES (GENERATED AND APPROVED variant of scripts/generate-third-party-notices.py) for release 3.12.32 after the 3.12.32 version bump (Cargo.lock, SBOM, asset-manifest and npm package-lock digests; no new crate, no license change), given in the Claude Code session on 2026-12-29."
-approved_at = "2026-12-29"
+approval_evidence = "Copyright owner approval of the generated THIRD_PARTY_NOTICES (GENERATED AND APPROVED variant of scripts/generate-third-party-notices.py) for release 3.12.33 after raising the development dependencies ws and minimatch in packages/pi-lean-ctx (npm lockfile and manifest digests only; no new crate, no license change, same shipped bundle), given in the Claude Code session on 2027-01-02."
+approved_at = "2027-01-02"

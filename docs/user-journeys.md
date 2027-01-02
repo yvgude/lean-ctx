@@ -195,8 +195,8 @@ place; with `drop`, the offending item is withheld entirely.
 - Ordered levels `Public < Internal < Confidential < Secret` drive a single
   `level >= floor` comparison.
 - **Honest classification only** — no speculative heuristics. Secret-like paths and
-  detected secrets → `Secret`; **Luhn-validated** card numbers and **ISO-7064**
-  IBANs → `Confidential`. This keeps false positives from silently degrading good
+  detected secrets → `Secret`; **Luhn-validated** card numbers →
+  `Confidential`; IBANs come with a filter pack. This keeps false positives from silently degrading good
   context.
 - One `enforce_text()` entry point is applied uniformly to **tool outputs** and
   **knowledge injection** — including downstream results coming back through the

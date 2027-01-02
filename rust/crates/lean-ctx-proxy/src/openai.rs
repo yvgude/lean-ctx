@@ -441,7 +441,7 @@ mod tests {
     /// the shell compressors would otherwise shorten.
     fn filtered_grep_output() -> String {
         (1..=300)
-            .map(|i| format!("build.log:{i}:[info] processed item {i:04} ok"))
+            .map(|i| format!("[info] processed item {i:04} ok"))
             .collect::<Vec<_>>()
             .join("\n")
     }
@@ -472,7 +472,7 @@ mod tests {
                 .to_string()
         };
 
-        let filtered = result(r#"{"command":"rg -n processed build.log | head -400"}"#);
+        let filtered = result(r#"{"command":"rg processed build.log | head -400"}"#);
         assert_eq!(filtered, output, "the grep call keeps its result whole");
         assert_ne!(
             result(r#"{"command":"make build"}"#),

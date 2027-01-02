@@ -1,5 +1,6 @@
-//! Combined savings report: aggregates compression + routing + caching savings
-//! into a single view with overlap correction for the benchmark study (E-Bench).
+//! Combined savings report: aggregates compression + routing savings into a single
+//! view with overlap correction for the benchmark study (E-Bench). The provider's
+//! prompt-cache discount is shown beside the total and never added to it.
 
 use super::event::{MECHANISM_CACHING, MECHANISM_COMPRESSION, MECHANISM_ROUTING};
 use super::store;
@@ -17,7 +18,7 @@ pub struct CombinedSavingsReport {
     pub routing_saved_usd: f64,
     pub routing_events: usize,
 
-    /// USD saved through prompt-cache discounts.
+    /// The provider's prompt-cache discount: not a lean-ctx saving, not in the total.
     pub caching_saved_usd: f64,
     pub caching_events: usize,
 
@@ -91,8 +92,7 @@ impl CombinedSavingsReport {
         }
 
         report.combined_saved_usd =
-            report.compression_saved_usd + report.routing_saved_usd + report.caching_saved_usd
-                - report.overlap_correction_usd;
+            report.compression_saved_usd + report.routing_saved_usd - report.overlap_correction_usd;
 
         report
     }
@@ -104,20 +104,19 @@ impl CombinedSavingsReport {
              ═══════════════════════════════════════════\n\
              Compression:  {:>10} tokens  ${:.4}\n\
              Routing:      {:>10}         ${:.4}\n\
-             Caching:      {:>10}         ${:.4}\n\
              ───────────────────────────────────────────\n\
              Overlap correction:          -${:.4}\n\
              ═══════════════════════════════════════════\n\
              Combined total:              ${:.4}\n\
+             Caching (provider discount, not included): ${:.4}\n\
              Events: {} compression, {} routing, {} caching\n",
             self.compression_saved_tokens,
             self.compression_saved_usd,
             "",
             self.routing_saved_usd,
-            "",
-            self.caching_saved_usd,
             self.overlap_correction_usd,
             self.combined_saved_usd,
+            self.caching_saved_usd,
             self.compression_events,
             self.routing_events,
             self.caching_events,

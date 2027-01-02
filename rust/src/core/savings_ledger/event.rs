@@ -280,6 +280,16 @@ pub struct GovernorReceipt {
 }
 
 impl SavingsEvent {
+    /// Tokens this call delivered beyond its baseline. Only compression events
+    /// measure that; a bounce is already netted through `bounce_adjustment`.
+    pub fn extra_tokens(&self) -> u64 {
+        if self.mechanism == MECHANISM_COMPRESSION && self.bounce_adjustment == 0 {
+            self.actual_tokens.saturating_sub(self.baseline_tokens)
+        } else {
+            0
+        }
+    }
+
     /// Canonical (v7) representation: v6 + `session_id`, so a per-session
     /// value claim (`lean-ctx value`) is backed by events whose session
     /// attribution is committed to the chain and cannot be re-assigned.
@@ -621,7 +631,7 @@ mod tests {
         let mut e = ev();
         e.saved_tokens = 7831;
         e.unit_price_per_m_usd = 2.5;
-        // Same order as `record_read_event`: divide first, then multiply.
+        // Same order as `record_tool_event`: divide first, then multiply.
         e.saved_usd = e.saved_tokens as f64 / 1_000_000.0 * e.unit_price_per_m_usd;
         e.prev_hash = "genesis".into();
         e.entry_hash = compute_hash(&e.prev_hash, &e.canonical_content_v5());

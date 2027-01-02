@@ -17,7 +17,7 @@ const HEADER_KEYWORDS: &[&str] = &["for", "select", "in", "done", "fi"];
 /// the condition of `if`/`while`/`until`, the body after `do`/`then`/`else`/
 /// `elif`, and the `time`/`!` modifiers. They are stripped so the real leaf
 /// command behind them is checked against the allowlist.
-const BODY_INTRO_KEYWORDS: &[&str] = &[
+pub const BODY_INTRO_KEYWORDS: &[&str] = &[
     "do", "then", "else", "elif", "if", "while", "until", "time", "!",
 ];
 
@@ -60,8 +60,19 @@ fn resolve_segment_leaves(
         .into());
     }
     let mut s = segment.trim();
-    if is_zsh_short_loop(strip_body_intro_keywords(s)) {
+    if is_zsh_short_loop(strip_body_intro_keywords(s)) || command_follows_test(s) {
         return Err(zsh_only_form(segment));
+    }
+    // `for (( … )) cmd` (zsh) and `for (( … )) do cmd` (bash) run `cmd` from
+    // the header segment itself, so what follows the header is a segment too.
+    if let Some((expr, body)) = counting_loop_header(strip_body_intro_keywords(s)) {
+        if body.trim_start().starts_with('{') {
+            return Err(zsh_only_form(segment));
+        }
+        for inner in arithmetic_substitutions(expr, segment)? {
+            resolve_commands(&inner, depth + 1, out)?;
+        }
+        return resolve_segment_leaves(body, depth + 1, out);
     }
     // GH #2134: `(( expr ))` is arithmetic evaluation, like `$(( ))` (#1664),
     // not a nested subshell or a PowerShell `( … )` expression. Walking it as
@@ -101,6 +112,11 @@ fn resolve_segment_leaves(
         };
         let kw = first.as_str();
         if HEADER_KEYWORDS.contains(&kw) {
+            // `for f in a {; do cmd; done`: the splitter reads the word `{` as
+            // the start of a group and keeps the whole loop in this segment.
+            if has_brace_word(s) || holds_separator(s) {
+                return Err(zsh_only_form(segment));
+            }
             return Ok(()); // loop header / terminator carries no leaf command
         }
         if BODY_INTRO_KEYWORDS.contains(&kw) {
@@ -195,9 +211,7 @@ fn resolve_command_leaf(
     // `if [[ x ]] { cmd }`, `repeat 2 { cmd }`. In bash a lone `{` argument
     // is a syntax error waiting to happen; PowerShell script blocks are
     // resolved below instead.
-    if bodies.is_empty()
-        && super::tokenizer::detect_function_def(s).is_none()
-        && shell_tokenize(s).iter().skip(1).any(|t| t == "{")
+    if bodies.is_empty() && super::tokenizer::detect_function_def(s).is_none() && has_brace_word(s)
     {
         return Err(zsh_only_form(segment));
     }
@@ -206,6 +220,63 @@ fn resolve_command_leaf(
         resolve_block_body(&body, depth, out)?;
     }
     Ok(())
+}
+
+/// Whether an argument of `s` is a bare `{`. A quoted or escaped one
+/// (`grep -c "{" f`) is data: no shell reads it as the start of a body. Quotes
+/// and words are read as in [`shell_tokenize`].
+fn has_brace_word(s: &str) -> bool {
+    let mut chars = s.trim_start().chars().peekable();
+    let (mut single, mut double) = (false, false);
+    // The first word is the program, not an argument.
+    let mut word_start = false;
+    while let Some(c) = chars.next() {
+        let starts_word = std::mem::take(&mut word_start);
+        match c {
+            '\'' if !double => single = !single,
+            '"' if !single => double = !double,
+            '\\' if !single
+                && (!double || matches!(chars.peek(), Some('$' | '`' | '"' | '\\' | '\n'))) =>
+            {
+                chars.next();
+            }
+            _ if single || double => {}
+            '{' if starts_word && chars.peek().is_none_or(|next| next.is_whitespace()) => {
+                return true;
+            }
+            c => word_start = c.is_whitespace(),
+        }
+    }
+    false
+}
+
+/// `segment` from the command its leading keywords introduce
+/// (`do case $f in a` → `case $f in a`).
+pub fn without_intro_keywords(segment: &str) -> &str {
+    let mut rest = segment.trim();
+    while let Some(keyword) = rest
+        .split_whitespace()
+        .next()
+        .filter(|word| BODY_INTRO_KEYWORDS.contains(word))
+    {
+        rest = rest[keyword.len()..].trim_start();
+    }
+    rest
+}
+
+/// Whether `segment` only opens or closes control flow and names no command:
+/// a `for`/`select` header, `done` or `fi` with what follows it, or a keyword
+/// that stands alone before a line break (`do`, `then`). A splitter that cuts
+/// a script into segments sees these beside the commands. Quoted, a keyword is
+/// an ordinary word.
+pub fn is_control_flow_only(segment: &str) -> bool {
+    let command = without_intro_keywords(segment);
+    if command.is_empty() {
+        return !segment.trim().is_empty();
+    }
+    let first = command.split_whitespace().next().unwrap_or_default();
+    let keyword = first.split(['<', '>']).next().unwrap_or_default();
+    matches!(first, "for" | "select") || matches!(keyword, "done" | "fi")
 }
 
 /// zsh's short loop `for x (a b) cmd` / `foreach x (a b)` runs `cmd` from
@@ -222,6 +293,105 @@ fn is_zsh_short_loop(s: &str) -> bool {
         && tokens[2..]
             .iter()
             .any(|t| t.starts_with('(') && !t.starts_with("(("))
+}
+
+/// Whether an unquoted command separator stands in `s` outside parentheses and
+/// backticks. A segment ends at one, so `s` then holds more than one command.
+fn holds_separator(s: &str) -> bool {
+    let (mut single, mut double, mut backtick, mut escaped) = (false, false, false, false);
+    let (mut comment, mut word_start, mut depth) = (false, true, 0usize);
+    for c in s.trim().chars() {
+        let starts_word = std::mem::replace(&mut word_start, c.is_whitespace());
+        if comment && c != '\n' {
+            continue;
+        }
+        comment = false;
+        if std::mem::take(&mut escaped) {
+            continue;
+        }
+        match c {
+            '\\' if !single => escaped = true,
+            '\'' if !double => single = !single,
+            '"' if !single => double = !double,
+            _ if single || double => {}
+            '`' => backtick = !backtick,
+            _ if backtick => {}
+            '#' if starts_word => comment = true,
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            ';' | '\n' if depth == 0 => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// The expression of a `for (( … ))` header and the text after it. PowerShell's
+/// `for (($i = 0); …) { … }` does not close both parentheses together and
+/// stays with the PowerShell walk.
+fn counting_loop_header(s: &str) -> Option<(&str, &str)> {
+    let rest = s.strip_prefix("for")?.trim_start().strip_prefix("((")?;
+    let mut depth = 0usize;
+    let (mut single, mut double, mut escaped) = (false, false, false);
+    for (at, c) in rest.char_indices() {
+        if std::mem::take(&mut escaped) {
+            continue;
+        }
+        match c {
+            '\\' if !single => escaped = true,
+            '\'' if !double => single = !single,
+            '"' if !single => double = !double,
+            _ if single || double => {}
+            '(' => depth += 1,
+            ')' if depth > 0 => depth -= 1,
+            ')' => {
+                let body = rest[at + 1..].strip_prefix(')')?;
+                return Some((&rest[..at], body));
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Whether a command follows the `]]` of a test in the same segment: zsh runs
+/// `if [[ x ]] cmd`, bash runs `if [[ x ]] then cmd`. Only an operator
+/// or the end of the line may stand there, also after redirections (zsh runs
+/// `if [[ x ]] >f cmd` too). Quoted text is data.
+fn command_follows_test(s: &str) -> bool {
+    let (mut single, mut double, mut escaped) = (false, false, false);
+    let mut word_start = true;
+    for (at, c) in s.char_indices() {
+        let starts_word = std::mem::take(&mut word_start);
+        if std::mem::take(&mut escaped) {
+            continue;
+        }
+        match c {
+            '\\' if !single => escaped = true,
+            '\'' if !double => single = !single,
+            '"' if !single => double = !double,
+            _ if single || double => {}
+            ']' if starts_word => {
+                let Some(rest) = s[at..].strip_prefix("]]") else {
+                    continue;
+                };
+                let mut after = rest.trim_start_matches([' ', '\t']);
+                if after.len() == rest.len() {
+                    continue;
+                }
+                while let Some(next) = after_redirect(after) {
+                    after = next.trim_start_matches([' ', '\t']);
+                }
+                if !after.is_empty()
+                    && !after.starts_with(['\n', '\r', ';', '&', '|', ')', '#', '`'])
+                {
+                    return true;
+                }
+            }
+            c => word_start = c.is_whitespace(),
+        }
+    }
+    false
 }
 
 fn zsh_only_form(segment: &str) -> ShellError {
@@ -580,39 +750,45 @@ fn remainder_after_first_token(s: &str) -> &str {
 fn is_redirect_only_suffix(suffix: &str) -> bool {
     let mut rest = suffix.trim();
     while !rest.is_empty() {
-        let bytes = rest.as_bytes();
-        // Optional leading descriptor number (`2>`, `1>&2`), or `&>`/`&>>`
-        // which merges both streams.
-        let mut head = 0;
-        while head < bytes.len() && bytes[head].is_ascii_digit() {
-            head += 1;
-        }
-        if head == 0 && bytes.first() == Some(&b'&') && bytes.get(1) == Some(&b'>') {
-            head = 1;
-        }
-        let op = &rest[head..];
-        let op_len = if op.starts_with(">>")
-            || op.starts_with(">|")
-            || op.starts_with(">&")
-            || op.starts_with("<&")
-        {
-            2
-        } else if op.starts_with('>') || op.starts_with('<') {
-            1
-        } else {
+        let Some(after) = after_redirect(rest) else {
             return false;
         };
-        rest = op[op_len..].trim_start();
-        // Target: `&1`/`-` for descriptor dups, otherwise one shell word.
-        let Some(target) = redirect_target_len(rest) else {
-            return false;
-        };
-        if target == 0 {
-            return false;
-        }
-        rest = rest[target..].trim_start();
+        rest = after.trim_start();
     }
     true
+}
+
+/// What follows the one redirection `rest` starts with; `None` if it starts
+/// with none, or with one whose target is not a single shell word.
+fn after_redirect(rest: &str) -> Option<&str> {
+    let bytes = rest.as_bytes();
+    // Optional leading descriptor number (`2>`, `1>&2`), or `&>`/`&>>`
+    // which merges both streams.
+    let mut head = 0;
+    while head < bytes.len() && bytes[head].is_ascii_digit() {
+        head += 1;
+    }
+    if head == 0 && bytes.first() == Some(&b'&') && bytes.get(1) == Some(&b'>') {
+        head = 1;
+    }
+    let op = &rest[head..];
+    let op_len = if op.starts_with(">>")
+        || op.starts_with(">|")
+        || op.starts_with(">&")
+        || op.starts_with("<&")
+    {
+        2
+    } else if op.starts_with('>') || op.starts_with('<') {
+        1
+    } else {
+        return None;
+    };
+    let word = op[op_len..].trim_start();
+    // Target: `&1`/`-` for descriptor dups, otherwise one shell word.
+    match redirect_target_len(word) {
+        None | Some(0) => None,
+        Some(target) => Some(&word[target..]),
+    }
 }
 
 /// Byte length of the single shell word that forms a redirect target at the
@@ -838,6 +1014,7 @@ fn brace_group(segment: &str) -> Option<(&str, &str)> {
     }
     let len = bytes.len();
     let mut depth: i32 = 0;
+    let mut word_braces = 0u32;
     let mut in_single_quote = false;
     let mut in_double_quote = false;
     let mut i = 0;
@@ -863,7 +1040,11 @@ fn brace_group(segment: &str) -> Option<(&str, &str)> {
             b'\\' => i += 1, // escaped brace is data, not a group delimiter
             b'\'' => in_single_quote = true,
             b'"' => in_double_quote = true,
+            b';' | b'&' | b'|' => word_braces = 0,
+            _ if ch.is_ascii_whitespace() => word_braces = 0,
+            b'{' if super::tokenizer::is_word_brace(bytes, i) => word_braces += 1,
             b'{' => depth += 1,
+            b'}' if word_braces > 0 => word_braces -= 1,
             b'}' => {
                 depth -= 1;
                 if depth == 0 {

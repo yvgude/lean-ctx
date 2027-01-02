@@ -437,7 +437,7 @@ fn run_build_worker_in_project(root: &str) {
                 return (idx.doc_count, None);
             }
             let (idx, saved) = BM25Index::load_or_build_stored(root_pb);
-            // Nothing written: the stored index answered (or the root is refused).
+            // Nothing written: the stored index answered.
             let outcome = saved.unwrap_or_else(|| {
                 let file = BM25Index::index_file_path(root_pb);
                 Ok(crate::core::bm25_index::SaveOutcome::Persisted {
@@ -462,12 +462,18 @@ fn run_build_worker_in_project(root: &str) {
                     Some((Err(e), _)) => {
                         finish_err(&mut s.bm25, format!("bm25 index could not be saved: {e}"));
                     }
+                    // Another process holds the build lock and has stored
+                    // nothing yet: there is no index to call ready.
+                    None if doc_count == 0 => s.bm25.state = State::Idle,
                     _ => finish_ok(&mut s.bm25),
                 }
                 s.bm25.note = Some(match save_res {
                     Some((outcome, incomplete)) => {
                         let note = bm25_build_note(doc_count, &outcome);
                         incomplete.map_or(note.clone(), |hint| format!("{note} {hint}"))
+                    }
+                    None if doc_count == 0 => {
+                        "no index yet — build in progress in another process".to_string()
                     }
                     None => format!(
                         "loaded shared BM25 index ({doc_count} chunks) — build in progress in another process"
@@ -825,6 +831,27 @@ pub fn bm25_summary(project_root: &str) -> Bm25Summary {
         elapsed_ms,
         note: c.note.clone(),
         last_error: c.last_error.clone(),
+    }
+}
+
+/// Why the last BM25 build of this root left no usable index on disk, or
+/// `None` while its outcome is open (not started, running, or in the hands of
+/// another process). Read it before looking for the stored index: a build that
+/// ends in between then shows as stored, not as failed.
+pub(crate) fn finished_bm25_build(project_root: &str) -> Option<String> {
+    let entry = entry_for(project_root);
+    let s = entry
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !s.bm25_run_done {
+        return None;
+    }
+    let c = &s.bm25;
+    match c.state {
+        State::Failed => c.last_error.clone().or_else(|| c.note.clone()),
+        // Built, but not kept on disk (too large): the note names the remedy.
+        State::Ready => c.note.clone().filter(|note| note.contains("NOT persisted")),
+        State::Idle | State::Building => None,
     }
 }
 
@@ -1336,6 +1363,77 @@ mod tests {
         assert_eq!(summary.state, "idle");
         assert!(summary.note.is_none());
         assert!(summary.last_error.is_none());
+    }
+
+    /// A project no index exists for. `unwritable` puts a file where its index
+    /// directory belongs, so no build can store anything.
+    fn project_without_index(unwritable: bool) -> (tempfile::TempDir, std::path::PathBuf) {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::write(root.join("auth.rs"), "fn validate_token() {}\n").unwrap();
+        if unwritable {
+            let index_dir = crate::core::index_namespace::vectors_dir(&root);
+            std::fs::create_dir_all(index_dir.parent().unwrap()).unwrap();
+            std::fs::write(&index_dir, "").unwrap();
+        }
+        (tmp, root)
+    }
+
+    /// Another live process holds the build lock and has stored nothing: the
+    /// state must not say ready, and the outcome is still open.
+    #[test]
+    fn a_build_held_by_another_process_is_not_ready_without_an_index() {
+        let _data = crate::core::data_dir::isolated_data_dir();
+        let (_tmp, project) = project_without_index(true);
+        let root = project.to_string_lossy().to_string();
+        let _held = crate::core::startup_guard::try_acquire_lock(
+            &bm25_index_lock_name(&project),
+            std::time::Duration::from_millis(800),
+            std::time::Duration::from_mins(3),
+        )
+        .expect("the free build lock");
+        run_build_worker_in_project(&root);
+        let summary = bm25_summary(&root);
+        assert_eq!(summary.state, "idle", "{summary:?}");
+        assert!(finished_bm25_build(&root).is_none());
+    }
+
+    /// The first search of a project builds the index and gets it. When the
+    /// index cannot be stored, it gets the reason instead of "still building".
+    #[test]
+    fn a_first_search_gets_the_index_or_the_reason_of_the_failed_build() {
+        use crate::core::bm25_store::{Bm25LoadResult, load_or_refresh_bm25};
+        let _data = crate::core::data_dir::isolated_data_dir();
+        let first_search = |root: &Path| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(50);
+            loop {
+                // `is_building` is process-wide: a build of a parallel test
+                // answers `Building` for this root as well.
+                match load_or_refresh_bm25(root) {
+                    Bm25LoadResult::Building if std::time::Instant::now() < deadline => {
+                        std::thread::sleep(std::time::Duration::from_millis(50));
+                    }
+                    outcome => return outcome,
+                }
+            }
+        };
+        let (_tmp, project) = project_without_index(false);
+        match first_search(&project) {
+            Bm25LoadResult::Ready(index) => {
+                assert!(!index.search("validate token", 5).is_empty());
+            }
+            Bm25LoadResult::Building => panic!("still building"),
+            Bm25LoadResult::Failed(reason) => panic!("{reason}"),
+        }
+        let (_tmp, project) = project_without_index(true);
+        match first_search(&project) {
+            Bm25LoadResult::Failed(reason) => {
+                assert!(reason.contains("could not be saved"), "{reason}");
+            }
+            Bm25LoadResult::Ready(_) => panic!("nothing can be stored here"),
+            Bm25LoadResult::Building => panic!("a failed build is reported as building"),
+        }
     }
 
     #[test]

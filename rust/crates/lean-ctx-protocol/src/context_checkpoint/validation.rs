@@ -407,10 +407,12 @@ pub(super) fn is_credential_shaped_token(token: &str) -> bool {
 }
 
 pub(super) fn contains_spaced_sensitive_assignment(value: &str) -> bool {
-    const NAMES: [&str; 12] = [
+    const NAMES: [&str; 14] = [
         "token",
         "password",
         "passwd",
+        "passwort",
+        "kennwort",
         "api_key",
         "access_key",
         "aws_secret",

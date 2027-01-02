@@ -1466,3 +1466,100 @@ fn user_mcp_config_survives_and_second_install_changes_nothing() {
         }
     }
 }
+
+/// Side-by-side builds (`lean-ctx-test`) used to register themselves beside the
+/// installed binary on every start. A refresh leaves one registration, the
+/// installed one, and keeps every foreign hook and wrapper script.
+#[cfg(unix)]
+#[test]
+fn refresh_collapses_registrations_of_renamed_builds() {
+    let _iso = lean_ctx::core::data_dir::isolated_data_dir();
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let program = |name: &str, content: &[u8]| {
+        let path = home.join("bin").join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, content).unwrap();
+        path.to_string_lossy().into_owned()
+    };
+    let installed = program("lean-ctx", b"\x7fELF");
+    let renamed = [
+        program("lean-ctx-test", b"\x7fELF"),
+        program("lean-ctx-neu", b"\xcf\xfa\xed\xfe"),
+    ];
+    let wrapper = program("lean-ctx-wrapper", b"#!/bin/sh\n");
+
+    let saved: Vec<_> = ["HOME", "CODEX_HOME"]
+        .map(|k| (k, std::env::var(k).ok()))
+        .into();
+    lean_ctx::test_env::set_var("HOME", home);
+    lean_ctx::test_env::set_var("CODEX_HOME", home.join(".codex"));
+
+    let configs = [
+        ("claude", home.join(".claude/settings.json")),
+        ("cursor", home.join(".cursor/hooks.json")),
+        ("codex", home.join(".codex/hooks.json")),
+    ];
+    let mut results = Vec::new();
+    for (agent, path) in &configs {
+        let install = |binary: &str| {
+            lean_ctx::test_env::set_var("LEAN_CTX_HOOK_BINARY", binary);
+            refresh_agent_hooks(agent, home);
+            lean_ctx::test_env::remove_var("LEAN_CTX_HOOK_BINARY");
+            lean_ctx::core::governor_hosts::load_json(path)
+        };
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let clean = install(&installed);
+
+        // The same file after each other build registered itself as well.
+        let mut grown = clean.clone();
+        for binary in &renamed {
+            let text = clean.to_string().replace(&installed, binary);
+            let other: serde_json::Value = serde_json::from_str(&text).unwrap();
+            for (event, entries) in other["hooks"].as_object().unwrap() {
+                let target = grown["hooks"][event].as_array_mut().unwrap();
+                target.extend(entries.as_array().unwrap().iter().cloned());
+            }
+        }
+        let foreign = ["seamit hook".to_string(), format!("{wrapper} hook observe")];
+        for events in grown["hooks"].as_object_mut().unwrap().values_mut() {
+            for command in &foreign {
+                events.as_array_mut().unwrap().push(if *agent == "cursor" {
+                    serde_json::json!({"command": command, "matcher": "Shell"})
+                } else {
+                    serde_json::json!({"matcher": "Bash", "hooks": [{"type": "command", "command": command}]})
+                });
+            }
+        }
+        std::fs::write(path, grown.to_string()).unwrap();
+        let healed = install(&installed);
+        let again = install(&installed);
+        results.push((*agent, clean, foreign, healed, again));
+    }
+    for (key, value) in saved {
+        match value {
+            Some(v) => lean_ctx::test_env::set_var(key, v),
+            None => lean_ctx::test_env::remove_var(key),
+        }
+    }
+
+    for (agent, clean, foreign, healed, again) in results {
+        let text = healed.to_string();
+        for binary in &renamed {
+            assert!(!text.contains(binary.as_str()), "{agent}: {text}");
+        }
+        assert_eq!(healed, again, "{agent}: a second refresh changes nothing");
+        let own = format!("{installed} hook ");
+        for (event, entries) in clean["hooks"].as_object().unwrap() {
+            let after = healed["hooks"][event].to_string();
+            assert_eq!(
+                after.matches(own.as_str()).count(),
+                entries.to_string().matches(own.as_str()).count(),
+                "{agent} {event}: one registration is left: {after}"
+            );
+            for command in &foreign {
+                assert!(after.contains(command.as_str()), "{agent} {event}: {after}");
+            }
+        }
+    }
+}

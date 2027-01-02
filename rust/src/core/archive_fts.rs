@@ -261,9 +261,37 @@ pub fn index_entry(archive_id: &str, tool: &str, command: &str, content: &str) {
     }
 }
 
-/// Enforces the on-disk size cap by deleting the oldest archive entries (by
-/// `created_at`) in batches until the DB is back under budget, then reclaims
-/// space with VACUUM. Operates on an already-locked connection.
+/// Bytes the database needs for its content: pages in use, without free pages
+/// and without the WAL, which can hold a second copy of the whole file (#2378).
+fn live_bytes(conn: &Connection) -> Option<u64> {
+    let pragma = |sql: &str| conn.query_row(sql, [], |row| row.get::<_, i64>(0)).ok();
+    let used = pragma("PRAGMA page_count")?.saturating_sub(pragma("PRAGMA freelist_count")?);
+    u64::try_from(used.saturating_mul(pragma("PRAGMA page_size")?)).ok()
+}
+
+/// Drops the FTS5 delete markers, which otherwise keep the space of removed
+/// entries until a merge happens to reach them (#2378).
+fn merge_deleted(conn: &Connection) -> bool {
+    conn.execute_batch("INSERT INTO archive_fts(archive_fts) VALUES('optimize');")
+        .is_ok()
+}
+
+/// Gives free pages and the WAL back to the file system. VACUUM writes the new
+/// file through the WAL, so the WAL is truncated after it as well.
+fn shrink_files(conn: &Connection) {
+    // Best-effort: skip if another process holds the WAL lock.
+    if conn
+        .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+        .is_ok()
+        && conn.execute_batch("VACUUM;").is_ok()
+    {
+        let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+    }
+}
+
+/// Enforces the on-disk size cap: first reclaims space that holds no entry,
+/// then deletes the oldest archive entries (by `created_at`) in batches until
+/// the content is back under budget. Operates on an already-locked connection.
 ///
 /// #1409: VACUUM and checkpoint are best-effort — if they fail with BUSY (another
 /// process holds the WAL), we skip them rather than blocking tool calls. The cap
@@ -274,7 +302,14 @@ fn enforce_cap_locked(conn: &Connection) {
     if db_size_bytes() <= cap {
         return;
     }
+    // Without the merge the size is overstated, and deleting would go too far.
+    if !merge_deleted(conn) {
+        return;
+    }
     for _ in 0..50 {
+        if live_bytes(conn).is_none_or(|live| live <= cap) {
+            break;
+        }
         let count: i64 = conn
             .query_row("SELECT COUNT(*) FROM archive_meta", [], |row| row.get(0))
             .unwrap_or(0);
@@ -315,17 +350,11 @@ fn enforce_cap_locked(conn: &Connection) {
         if deleted == 0 {
             break;
         }
-        // Best-effort reclamation: skip if another process holds the WAL lock.
-        if conn
-            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
-            .is_ok()
-        {
-            let _ = conn.execute_batch("VACUUM;");
-        }
-        if db_size_bytes() <= cap {
+        if !merge_deleted(conn) {
             break;
         }
     }
+    shrink_files(conn);
 }
 
 /// Public entry point to enforce the archive DB size cap on demand (e.g. from
@@ -580,6 +609,69 @@ pub mod tests {
             .flatten()
             .collect();
         assert_eq!(ids, vec!["t1"]);
+    }
+
+    /// #2378: delete markers and the WAL copy of VACUUM counted as content, so
+    /// going over the cap once emptied the whole archive.
+    #[test]
+    fn the_cap_removes_only_the_entries_that_do_not_fit() {
+        let _data = crate::core::data_dir::isolated_data_dir();
+        let previous = std::env::var_os("LEAN_CTX_ARCHIVE_DB_MAX_MB");
+        crate::test_env::set_var("LEAN_CTX_ARCHIVE_DB_MAX_MB", "1");
+        let conn = open_db().expect("should open");
+        let fill = |from: usize, to: usize| {
+            for n in from..to {
+                let id = format!("e{n:05}");
+                let text: String = (0..160)
+                    .map(|w| {
+                        blake3::hash(format!("{n}-{w}").as_bytes()).to_hex()[..24].to_string() + " "
+                    })
+                    .collect();
+                conn.execute(
+                    "INSERT INTO archive_meta (archive_id, tool, command, created_at) VALUES (?1, 'shell', 'c', ?1)",
+                    params![id],
+                )
+                .unwrap();
+                conn.execute(
+                    "INSERT INTO archive_fts (archive_id, tool, command, content) VALUES (?1, 'shell', 'c', ?2)",
+                    params![id, text],
+                )
+                .unwrap();
+            }
+        };
+        let count = || -> i64 {
+            conn.query_row("SELECT COUNT(*) FROM archive_meta", [], |row| row.get(0))
+                .unwrap()
+        };
+        let cap = max_db_bytes();
+
+        // Over the cap only through the WAL: nothing has to go.
+        fill(0, 60);
+        assert!(db_size_bytes() > cap && live_bytes(&conn).unwrap() < cap);
+        enforce_cap_locked(&conn);
+        let kept = count();
+        let small = db_size_bytes();
+
+        // Really over the cap: the oldest go, the newest stay.
+        fill(60, 400);
+        assert!(live_bytes(&conn).unwrap() > cap);
+        enforce_cap_locked(&conn);
+        let (left, size) = (count(), db_size_bytes());
+        let newest: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM archive_meta WHERE archive_id = 'e00399'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        match previous {
+            Some(value) => crate::test_env::set_var("LEAN_CTX_ARCHIVE_DB_MAX_MB", value),
+            None => crate::test_env::remove_var("LEAN_CTX_ARCHIVE_DB_MAX_MB"),
+        }
+        assert_eq!(kept, 60);
+        assert!(small <= cap, "{small}");
+        assert!(left > 50 && left < 400 && newest == 1, "{left} left");
+        assert!(size <= cap, "{size}");
     }
 
     /// AP05-G4: one index per installation served every project's archive

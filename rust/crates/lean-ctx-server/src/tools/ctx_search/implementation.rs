@@ -788,7 +788,7 @@ fn search_compiled_pattern(
             );
         }
         if budget_hit {
-            msg.push_str(&budget_note(files_covered));
+            msg.push_str(&budget_note(files_covered, files_in_scope));
         }
         return SearchOutcome::without_matches(msg)
             .withholding(skipped_boundary_files.len())
@@ -876,7 +876,7 @@ fn search_compiled_pattern(
     }
     if budget_hit {
         notes.push('\n');
-        notes.push_str(budget_note(files_covered).trim_start());
+        notes.push_str(budget_note(files_covered, files_in_scope).trim_start());
     }
     // #1625: the cap stopping the scan is the same class of event as the
     // deadline above, and it was silent. A caller auditing a codebase read
@@ -1063,10 +1063,10 @@ fn split_top_level_commas(raw: &str) -> Vec<&str> {
 /// Why a policy-protected search stopped early: every scanned original is
 /// charged to one byte budget per search (`LEAN_CTX_MAX_READ_BYTES`, at most the
 /// protected-content cap). The unscanned rest was not withheld by the policy.
-fn budget_note(files_covered: u32) -> String {
+fn budget_note(files_covered: u32, files_in_scope: usize) -> String {
     format!(
-        " (search stopped after {files_covered} files: the protected-content read budget of this \
-         search is spent; the remaining files were not scanned, not withheld — narrow with \
+        " (search stopped after {files_covered} of {files_in_scope} files: the \
+         protected-content read budget of this search is spent; the remaining files were not scanned, not withheld — narrow with \
          path= or include= for full coverage)"
     )
 }

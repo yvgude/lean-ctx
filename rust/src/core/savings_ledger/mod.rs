@@ -304,29 +304,17 @@ pub(crate) fn compression_band(removed_fraction: f64) -> &'static str {
     }
 }
 
-/// Best-effort append of one auditable savings event for a value-producing read.
-/// Skips zero-saving events (keeps the ledger meaningful and cheap) and never panics.
-pub fn record_read_event(
-    original_tokens: usize,
-    saved_tokens: usize,
-    quality_signal: Option<&str>,
-    efficiency_etpao: Option<u64>,
-) {
-    record_tool_event(
-        "ctx_read",
-        original_tokens,
-        original_tokens.saturating_sub(saved_tokens),
-        quality_signal,
-        efficiency_etpao,
-    );
-}
-
-/// Best-effort append of one auditable savings event for any non-read tool
-/// (GL #479 D2: shell, grep/search, …). Callers MUST pass the **measured**
+/// Best-effort append of one auditable savings event for a tool call (reads,
+/// GL #479 D2: shell, grep/search, …). Callers MUST pass the **measured**
 /// baseline — the raw tokens the uncompressed output would have cost — never a
 /// counterfactual estimate (e.g. the search 2.5x factor stays out of here, so
-/// `lean-ctx ledger verify` only ever attests measured numbers). Skips events
-/// where compression saved nothing and never panics.
+/// `lean-ctx ledger verify` only ever attests measured numbers). For a request that
+/// names lines, the baseline is those raw lines, not the file around them.
+///
+/// A call that delivered more than its baseline is recorded as extra consumption:
+/// `actual_tokens > baseline_tokens`, `saved_tokens` 0 and a negative `saved_usd`.
+/// Skips calls that changed nothing and calls without a known baseline (0). Never
+/// panics.
 pub fn record_tool_event(
     tool: &str,
     baseline_tokens: usize,
@@ -334,8 +322,7 @@ pub fn record_tool_event(
     quality_signal: Option<&str>,
     efficiency_etpao: Option<u64>,
 ) {
-    let saved = baseline_tokens.saturating_sub(actual_tokens);
-    if saved == 0 || !enabled() {
+    if baseline_tokens == 0 || baseline_tokens == actual_tokens || !enabled() {
         return;
     }
     let Some(path) = store::default_path() else {
@@ -348,8 +335,9 @@ pub fn record_tool_event(
     );
     event.baseline_tokens = baseline_tokens as u64;
     event.actual_tokens = actual_tokens as u64;
-    event.saved_tokens = saved as u64;
-    event.saved_usd = saved as f64 / 1_000_000.0 * event.unit_price_per_m_usd;
+    event.saved_tokens = baseline_tokens.saturating_sub(actual_tokens) as u64;
+    event.saved_usd =
+        (baseline_tokens as f64 - actual_tokens as f64) / 1_000_000.0 * event.unit_price_per_m_usd;
     event.confidence = Some(1.0);
     event.quality_signal = quality_signal
         .map(str::to_owned)
@@ -397,8 +385,7 @@ pub fn record_tool_event_with_stream(
     actual_tokens: usize,
     is_first_inject: bool,
 ) {
-    let saved = baseline_tokens.saturating_sub(actual_tokens);
-    if saved == 0 || !enabled() {
+    if baseline_tokens == 0 || baseline_tokens == actual_tokens || !enabled() {
         return;
     }
     let Some(path) = store::default_path() else {
@@ -412,8 +399,9 @@ pub fn record_tool_event_with_stream(
     );
     event.baseline_tokens = baseline_tokens as u64;
     event.actual_tokens = actual_tokens as u64;
-    event.saved_tokens = saved as u64;
-    event.saved_usd = saved as f64 / 1_000_000.0 * event.unit_price_per_m_usd;
+    event.saved_tokens = baseline_tokens.saturating_sub(actual_tokens) as u64;
+    event.saved_usd =
+        (baseline_tokens as f64 - actual_tokens as f64) / 1_000_000.0 * event.unit_price_per_m_usd;
     event.confidence = Some(1.0);
     event.is_first_inject = Some(is_first_inject);
     event.cache_read_per_m_usd = Some(quote.cost.cache_read_per_m);
@@ -421,8 +409,9 @@ pub fn record_tool_event_with_stream(
     append_with_unified(&path, event, None);
 }
 
-/// Best-effort append of a *caching* savings event: provider prompt-cache reads billed
-/// below the input rate. `discount_usd` must be the measured price difference
+/// Best-effort append of a *caching* event: provider prompt-cache reads billed below
+/// the input rate. The discount is the provider's, not a lean-ctx saving; summaries
+/// report it as `provider_cache_discount_usd` and keep it out of the saved USD. `discount_usd` must be the measured price difference
 /// (input rate − cache-read rate) × cache-read tokens for the serving model.
 /// `project_key` is the project of the request (the folder its agent named);
 /// without one the event carries the recording process's folder.
@@ -727,14 +716,27 @@ mod tests {
         assert_eq!(unified.efficiency_etpao, Some(800));
     }
 
-    /// GL #479 D2: tool events must never panic and must skip the degenerate
-    /// cases (no saving / inverted inputs) so the ledger only carries value.
+    /// A call that delivered more than its baseline is extra consumption, not a
+    /// zero; calls that changed nothing or have no baseline write no event.
     #[test]
-    fn record_tool_event_skips_zero_and_inverted_savings() {
-        // actual >= baseline → saved == 0 → no-op (must not panic or write).
+    fn record_tool_event_books_extra_consumption() {
+        let _data = crate::core::data_dir::isolated_data_dir();
         record_tool_event("cli_shell", 100, 100, None, None);
-        record_tool_event("ctx_search", 50, 80, None, None);
         record_tool_event("cli_shell", 0, 0, None, None);
+        record_tool_event("ctx_read", 0, 80, None, None);
+        record_tool_event("ctx_read", 140, 190, None, None);
+
+        let path = store::default_path().expect("ledger path");
+        let events = store::load(&path);
+        assert_eq!(events.len(), 1, "only the measured difference is an event");
+        let ev = &events[0];
+        assert_eq!(
+            (ev.baseline_tokens, ev.actual_tokens, ev.saved_tokens),
+            (140, 190, 0)
+        );
+        let usd = -50.0 / 1_000_000.0 * ev.unit_price_per_m_usd;
+        assert!(usd < 0.0 && (ev.saved_usd - usd).abs() < 1e-12);
+        assert!(store::verify(&path).valid);
     }
 
     /// GL #479 D2 wiring proof: a measured shell/search saving lands in the

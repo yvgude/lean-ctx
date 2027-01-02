@@ -37,12 +37,16 @@ fn ensure_pretooluse_hook(
                     || is_own_hook_command(c, CURSOR_PRE_ACTIONS)
             })
     };
-    if let Some(existing) = pre.iter_mut().find(|v| {
+    let is_ours = |v: &serde_json::Value| {
         v.get("matcher")
             .and_then(|m| m.as_str())
             .is_some_and(|m| matcher_variants.contains(&m))
             && is_own(v)
-    }) {
+    };
+    // One entry per matcher: a second one is another build's registration.
+    let mut kept = false;
+    pre.retain(|v| !is_ours(v) || !std::mem::replace(&mut kept, true));
+    if let Some(existing) = pre.iter_mut().find(|v| is_ours(v)) {
         if let Some(obj) = existing.as_object_mut() {
             obj.insert(
                 "matcher".to_string(),
@@ -81,6 +85,16 @@ fn ensure_observe_hook(
             .and_then(|c| c.as_str())
             .is_some_and(crate::hooks::is_split_hook_command)
     });
+    // Several LeanCTX observers on one event are registrations of other builds.
+    let is_own = |e: &serde_json::Value| {
+        e.get("command")
+            .and_then(|c| c.as_str())
+            .is_some_and(|c| is_own_hook_command(c, &["hook observe"]))
+    };
+    if entries.iter().filter(|e| is_own(e)).count() > 1 {
+        entries.retain(|e| !is_own(e));
+        entries.push(serde_json::json!({ "command": observe_cmd }));
+    }
     let already = entries.iter().any(|e| {
         e.get("command")
             .and_then(|c| c.as_str())

@@ -23,6 +23,8 @@ const PROVE_TIMEOUT_MS = 120_000
 // After a failed or timed-out proof the clock waits twice as long each time, up to an hour (#2240).
 const PROVE_BACKOFF_MAX_MS = 60 * 60_000
 const FRAME_MS = 70
+// The clock while Claude works and nothing travels or counts: the spinner turns, little else.
+const WAIT_FRAME_MS = 500
 const COUNT_EASE = 0.16
 const TURN_OVERLAY_MS = 6_500
 const MILESTONE_OVERLAY_MS = 8_000
@@ -54,6 +56,9 @@ const board = atom({ plugin: 'lean-ctx', key: 'gateway' } as const, {
   celebrated: [],
 } as Board)
 const frame = atom({ plugin: 'lean-ctx', key: 'clock' } as const, { tick: 0 } as Frame)
+// Counts `/cockpit pulse|cards on|off`. What those switches hide reads this
+// instead of the clock, so it returns at once and costs nothing until then.
+const switches = atom({ plugin: 'lean-ctx', key: 'switches' } as const, { n: 0 } as { n: number })
 
 // ── LeanCTX brand: leanctx.com premium-tokens.css (dark theme) ─────────────
 const CANVAS = 0x111626
@@ -503,7 +508,7 @@ let cwd: string | undefined
 let refreshing = false
 let refreshAgain = false
 let pendingRefresh: { cancel: () => void } | undefined
-let frames: { cancel: () => void } | undefined
+let frames: { cancel: () => void; ms: number } | undefined
 let isWorking = false
 let overlayUntil = 0
 let packetsUntil = 0
@@ -653,14 +658,17 @@ async function refresh($: EngineInterface) {
         overlay: celebration ?? x.overlay,
       }
     })
-    if (shown < 0) shown = 0
-    target = snap.tokensSaved
+    // Only the sidebar shows the counting figure; it starts it with its first drawing.
+    if (paneDrawn) {
+      if (shown < 0) shown = 0
+      target = snap.tokensSaved
+    }
     if (celebration && cardsEnabled) {
       overlayUntil = at + MILESTONE_OVERLAY_MS
       const title = celebration.kind === 'milestone' ? celebration.title : ''
       $.ui.toast(`★ LeanCTX · ${title.toLowerCase()}`, { timeoutMs: 6000 })
     }
-    if (celebration || shown !== target) startFrames($)
+    if (celebration || isFigureMoving()) startFrames($)
   } catch {
     // the cockpit is cosmetic; lean-ctx's status line still carries the numbers
   } finally {
@@ -826,22 +834,36 @@ async function observeRow($: EngineInterface, row: Rec) {
   if (ended.size > 0) scheduleRefresh($)
 }
 
-// One frame clock for every effect; it runs only while something moves.
+function isFigureMoving() {
+  return shown >= 0 && shown !== target
+}
+
+// Whether something travels, counts or sparkles right now.
+function isMoving(now: number) {
+  return proving || isFigureMoving() || now <= overlayUntil || now <= packetsUntil
+}
+
+// One frame clock for every effect; it runs only while something moves, and
+// slowly while Claude works without that (#2379).
 function startFrames($: EngineInterface) {
-  if (frames) return
-  frames = $.clock.every(FRAME_MS, () => {
-    if (shown >= 0 && shown !== target) {
+  const ms = isMoving(Date.now()) ? FRAME_MS : WAIT_FRAME_MS
+  if (frames?.ms === ms) return
+  frames?.cancel()
+  const timer = $.clock.every(ms, () => {
+    if (isFigureMoving()) {
       const gap = target - shown
       const step = Math.sign(gap) * Math.max(1, Math.abs(gap) * COUNT_EASE)
       shown = Math.abs(step) >= Math.abs(gap) ? target : Math.round(shown + step)
     }
-    const now = Date.now()
-    if (!isWorking && !proving && shown === target && now > overlayUntil && now > packetsUntil) {
+    if (!isWorking && !isMoving(Date.now())) {
       frames?.cancel()
       frames = undefined
+    } else {
+      startFrames($)
     }
     void update($, frame, f => ({ tick: (f?.tick ?? 0) + 1 })).catch(() => {})
   })
+  frames = { cancel: () => timer.cancel(), ms }
 }
 
 // Whether the sidebar opens with a session: the `cockpit_panel` option, then
@@ -913,6 +935,7 @@ async function runSurfaceCommand($: EngineInterface, surface: 'pulse' | 'cards',
   if (surface === 'pulse') pulseEnabled = on
   else cardsEnabled = on
   // Redraw now, so a card or band on show goes away (or a hidden one returns).
+  await update($, switches, s => ({ n: (s?.n ?? 0) + 1 }))
   startFrames($)
   const kept = await persistChoice($, option, on)
   const state = on ? 'on' : 'off'
@@ -1112,13 +1135,18 @@ export function registerCockpit(
   // ── above the prompt: the handoff line while working; a card when a turn ends or a milestone falls
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (e.props.hasSurvey || e.surface !== 'terminal') return next(e)
-    // Read the frame before any early return: a hidden band stays subscribed,
-    // so `/cockpit pulse|cards on` shows it again at once.
-    const f = await read($, frame)
+    // Read before any early return: `/cockpit pulse|cards on` shows a hidden
+    // band again at once. Only a band on show follows the clock.
+    await read($, switches)
     const b = await readBoard($)
-    const tick = f?.tick ?? 0
     const now = Date.now()
     const o = b.overlay
+    const isCard =
+      cardsEnabled &&
+      ((o?.kind === 'milestone' && now - o.at < MILESTONE_OVERLAY_MS) ||
+        (o?.kind === 'turn' && now - o.at < TURN_OVERLAY_MS && !b.isWorking))
+    if (!isCard && !(pulseEnabled && b.isWorking)) return next(e)
+    const tick = (await read($, frame))?.tick ?? 0
     const ui = $.ui.resolve(e)
     const { Box, Text, Raster } = ui
     const cols = Math.max(24, e.props.bodyColumns)
@@ -1204,8 +1232,8 @@ export function registerCockpit(
   // ── the "done in" row: keep the engine's words, add what passed the gateway that turn
   on('ui.render', { component: 'TurnDuration' }, async ($, e, next) => {
     if (e.surface !== 'terminal') return next(e)
-    // Subscribed to the frame either way, so `/cockpit cards on` redraws it.
-    await read($, frame)
+    // Nothing here moves; `/cockpit cards on|off` redraws it.
+    await read($, switches)
     if (!cardsEnabled) return next(e)
     const b = await readBoard($)
     const turn = b.turns.find(t => Math.abs(t.durationMs - e.props.durationMs) < 1_000)
@@ -1269,7 +1297,7 @@ export function registerCockpit(
     const pulse = (Math.sin(tick * 0.4) + 1) / 2
     const fg = hex(FOREGROUND)
     const sec = hex(SECONDARY)
-    if (shown !== target) startFrames($)
+    if (isFigureMoving()) startFrames($)
 
     // ── CLAUDE SAW: sources, how deep, through the gateway or direct
     const counts = Object.fromEntries(DEPTHS.map(d => [d, sources.filter(x => x.depth === d).length])) as Record<Depth, number>

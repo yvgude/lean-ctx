@@ -51,6 +51,7 @@
 //! decision; past it the hook prints nothing and the host keeps the native
 //! output. The installer additionally sets an explicit 5 s host timeout.
 
+mod account;
 mod bash;
 mod diagnostics;
 mod enforce;
@@ -65,6 +66,7 @@ use std::time::Duration;
 
 use super::read_dedup;
 
+pub use account::handle_govern_account;
 #[cfg(test)]
 pub(crate) use enforce::enforce_decision;
 pub use enforce::handle_rewrite_enforce;
@@ -213,6 +215,9 @@ pub(crate) struct Decision {
     /// an applied content rule (R2, R4, R5); [`repl`] replays it into a Code
     /// Mode REPL result.
     view: Option<String>,
+    /// The texts whose tokens the receipt still lacks: its rule decided on
+    /// bytes, and [`account`] counts them once the host has its answer.
+    uncounted: Option<account::Texts>,
 }
 
 impl Decision {
@@ -259,6 +264,44 @@ impl Decision {
             read_stats: None,
             hook_session: None,
             view: None,
+            uncounted: None,
+        }
+    }
+
+    /// A decision made on bytes: the receipt's token counts stay zero until
+    /// [`Self::count`] fills them in, after the answer has been delivered.
+    fn uncounted(
+        mode: RuleMode,
+        output: String,
+        rule_id: &'static str,
+        native: &str,
+        delivered: &str,
+        session_id: &str,
+    ) -> Self {
+        let mut decision = Self::from_rule(mode, output, rule_id, 0, 0, session_id);
+        decision.uncounted = Some(account::Texts {
+            native: native.to_owned(),
+            delivered: delivered.to_owned(),
+        });
+        decision
+    }
+
+    /// Fill in the exact token counts of an [`Self::uncounted`] decision.
+    fn count(&mut self) {
+        if let (Some(texts), Some(receipt)) = (self.uncounted.take(), self.receipt.as_mut()) {
+            receipt.baseline_tokens = lean_ctx::core::tokens::count_tokens(&texts.native);
+            receipt.actual_tokens = lean_ctx::core::tokens::count_tokens(&texts.delivered);
+        }
+    }
+
+    /// Book the delivered decision: savings counters and the ledger receipt.
+    fn book(&self) {
+        if let Some((key, native, delivered)) = self.applied_stats() {
+            lean_ctx::core::stats::record(&key, native, delivered);
+            lean_ctx::core::stats::flush();
+        }
+        if let Some(receipt) = &self.receipt {
+            receipt.record();
         }
     }
 
@@ -282,7 +325,7 @@ pub fn handle_govern() {
             .map(|input| decide(&input, &policy))
             .unwrap_or_default()
     });
-    let Some(decision) = decision else {
+    let Some(mut decision) = decision else {
         return;
     };
     if !decision.output.is_empty() {
@@ -299,12 +342,11 @@ pub fn handle_govern() {
     if let Some(hit) = &decision.read_stats {
         hit.record_stats();
     }
-    if let Some((key, native, delivered)) = decision.applied_stats() {
-        lean_ctx::core::stats::record(&key, native, delivered);
-        lean_ctx::core::stats::flush();
-    }
-    if let Some(receipt) = &decision.receipt {
-        receipt.record();
+    // The host waits for this process, so counting tokens happens in another
+    // one; only when that cannot start is the wait taken here.
+    if decision.uncounted.is_none() || !account::hand_over(&decision) {
+        decision.count();
+        decision.book();
     }
     if let Some(session) = &decision.hook_session {
         lean_ctx::core::telemetry_features::record_hook_call(session);

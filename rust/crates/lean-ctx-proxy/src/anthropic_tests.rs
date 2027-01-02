@@ -1303,7 +1303,7 @@ fn tool_search_fields_survive_rewrites() {
 /// the shell compressors would otherwise shorten.
 fn filtered_grep_output() -> String {
     (1..=300)
-        .map(|i| format!("build.log:{i}:[info] processed item {i:04} ok"))
+        .map(|i| format!("[info] processed item {i:04} ok"))
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -1335,7 +1335,7 @@ fn a_bash_grep_result_keeps_its_filtered_output_whole() {
             .to_string()
     };
 
-    let filtered = result(serde_json::json!({"command": "grep -n 'processed' build.log"}));
+    let filtered = result(serde_json::json!({"command": "grep 'processed' build.log"}));
     assert_eq!(filtered, output, "the grep tool_use keeps its result whole");
     let unfiltered = result(serde_json::json!({"command": "make build"}));
     assert_ne!(

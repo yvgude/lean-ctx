@@ -152,6 +152,7 @@ mod shape_route_tests;
 pub mod shape_xlat;
 #[cfg(feature = "http-server")]
 pub(crate) mod shaping_hook;
+mod source_output;
 #[cfg(feature = "http-server")]
 pub mod sse_keepalive;
 #[cfg(all(test, feature = "http-server"))]

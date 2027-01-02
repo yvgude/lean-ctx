@@ -128,7 +128,13 @@ mod tests {
     use super::*;
     use crate::core::memory_policy::MemoryPolicy;
 
-    fn knowledge_with_facts() -> (tempfile::TempDir, ProjectKnowledge) {
+    /// Keeps the isolated data dir and the project root alive. The isolation
+    /// holds the env lock: without it a parallel test that switches the process
+    /// to governed mode withholds these facts.
+    type Fixture = (crate::core::data_dir::IsolatedDataDir, tempfile::TempDir);
+
+    fn knowledge_with_facts() -> (Fixture, ProjectKnowledge) {
+        let data = crate::core::data_dir::isolated_data_dir();
         let policy = MemoryPolicy::default();
         let k_root = tempfile::tempdir().unwrap();
         let mut k = ProjectKnowledge::new(k_root.path().to_str().unwrap());
@@ -149,7 +155,7 @@ mod tests {
             &policy,
         );
         k.remember("deploy", "host", "AWS eu-central-1", "s1", 0.8, &policy);
-        (k_root, k)
+        ((data, k_root), k)
     }
 
     #[test]

@@ -39,8 +39,9 @@ pub(crate) fn render_wrapped(period: &str, compact: bool) -> String {
 }
 
 /// The headline economics line. Without an observed provider turn the bill side
-/// is invisible, so the line shows the gross figure as what it is — a local
-/// estimate on observed tool output — and says the bill impact is unknown.
+/// is invisible, so the line shows the figure as what it is — a local estimate
+/// on observed tool output at cache rates, net of overhead and bounce (the same
+/// computation as the stream table) — and says the bill impact is unknown.
 fn gain_line(
     s: &lean_ctx::core::gain::GainSummary,
     avoided: &str,
@@ -51,7 +52,7 @@ fn gain_line(
         format!("Gain: {avoided} est. net avoided  | tool spend {spend}  | ROI {roi}")
     } else {
         format!(
-            "Gain: {avoided} gross on observed tool output (local estimate)  | provider bill impact: unknown — proxy not in request path  | ROI n/a"
+            "Gain: {avoided} est. net on observed tool output at cache rates (local estimate)  | provider bill impact: unknown — proxy not in request path  | ROI n/a"
         )
     }
 }

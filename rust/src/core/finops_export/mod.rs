@@ -110,7 +110,10 @@ fn aggregate_events(
         row.tokens_actual += ev.actual_tokens;
         row.tokens_saved += net_saved;
         row.cost_usd += ev.actual_tokens as f64 / 1_000_000.0 * ev.unit_price_per_m_usd;
-        row.savings_usd += ev.saved_usd;
+        // The provider's prompt-cache discount is not a lean-ctx saving.
+        if ev.mechanism != crate::core::savings_ledger::MECHANISM_CACHING {
+            row.savings_usd += ev.saved_usd;
+        }
     }
 
     map.into_values().collect()
@@ -198,6 +201,10 @@ mod tests {
             event("2026-06-02T08:00:00+00:00", "proj_a", "claude", 50, 50),
             event("2026-06-01T08:00:00+00:00", "proj_b", "gpt", 10, 90),
         ];
+        let mut provider_discount = event("2026-06-01T10:00:00+00:00", "proj_a", "claude", 0, 0);
+        provider_discount.mechanism = crate::core::savings_ledger::MECHANISM_CACHING.into();
+        provider_discount.saved_usd = 9.0;
+        let events = [events, vec![provider_discount]].concat();
         let rows = aggregate_events(&events, &DateRange::default());
         assert_eq!(rows.len(), 3, "day×project×model groups");
 

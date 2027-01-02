@@ -147,6 +147,15 @@ fn find_substituted_case(input: &str) -> Option<usize> {
                 if depth > 1 && frame.at_command_start && is_shell_word_at(input, i, "case") {
                     return Some(i);
                 }
+                // `for f in a; do case $f in …`: a command follows the keyword.
+                if frame.at_command_start
+                    && let Some(keyword) = super::compound::BODY_INTRO_KEYWORDS
+                        .iter()
+                        .find(|keyword| is_shell_word_at(input, i, keyword))
+                {
+                    i += keyword.len();
+                    continue;
+                }
                 frame.at_command_start = false;
             }
         }
@@ -160,6 +169,7 @@ fn find_substituted_case(input: &str) -> Option<usize> {
 pub fn parse_case_construct(input: &str) -> Result<(String, usize), ShellError> {
     let in_start = find_shell_word(input, "in", 4)
         .ok_or_else(|| case_parse_error(input, "missing `in` after the case expression"))?;
+    refuse_case_in_label(input, &input[4..in_start])?;
     let mut cursor = in_start + 2;
     let mut bodies = Vec::new();
     let end = loop {
@@ -179,6 +189,7 @@ pub fn parse_case_construct(input: &str) -> Result<(String, usize), ShellError> 
         if contains_double_semicolon(&input[cursor..pattern_end]) {
             return Err(case_parse_error(input, "`;;` inside a case pattern"));
         }
+        refuse_case_in_label(input, &input[cursor..pattern_end])?;
         let body_start = pattern_end + 1;
         match find_case_arm_end(input, body_start) {
             Some(CaseArmEnd::Terminator { body_end, next }) => {
@@ -214,6 +225,25 @@ pub fn parse_case_construct(input: &str) -> Result<(String, usize), ShellError> 
         replacement.push_str(body.trim());
     }
     Ok((replacement, end))
+}
+
+/// The word and the patterns of a `case` are dropped from the rewritten text.
+/// A substitution in them that holds a further `case` is refused: the `)` of its
+/// patterns ends the substitution early for every later scan, so zsh's
+/// ``n=`case a in "$(case a { a) cmd;; })") …`` ran `cmd` unchecked.
+fn refuse_case_in_label(input: &str, label: &str) -> Result<(), ShellError> {
+    let substitutes = label.contains("$(") || label.contains('`');
+    if substitutes
+        && label
+            .match_indices("case")
+            .any(|(at, _)| is_shell_word_at(label, at, "case"))
+    {
+        return Err(case_parse_error(
+            input,
+            "a `case` inside the word or a pattern of another `case`",
+        ));
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Copy)]

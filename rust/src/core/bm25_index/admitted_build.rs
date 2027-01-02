@@ -4,6 +4,7 @@
 //! order under the view's budgets. Split out of `bm25_index/mod.rs`.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use super::chunking::{extract_admitted_chunks, looks_minified};
 use super::walk::admitted_scoped_source_paths;
@@ -113,7 +114,7 @@ impl BM25Index {
         subdir: Option<&str>,
         in_scope: &dyn Fn(&str) -> bool,
         admit: impl FnMut(&str) -> Result<Option<String>, String>,
-    ) -> Result<Self, String> {
+    ) -> Result<Arc<Self>, String> {
         let rules = CorpusRules::load();
         Self::build_scoped_from_admitted_sources(root, &rules, subdir, in_scope, admit)
     }
@@ -124,7 +125,7 @@ impl BM25Index {
         subdir: Option<&str>,
         in_scope: &dyn Fn(&str) -> bool,
         mut admit: impl FnMut(&str) -> Result<Option<String>, String>,
-    ) -> Result<Self, String> {
+    ) -> Result<Arc<Self>, String> {
         if !is_safe_bm25_root(root) {
             return Err("source root is not safe to scan".into());
         }
@@ -182,6 +183,7 @@ impl BM25Index {
             index.fold_admitted_batch(batch, &mut chunk_bytes, &mut chunk_count)?;
         }
         index.finalize();
+        let index = Arc::new(index);
         if let Some(key) = key {
             super::view_cache::put(key, &index);
         }
@@ -333,5 +335,37 @@ mod tests {
             || false,
         );
         assert_eq!(seen.get(), 2100);
+    }
+
+    /// A project beyond the former 8 MiB limit was chunked again on every
+    /// search. Its view is shared while the admitted texts are the same, and
+    /// never once a source changed or is refused.
+    #[test]
+    fn a_large_corpus_is_chunked_once_while_its_admitted_texts_are_the_same() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let line = "plain words that fill one line of a large documentation page\n";
+        for page in 0..6 {
+            let text = format!("# Page {page}\n\n{}", line.repeat(1_600_000 / line.len()));
+            std::fs::write(root.join(format!("page-{page}.md")), text).unwrap();
+        }
+        let build = |refused: &str| {
+            BM25Index::build_from_admitted_sources(&root, None, &|_| true, |path| {
+                Ok((path != refused).then(|| std::fs::read_to_string(root.join(path)).unwrap()))
+            })
+            .unwrap()
+        };
+        let first = build("");
+        assert!(first.doc_count > 0);
+        assert!(Arc::ptr_eq(&first, &build("")), "chunked again");
+        let narrowed = build("page-3.md");
+        assert!(narrowed.chunks.iter().all(|c| c.file_path != "page-3.md"));
+        std::fs::write(root.join("page-1.md"), "# Page 1\n\nqqedited\n").unwrap();
+        assert!(
+            build("")
+                .chunks
+                .iter()
+                .any(|c| c.content.contains("qqedited"))
+        );
     }
 }

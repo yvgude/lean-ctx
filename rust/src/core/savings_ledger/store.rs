@@ -13,8 +13,8 @@ use std::path::{Path, PathBuf};
 use fs2::FileExt;
 
 use super::event::{
-    CustomerApproval, EvidenceClass, MeasurementMethod, SavingsEvent, SettlementStatus,
-    compute_hash,
+    CustomerApproval, EvidenceClass, MECHANISM_CACHING, MeasurementMethod, SavingsEvent,
+    SettlementStatus, compute_hash,
 };
 
 pub const GENESIS: &str = "genesis";
@@ -252,12 +252,22 @@ pub struct LedgerSummary {
     pub total_events: usize,
     /// Gross saved tokens (read events only; bounce events do not inflate this).
     pub saved_tokens: u64,
-    /// Net USD: read savings minus bounce events (which carry negative `saved_usd`).
+    /// Net USD of what lean-ctx did: savings minus bounce and extra-consumption events
+    /// (both carry negative `saved_usd`). The provider's prompt-cache discount is not
+    /// in here, see `provider_cache_discount_usd`.
     pub saved_usd: f64,
+    /// Provider prompt-cache discount (`caching` events). The provider grants it with
+    /// or without lean-ctx, so it is reported beside the savings and never added.
+    pub provider_cache_discount_usd: f64,
     /// Tokens later wasted by a compressed->full re-read (sum of `bounce_adjustment`).
     pub bounce_tokens: u64,
     /// Number of recorded bounce events.
     pub bounce_events: usize,
+    /// Tokens lean-ctx delivered beyond the baseline (framing that outweighed the
+    /// compression): the sum of `actual - baseline` over events where actual is larger.
+    pub extra_tokens: u64,
+    /// Number of events that consumed more than their baseline.
+    pub extra_events: usize,
     /// Distinct tokenizers that produced the recorded counts (usually just `o200k_base`).
     pub tokenizers: Vec<String>,
     /// (model_id, saved_tokens, saved_usd), descending by tokens.
@@ -267,7 +277,8 @@ pub struct LedgerSummary {
     /// (tool, saved_tokens), descending by tokens.
     pub by_tool: Vec<(String, u64)>,
     /// (mechanism, saved_tokens, saved_usd), descending by USD — the
-    /// attribution slice (enterprise#19): compression | routing | caching.
+    /// attribution slice (enterprise#19): compression | routing | caching. The caching
+    /// row is the provider discount and not part of `saved_usd`.
     pub by_mechanism: Vec<(String, u64, f64)>,
     /// G8 Token-Stream USD Attribution (#1191): (stream_name, saved_tokens, saved_usd).
     /// Streams: "first_inject" (cache_write rate) and "re_read" (cache_read rate).
@@ -275,9 +286,11 @@ pub struct LedgerSummary {
 }
 
 impl LedgerSummary {
-    /// Net saved tokens = gross savings minus bounce.
+    /// Net saved tokens = gross savings minus bounce and extra consumption.
     pub fn net_saved_tokens(&self) -> u64 {
-        self.saved_tokens.saturating_sub(self.bounce_tokens)
+        self.saved_tokens
+            .saturating_sub(self.bounce_tokens)
+            .saturating_sub(self.extra_tokens)
     }
 }
 
@@ -311,7 +324,7 @@ pub fn daily_bounce_trend(path: &Path, days: u32) -> Vec<(String, u64, u64)> {
         let entry = by_day.entry(day).or_default();
         if ev.tool == "bounce" {
             entry.0 += 1;
-        } else if ev.tool == "ctx_read" {
+        } else if ev.tool == "ctx_read" && ev.saved_tokens > 0 {
             entry.1 += 1;
         }
     }
@@ -398,7 +411,16 @@ fn summarize_uncached(path: &Path, keep: impl Fn(&SavingsEvent) -> bool) -> Ledg
         }
         s.total_events += 1;
         s.saved_tokens = s.saved_tokens.saturating_add(ev.saved_tokens);
-        s.saved_usd += ev.saved_usd;
+        if ev.mechanism == MECHANISM_CACHING {
+            s.provider_cache_discount_usd += ev.saved_usd;
+        } else {
+            s.saved_usd += ev.saved_usd;
+        }
+        let extra = ev.extra_tokens();
+        if extra > 0 {
+            s.extra_tokens = s.extra_tokens.saturating_add(extra);
+            s.extra_events += 1;
+        }
         s.bounce_tokens = s.bounce_tokens.saturating_add(ev.bounce_adjustment);
         if ev.bounce_adjustment > 0 {
             s.bounce_events += 1;
@@ -416,8 +438,9 @@ fn summarize_uncached(path: &Path, keep: impl Fn(&SavingsEvent) -> bool) -> Ledg
             mech.1 += ev.saved_usd;
         }
 
-        // Breakdowns describe *savings* — bounce events (saved_tokens == 0, negative USD)
-        // are netted into the headline totals above but kept out of the slices below.
+        // Breakdowns describe *savings* — bounce and extra-consumption events
+        // (saved_tokens == 0, negative USD) are netted into the headline totals above
+        // but kept out of the slices below.
         if ev.saved_tokens > 0 {
             let m = by_model.entry(ev.model_id.clone()).or_default();
             m.0 = m.0.saturating_add(ev.saved_tokens);
@@ -941,8 +964,27 @@ mod tests {
         bounce.saved_usd = -0.00015;
         append(&p, bounce).unwrap();
 
+        // The provider's prompt-cache discount: its own row and field, not a saving.
+        let mut caching = sample(0);
+        caching.tool = "proxy_cache".into();
+        caching.mechanism = MECHANISM_CACHING.into();
+        caching.baseline_tokens = 1_000_000;
+        caching.actual_tokens = 1_000_000;
+        caching.saved_usd = 2.7;
+        append(&p, caching).unwrap();
+
         let s = summarize(&p);
-        assert_eq!(s.by_mechanism.len(), 2, "compression + routing rows");
+        assert!((s.provider_cache_discount_usd - 2.7).abs() < 1e-9);
+        assert!(
+            (s.saved_usd - (0.0015 + 0.048_75 - 0.00015)).abs() < 1e-9,
+            "the provider discount must not count as a lean-ctx saving: {}",
+            s.saved_usd
+        );
+        assert_eq!(
+            s.by_mechanism.len(),
+            3,
+            "compression + routing + caching rows"
+        );
         let routing = s
             .by_mechanism
             .iter()
@@ -983,14 +1025,21 @@ mod tests {
         let p = temp_path("bounce");
         append(&p, sample(1000)).unwrap();
         append(&p, bounce(200)).unwrap();
+        // 140 raw tokens requested, 190 delivered: 50 consumed on top.
+        let mut extra = sample(0);
+        extra.baseline_tokens = 140;
+        extra.actual_tokens = 190;
+        extra.saved_usd = -(50.0 / 1_000_000.0 * 3.0);
+        append(&p, extra).unwrap();
 
         let s = summarize(&p);
         assert_eq!(s.saved_tokens, 1000, "gross savings excludes bounce events");
         assert_eq!(s.bounce_tokens, 200);
         assert_eq!(s.bounce_events, 1);
-        assert_eq!(s.net_saved_tokens(), 800);
-        // 1000 saved - 200 wasted, both at $3/M.
-        assert!((s.saved_usd - 800.0 / 1_000_000.0 * 3.0).abs() < 1e-9);
+        assert_eq!((s.extra_tokens, s.extra_events), (50, 1));
+        assert_eq!(s.net_saved_tokens(), 750);
+        // 1000 saved - 200 wasted - 50 extra, all at $3/M.
+        assert!((s.saved_usd - 750.0 / 1_000_000.0 * 3.0).abs() < 1e-9);
         assert_eq!(s.tokenizers, vec!["o200k_base".to_string()]);
         assert!(verify(&p).valid, "chain stays valid across event kinds");
 

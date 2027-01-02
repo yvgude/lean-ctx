@@ -196,6 +196,22 @@ fn is_code_identifier(kw: &str) -> bool {
     has_lower && internal_upper
 }
 
+/// Keywords to match literally: the most specific identifier. A question in
+/// plain words has none and relies on the ranking; when that is missing, its
+/// longest words stand in, so the answer still names places to look.
+fn literal_seeds(ranked_keywords: &[String], ranking_missing: bool) -> Vec<&String> {
+    if let Some(primary) = ranked_keywords.iter().find(|kw| is_code_identifier(kw)) {
+        return vec![primary];
+    }
+    if !ranking_missing {
+        return Vec::new();
+    }
+    let mut words: Vec<&String> = ranked_keywords.iter().collect();
+    words.sort_by_key(|kw| std::cmp::Reverse(kw.chars().count()));
+    words.truncate(2);
+    words
+}
+
 /// Fetch the already-resident BM25 index for `project_root` without triggering a
 /// build. Returns `None` when nothing is cached yet (cold start).
 fn resident_index(
@@ -504,10 +520,12 @@ fn handle_in_view(task: &str, project_root: &str, crp_mode: CrpMode) -> (String,
     // 1. Fresh source admission precedes ranking under the same pinned view as
     //    the rest of this response, including in the bounded worker.
     out.push_str("\n## Ranked files (local BM25)\n");
-    {
+    let ranking_missing = {
         let _phase = lean_ctx::core::phase_timing::enter("ctx_compose: ranking");
-        out.push_str(&ranked_files_budgeted(task, project_root, crp_mode));
-    }
+        let ranked = ranked_files_budgeted(task, project_root, crp_mode);
+        out.push_str(&ranked);
+        ranked == deferred_ranking_note()
+    };
     if protected {
         // These legacy stores do not retain enough original-source provenance
         // to reauthorize derived records after a policy or rights change.
@@ -518,16 +536,14 @@ fn handle_in_view(task: &str, project_root: &str, crp_mode: CrpMode) -> (String,
     // 2. Exact match locations for the most specific identifier-shaped keyword.
     // Broad prose words and acronyms create repository-wide README/Dockerfile
     // noise. Within identifiers, the resident index ranks the rarest one first.
+    // Only an answer without its ranking falls back to plain words.
     let exact_phase = lean_ctx::core::phase_timing::enter("ctx_compose: exact matches");
     let ranked_keywords = if protected {
         keywords.clone()
     } else {
         order_by_specificity(&keywords, project_root)
     };
-    if let Some(primary) = ranked_keywords
-        .iter()
-        .find(|keyword| is_code_identifier(keyword))
-    {
+    for primary in literal_seeds(&ranked_keywords, ranking_missing) {
         out.push_str(&format!("\n## Exact matches: '{primary}'\n"));
         out.push_str(&exact_matches_section(
             primary,
@@ -829,6 +845,12 @@ mod tests {
 
         let prose = extract_keywords("Fix semantic ranking exact matches", 6);
         assert!(prose.iter().all(|keyword| !is_code_identifier(keyword)));
+
+        // With a ranking, prose stays unmatched; without one it is all there is.
+        assert!(literal_seeds(&prose, false).is_empty());
+        assert_eq!(literal_seeds(&prose, true), ["semantic", "ranking"]);
+        let named = extract_keywords("why does semantic ranking miss GetMaxCurrent", 6);
+        assert_eq!(literal_seeds(&named, true), ["GetMaxCurrent"]);
     }
 
     /// Regression: root-level docs that mention the identifier came first in

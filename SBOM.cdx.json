@@ -114,7 +114,7 @@
       "version": "10.0.0"
     },
     {
-      "bom-ref": "path+file://./rust/crates/lean-ctx-patterns#0.1.1",
+      "bom-ref": "path+file://./rust/crates/lean-ctx-patterns#0.1.2",
       "description": "Deterministic shell-output compression patterns and token counting for LeanCTX | OSS.",
       "externalReferences": [
         {
@@ -132,13 +132,13 @@
         }
       ],
       "name": "lean-ctx-patterns",
-      "purl": "pkg:cargo/lean-ctx-patterns@0.1.1?download_url=file://crates/lean-ctx-patterns",
+      "purl": "pkg:cargo/lean-ctx-patterns@0.1.2?download_url=file://crates/lean-ctx-patterns",
       "scope": "required",
       "type": "library",
-      "version": "0.1.1"
+      "version": "0.1.2"
     },
     {
-      "bom-ref": "path+file://./rust/crates/lean-ctx-protocol#0.10.4",
+      "bom-ref": "path+file://./rust/crates/lean-ctx-protocol#0.10.5",
       "description": "Open wire contracts for lean-ctx: events, observations, assignments, evidence gaps.",
       "externalReferences": [
         {
@@ -152,10 +152,10 @@
         }
       ],
       "name": "lean-ctx-protocol",
-      "purl": "pkg:cargo/lean-ctx-protocol@0.10.4?download_url=file://crates/lean-ctx-protocol",
+      "purl": "pkg:cargo/lean-ctx-protocol@0.10.5?download_url=file://crates/lean-ctx-protocol",
       "scope": "required",
       "type": "library",
-      "version": "0.10.4"
+      "version": "0.10.5"
     },
     {
       "bom-ref": "path+file://./rust/crates/lean-ctx-syntax#0.1.2",
@@ -16977,8 +16977,8 @@
         "path+file://./rust/crates/lean-ctx-doc#0.2.2",
         "path+file://./rust/crates/lean-ctx-fs#0.2.3",
         "path+file://./rust/crates/lean-ctx-ocla#10.0.0",
-        "path+file://./rust/crates/lean-ctx-patterns#0.1.1",
-        "path+file://./rust/crates/lean-ctx-protocol#0.10.4",
+        "path+file://./rust/crates/lean-ctx-patterns#0.1.2",
+        "path+file://./rust/crates/lean-ctx-protocol#0.10.5",
         "path+file://./rust/crates/lean-ctx-syntax#0.1.2",
         "path+file://./rust/crates/lean-ctx-time#0.1.0",
         "path+file://./rust/crates/lean-ctx-workgraph#0.6.0",
@@ -17038,7 +17038,7 @@
         "registry+https://github.com/rust-lang/crates.io-index#zip@9.0.5",
         "registry+https://github.com/rust-lang/crates.io-index#zstd@0.14.3"
       ],
-      "ref": "path+file://./rust#lean-ctx-engine@3.12.32"
+      "ref": "path+file://./rust#lean-ctx-engine@3.12.33"
     },
     {
       "dependsOn": [
@@ -17051,7 +17051,7 @@
     },
     {
       "dependsOn": [
-        "path+file://./rust/crates/lean-ctx-patterns#0.1.1",
+        "path+file://./rust/crates/lean-ctx-patterns#0.1.2",
         "registry+https://github.com/rust-lang/crates.io-index#regex@1.13.1",
         "registry+https://github.com/rust-lang/crates.io-index#serde_json@1.0.157",
         "registry+https://github.com/rust-lang/crates.io-index#similar@3.1.2",
@@ -17088,7 +17088,7 @@
         "registry+https://github.com/rust-lang/crates.io-index#blake3@1.8.6",
         "registry+https://github.com/rust-lang/crates.io-index#ed25519-dalek@2.2.0",
         "registry+https://github.com/rust-lang/crates.io-index#getrandom@0.4.3",
-        "path+file://./rust/crates/lean-ctx-protocol#0.10.4",
+        "path+file://./rust/crates/lean-ctx-protocol#0.10.5",
         "registry+https://github.com/rust-lang/crates.io-index#semver@1.0.28",
         "registry+https://github.com/rust-lang/crates.io-index#serde@1.0.230",
         "registry+https://github.com/rust-lang/crates.io-index#serde_json@1.0.157",
@@ -17107,7 +17107,7 @@
         "registry+https://github.com/rust-lang/crates.io-index#tiktoken-rs@0.12.0",
         "registry+https://github.com/rust-lang/crates.io-index#tracing@0.1.44"
       ],
-      "ref": "path+file://./rust/crates/lean-ctx-patterns#0.1.1"
+      "ref": "path+file://./rust/crates/lean-ctx-patterns#0.1.2"
     },
     {
       "dependsOn": [
@@ -17119,7 +17119,7 @@
         "registry+https://github.com/rust-lang/crates.io-index#serde_json@1.0.157",
         "registry+https://github.com/rust-lang/crates.io-index#sha2@0.11.0"
       ],
-      "ref": "path+file://./rust/crates/lean-ctx-protocol#0.10.4"
+      "ref": "path+file://./rust/crates/lean-ctx-protocol#0.10.5"
     },
     {
       "dependsOn": [
@@ -17164,7 +17164,7 @@
     {
       "dependsOn": [
         "registry+https://github.com/rust-lang/crates.io-index#blake3@1.8.6",
-        "path+file://./rust/crates/lean-ctx-protocol#0.10.4",
+        "path+file://./rust/crates/lean-ctx-protocol#0.10.5",
         "registry+https://github.com/rust-lang/crates.io-index#serde@1.0.230",
         "registry+https://github.com/rust-lang/crates.io-index#serde_json@1.0.157",
         "registry+https://github.com/rust-lang/crates.io-index#sha2@0.11.0",
@@ -20944,14 +20944,14 @@
   ],
   "metadata": {
     "component": {
-      "bom-ref": "path+file://./rust#lean-ctx-engine@3.12.32",
+      "bom-ref": "path+file://./rust#lean-ctx-engine@3.12.33",
       "components": [
         {
-          "bom-ref": "path+file://./rust#lean-ctx-engine@3.12.32 bin-target-0",
+          "bom-ref": "path+file://./rust#lean-ctx-engine@3.12.33 bin-target-0",
           "name": "lean_ctx",
-          "purl": "pkg:cargo/lean-ctx-engine@3.12.32?download_url=file://.#src/lib.rs",
+          "purl": "pkg:cargo/lean-ctx-engine@3.12.33?download_url=file://.#src/lib.rs",
           "type": "library",
-          "version": "3.12.32"
+          "version": "3.12.33"
         }
       ],
       "description": "LeanCTX | OSS library: the open-source runtime for the Context Gateway for AI agents behind the lean-ctx CLI, MCP server and proxy integrations.",
@@ -20971,10 +20971,10 @@
         }
       ],
       "name": "lean-ctx-engine",
-      "purl": "pkg:cargo/lean-ctx-engine@3.12.32?download_url=file://.",
+      "purl": "pkg:cargo/lean-ctx-engine@3.12.33?download_url=file://.",
       "scope": "required",
       "type": "library",
-      "version": "3.12.32"
+      "version": "3.12.33"
     },
     "properties": [
       {
@@ -20983,7 +20983,7 @@
       },
       {
         "name": "leanctx:cargo-lock-sha256",
-        "value": "4dea701c917b4bad685e8c79f98655912442ce292452d3979d90f34527b2ce21"
+        "value": "4d662480dfe5486d825513eee38c8189b5c47f55fb8a32e547be8e87f8782ce3"
       }
     ],
     "tools": [

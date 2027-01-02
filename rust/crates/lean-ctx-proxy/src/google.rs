@@ -288,11 +288,11 @@ mod tests {
         // Default (isolated) config; single content → boundary 0 → recent path.
         let _iso = lean_ctx::core::data_dir::isolated_data_dir();
         let _community = lean_ctx::core::policy::runtime::TestPolicyOverride::set(None);
-        // A compressible search result. The proxy must route the inline tool name
-        // to the shared engine, so its output matches the name-routed engine
-        // byte-for-byte (the contract that distinguishes this from `None`).
+        // A search result long enough to be cut (short ones stay whole). The
+        // proxy must hand it to the shared engine, so its output matches the
+        // engine byte-for-byte.
         // `infer_command`'s use of the name is unit-tested in `compress.rs`.
-        let raw = (0..150)
+        let raw = (0..1000)
             .map(|i| format!("src/matches.rs:{i}:    let matched = find(foo, bar, baz);"))
             .collect::<Vec<_>>()
             .join("\n");
@@ -327,7 +327,7 @@ mod tests {
         let _iso = lean_ctx::core::data_dir::isolated_data_dir();
         let _community = lean_ctx::core::policy::runtime::TestPolicyOverride::set(None);
         let output = (1..=300)
-            .map(|i| format!("build.log:{i}:[info] processed item {i:04} ok"))
+            .map(|i| format!("[info] processed item {i:04} ok"))
             .collect::<Vec<_>>()
             .join("\n");
         let result = |command: &str, with_id: bool| {
@@ -359,7 +359,7 @@ mod tests {
         };
 
         for with_id in [true, false] {
-            let filtered = result("rg -n processed build.log | head -400", with_id);
+            let filtered = result("rg processed build.log | head -400", with_id);
             assert_eq!(filtered, output, "the grep call keeps its result whole");
             assert_ne!(
                 result("make build", with_id),

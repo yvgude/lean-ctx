@@ -508,6 +508,8 @@ fn secret_and_path_shaped_values_are_rejected() {
         "api_key=abcdef",
         "access_key=abcdef",
         "AWS_SECRET=abc",
+        "Passwort: abc",
+        "kennwort = abc",
         "password: hunter2",
         "Bearer abcdef",
         "-----BEGIN PRIVATE KEY-----",

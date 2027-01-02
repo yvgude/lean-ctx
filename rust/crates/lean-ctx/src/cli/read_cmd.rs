@@ -611,13 +611,19 @@ fn local_read(
             }
             out.line(&output);
             let sent = count_tokens(&output);
-            out.savings(original_tokens, sent);
+            // The alternative to this read is the same lines raw, not the file.
+            let baseline = lean_ctx_server::tools::ctx_read::requested_baseline_tokens(
+                &content,
+                m,
+                original_tokens,
+            );
+            out.savings(baseline, sent);
             CommandOutput::local(
                 0,
                 storable.then_some(Recording::Read {
                     path: path.to_string(),
                     mode: "lines".to_string(),
-                    input_tokens: original_tokens,
+                    input_tokens: baseline,
                     output_tokens: sent,
                     cache_hit: false,
                     elapsed: read_start.elapsed(),

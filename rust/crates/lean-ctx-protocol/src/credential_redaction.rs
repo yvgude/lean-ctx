@@ -395,7 +395,7 @@ fn rules() -> Vec<Rule> {
         Rule {
             label: "API key param",
             regex: static_regex!(
-                r#"(?im)((?:^|[^a-z0-9])(?:api[_-]?key|apikey|access[_-]?key|secret[_-]?key|token|password|passwd|pwd|secret)\s*[=:]\s*)([^\s\r\n,;&"']+)"#
+                r#"(?im)((?:^|[^a-z0-9])(?:api[_-]?key|apikey|access[_-]?key|secret[_-]?key|token|password|passwd|pwd|passwort|kennwort|secret)\s*[=:]\s*)([^\s\r\n,;&"']+)"#
             ),
             guard_value: true,
         },
@@ -429,7 +429,7 @@ fn rules() -> Vec<Rule> {
         Rule {
             label: "Generic long secret",
             regex: static_regex!(
-                r#"(?im)((?:^|[^a-z0-9])(?:key|token|secret|password|credential|auth)\s*[=:]\s*)(['"]?[a-zA-Z0-9+/=\-_]{32,}['"]?)"#
+                r#"(?im)((?:^|[^a-z0-9])(?:key|token|secret|password|passwort|kennwort|credential|auth)\s*[=:]\s*)(['"]?[a-zA-Z0-9+/=\-_]{32,}['"]?)"#
             ),
             guard_value: true,
         },
@@ -491,6 +491,8 @@ mod tests {
             "AKIA0123456789ABCDEF",
             "sk-provider-secret-123456",
             "AIza0123456789abcdefghijklmn",
+            "PASSWORT=Sommer-2026-Zug",
+            "Kennwort: Sommer-2026-Zug",
             "xoxb-0123456789abcdefghijklmn",
             "ghp_0123456789abcdefghijklmn",
             "-----BEGIN PRIVATE KEY-----\nsecret\n-----END PRIVATE KEY-----",
@@ -503,6 +505,7 @@ mod tests {
             "password: undefined",
             "private var token: ProbeCorrelation? = null",
             "safe source text",
+            "passwort_label: Zug-2026",
         ] {
             assert!(!contains_credential(value), "{value}");
         }

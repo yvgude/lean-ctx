@@ -314,12 +314,17 @@ pub fn shape_command_output(command: &str, output: &str, exit_code: Option<i32>)
     if carries_recovery_stub(output) {
         return output.to_string();
     }
-    let compressed = match exit_code {
-        Some(code) => {
-            lean_ctx::shell::compress::engine::compress_for_outcome(command, output, code)
-        }
-        None => lean_ctx::shell::compress::engine::compress_if_beneficial_pub(command, output),
+    let shorten = |log: &str| match exit_code {
+        Some(code) => lean_ctx::shell::compress::engine::compress_for_outcome(command, log, code),
+        None => lean_ctx::shell::compress::engine::compress_if_beneficial_pub(command, log),
     };
+    // The engine keeps marked (protected) spans itself.
+    let kept = if lean_ctx::core::protect::has_markers(output) {
+        None
+    } else {
+        super::source_output::preserve(output, Some(command), shorten)
+    };
+    let compressed = kept.unwrap_or_else(|| shorten(output));
     super::sticky_tools::in_pass(|| attach_ccr(output, compressed, CcrAudience::Local))
 }
 
@@ -1037,6 +1042,25 @@ fn compress_inner(content: &str, tool_name: Option<&str>, family: TokenizerFamil
         return content.to_string();
     }
 
+    // Citation-stamped research keeps its own rules below.
+    if !is_cited_research_output(content) {
+        let kept = TOOL_COMMAND.with(|command| {
+            super::source_output::preserve(content, command.borrow().as_deref(), |log| {
+                compress_log(log, tool_name, family)
+            })
+        });
+        if let Some(kept) = kept {
+            return kept;
+        }
+    }
+    compress_log(content, tool_name, family)
+}
+
+/// Compresses an output, or the part of one, that holds no source code.
+fn compress_log(content: &str, tool_name: Option<&str>, family: TokenizerFamily) -> String {
+    if content.len() < 200 || fits_verbatim(content) {
+        return content.to_string();
+    }
     if is_cited_research_output(content) {
         if looks_like_markdown(content) {
             let prose = compress_prose(content, None);

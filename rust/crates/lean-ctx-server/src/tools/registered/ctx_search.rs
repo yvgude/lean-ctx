@@ -150,6 +150,7 @@ impl McpTool for CtxSearchTool {
         let mut result = result;
         if let Ok(output) = &mut result
             && matches!(action, SearchAction::Regex | SearchAction::Semantic)
+            && !answers_in_json(args)
             && let Some(block) = crate::tools::seamit_answer::block(args, &ctx.project_root)
         {
             output.text.push_str(&block);
@@ -176,6 +177,19 @@ impl McpTool for CtxSearchTool {
         args.is_some_and(|args| matches!(SearchAction::resolve(args), SearchAction::Regex))
             && !crate::tools::seamit_answer::configured()
     }
+
+    fn produces_machine_readable(&self, args: Option<&Map<String, Value>>) -> bool {
+        args.is_some_and(answers_in_json)
+    }
+}
+
+/// `action=semantic, mode=both` answers with one JSON object
+/// (`ctx_semantic_search::rankings`); any text after it breaks the parser.
+fn answers_in_json(args: &Map<String, Value>) -> bool {
+    matches!(SearchAction::resolve(args), SearchAction::Semantic)
+        && get_str(args, "mode").is_some_and(|mode| mode.eq_ignore_ascii_case("both"))
+        && !get_bool(args, "workspace").unwrap_or(false)
+        && !get_bool(args, "artifacts").unwrap_or(false)
 }
 
 fn record_attribution_result(
@@ -527,7 +541,8 @@ fn handle_semantic_in_view(
 
     // Legacy cross-store blocks have no current original-source provenance.
     // Keep them out of protected results, including explicit mode refusals.
-    if !lean_ctx::core::policy::runtime::is_active() {
+    // A JSON answer stays one JSON object.
+    if !lean_ctx::core::policy::runtime::is_active() && !answers_in_json(args) {
         let _phase = lean_ctx::core::phase_timing::enter("ctx_search semantic: kernel enrichment");
         let kernel_budget = 100;
         if let Some(enrichment) =

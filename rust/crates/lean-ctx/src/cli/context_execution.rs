@@ -531,7 +531,7 @@ mod tests {
         use lean_ctx::core::ocla::builtin::savings_ledger::BuiltinSavingsLedger;
         use lean_ctx::core::ocla::traits::SavingsLedger;
         use lean_ctx::core::ocla::types::{OclaRequestContext, SavingsEvidence};
-        use lean_ctx::core::savings_ledger::{record_read_event, store};
+        use lean_ctx::core::savings_ledger::{record_tool_event, store};
 
         let _data = lean_ctx::core::data_dir::isolated_data_dir();
         let _ledger = RestoreEnv::set("LEAN_CTX_SAVINGS_LEDGER", "on");
@@ -559,7 +559,7 @@ mod tests {
         assert_eq!(direct[0].tool, "ocla_savings");
         assert_eq!(direct[0].saved_tokens, 600);
 
-        record_read_event(500, 200, None, None);
+        record_tool_event("ctx_read", 500, 300, None, None);
         evidence.original_tokens = 500;
         evidence.delivered_tokens = 300;
         "caller-projection".clone_into(&mut evidence.context.request_id);

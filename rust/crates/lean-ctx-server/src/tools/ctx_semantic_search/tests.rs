@@ -699,7 +699,7 @@ mod incomplete_index_tests {
         let note = Some(INCOMPLETE_INDEX_NOTE);
         assert_eq!(
             with_note("hit".into(), note),
-            format!("hit\n{INCOMPLETE_INDEX_NOTE}\n")
+            format!("hit\n\n{INCOMPLETE_INDEX_NOTE}\n")
         );
         assert_eq!(with_note("ERR: no".into(), note), "ERR: no");
         assert_eq!(with_note("hit".into(), None), "hit");

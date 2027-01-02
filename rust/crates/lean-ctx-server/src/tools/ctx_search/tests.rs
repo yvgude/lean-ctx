@@ -1177,4 +1177,9 @@ fn spent_protected_read_budget_is_not_reported_as_policy_withholding() {
             || out.contains("search stopped after the"),
         "the early stop is not explained: {out}"
     );
+    // The scope: the ten sources and the policy file.
+    assert!(
+        !out.contains("read budget of this search is spent") || out.contains(" of 11 files: "),
+        "the note does not say how much was left out: {out}"
+    );
 }

@@ -282,11 +282,7 @@ fn format_savings_summary() -> String {
             .to_string();
     }
     let v = core::savings_ledger::verify();
-    let energy_tokens = if s.bounce_events > 0 {
-        s.net_saved_tokens()
-    } else {
-        s.saved_tokens
-    };
+    let energy_tokens = s.net_saved_tokens();
 
     let t = core::theme::load_theme(&core::config::Config::load().theme);
     let rst = core::theme::rst();
@@ -323,22 +319,31 @@ fn format_savings_summary() -> String {
     // Integrity status on its own line — the "BROKEN" badge is too long to share
     // the Events row without overflowing the box border.
     out.push(sl(&format!("  {integrity_badge}")));
-    if s.bounce_events > 0 {
+    if s.bounce_events > 0 || s.extra_events > 0 {
         out.push(sl(&format!(
             "  {bold}Saved{rst}       {sc}{}{rst}  {dim}(gross){rst}",
             format_tokens(s.saved_tokens)
         )));
-        out.push(sl(&format!(
-            "  {bold}Bounce{rst}      {m}{}{rst}  {dim}({} re-reads){rst}",
-            format_tokens(s.bounce_tokens),
-            s.bounce_events
-        )));
+        if s.bounce_events > 0 {
+            out.push(sl(&format!(
+                "  {bold}Bounce{rst}      {m}{}{rst}  {dim}({} re-reads){rst}",
+                format_tokens(s.bounce_tokens),
+                s.bounce_events
+            )));
+        }
+        if s.extra_events > 0 {
+            out.push(sl(&format!(
+                "  {bold}Extra{rst}       {m}{}{rst}  {dim}({} answers above raw size){rst}",
+                format_tokens(s.extra_tokens),
+                s.extra_events
+            )));
+        }
         out.push(sl(&format!(
             "  {bold}Net saved{rst}   {sc}{bold}{}{rst}",
             format_tokens(s.net_saved_tokens())
         )));
         out.push(sl(&format!(
-            "  {bold}USD{rst}         {sc}{bold}${:.2}{rst}  {dim}(net of bounce){rst}",
+            "  {bold}USD{rst}         {sc}{bold}${:.2}{rst}  {dim}(net, at the input rate){rst}",
             s.saved_usd
         )));
     } else {
@@ -347,8 +352,14 @@ fn format_savings_summary() -> String {
             format_tokens(s.saved_tokens)
         )));
         out.push(sl(&format!(
-            "  {bold}USD{rst}         {sc}{bold}${:.2}{rst}",
+            "  {bold}USD{rst}         {sc}{bold}${:.2}{rst}  {dim}(at the input rate){rst}",
             s.saved_usd
+        )));
+    }
+    if s.provider_cache_discount_usd > 0.0 {
+        out.push(sl(&format!(
+            "  {bold}Cache{rst}       {m}${:.2}{rst}  {dim}(provider discount, not ours){rst}",
+            s.provider_cache_discount_usd
         )));
     }
     // Honest net-of-injection (#361, #685): subtract lean-ctx's own fixed per-turn
@@ -411,10 +422,16 @@ fn format_savings_summary() -> String {
 
     // Mechanism attribution (enterprise#19): only rendered once a second
     // mechanism exists — a pure-compression ledger keeps its familiar output.
-    if s.by_mechanism.len() >= 2 {
+    // The provider's cache discount has its own line above and is no saving.
+    let mechanisms: Vec<_> = s
+        .by_mechanism
+        .iter()
+        .filter(|(mechanism, ..)| mechanism != core::savings_ledger::MECHANISM_CACHING)
+        .collect();
+    if mechanisms.len() >= 2 {
         out.push(String::new());
         out.push(format!("  {}", t.box_top_labeled(w, "BY MECHANISM")));
-        for (mechanism, tok, usd) in &s.by_mechanism {
+        for (mechanism, tok, usd) in mechanisms {
             out.push(sl(&format!(
                 "  {m}{mechanism:<22}{rst} {:>10} tok  {sc}${usd:.2}{rst}",
                 format_tokens(*tok)
@@ -426,7 +443,10 @@ fn format_savings_summary() -> String {
     // G8 Token-Stream Attribution (#1191)
     if !s.by_stream.is_empty() {
         out.push(String::new());
-        out.push(format!("  {}", t.box_top_labeled(w, "BY TOKEN STREAM")));
+        out.push(format!(
+            "  {}",
+            t.box_top_labeled(w, "BY TOKEN STREAM (same tokens at cache rates)")
+        ));
         for (stream, tok, usd) in &s.by_stream {
             let label = match stream.as_str() {
                 "first_inject" => "First inject (cache_write)",

@@ -14,8 +14,15 @@
 //! symbols always pass through.
 
 use super::{Decision, MIN_SAVED_TOKENS, Policy, RuleMode, read_dedup};
-use lean_ctx::core::auto_mode_resolver::{OUTLINE_MIN_LINES, outline_mode};
+use lean_ctx::core::auto_mode_resolver::outline_mode;
 use lean_ctx::core::tokens::count_tokens;
+
+/// A native Read is outlined above this many lines. Higher than `ctx_read`'s
+/// own limit, because here the model did not ask for an outline and a wrong
+/// guess costs it a second Read. In 1,829 recorded outlines the whole file was
+/// read again after 62 % of those under 500 lines, 43 % of those with 500 to
+/// 999 and 29 % of those with 1,000 to 1,999.
+const FIRST_READ_MIN_LINES: usize = 1_000;
 
 /// Offset/limit sentinel of the per-file outline record: no real read window
 /// uses it, so the record never collides with R1.read's window records.
@@ -85,7 +92,7 @@ pub(super) fn first_view(
     }
     let shown = content.lines().count();
     let total_lines = total_lines.max(shown);
-    if total_lines <= OUTLINE_MIN_LINES {
+    if total_lines <= FIRST_READ_MIN_LINES {
         return None;
     }
     // One record per file however it is spelled (a symlinked directory, a

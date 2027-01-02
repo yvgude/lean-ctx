@@ -507,6 +507,30 @@ mod carrier_lineage_tests {
     }
 
     #[test]
+    fn a_line_window_is_recorded_against_the_requested_lines() {
+        let fixture = governed();
+        let lines: Vec<String> = (1..=721).map(|i| format!("entry number {i}")).collect();
+        let path = fixture.file("notes.txt", &lines.join("\n"));
+        let root = fixture.root.clone();
+        let (output, _) = fixture.carried(
+            "ctx_read",
+            serde_json::json!({ "path": path, "mode": "lines:100-109" }),
+            false,
+            |out| local_read(&path, &root, "lines:100-109", true, false, out),
+        );
+        let Some(Recording::Read {
+            input_tokens,
+            output_tokens,
+            ..
+        }) = output.recording
+        else {
+            panic!("a delivered window is recorded");
+        };
+        assert_eq!(input_tokens, count_tokens(&lines[99..109].join("\n")));
+        assert!(output_tokens > input_tokens, "the framing is extra");
+    }
+
+    #[test]
     fn output_with_a_hint_or_an_error_is_printed_but_not_registered() {
         let fixture = governed();
         let content = "line one\nline two\nline three\n";

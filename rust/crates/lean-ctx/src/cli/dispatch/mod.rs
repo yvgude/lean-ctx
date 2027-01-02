@@ -993,6 +993,10 @@ pub fn run() {
                     "govern" => {
                         hook_handlers::arm_fail_open_watchdog(std::time::Duration::from_secs(4));
                     }
+                    // Detached: no host waits for it.
+                    "govern-account" => {
+                        hook_handlers::arm_fail_open_watchdog(std::time::Duration::from_secs(20));
+                    }
                     _ => hook_handlers::arm_watchdog(std::time::Duration::from_secs(5)),
                 }
                 match action {
@@ -1002,6 +1006,7 @@ pub fn run() {
                     "write-guard" => hook_handlers::handle_write_guard(),
                     "read-dedup" => hook_handlers::handle_read_dedup(),
                     "govern" => hook_handlers::handle_govern(),
+                    "govern-account" => hook_handlers::handle_govern_account(),
                     "rewrite-enforce" => hook_handlers::handle_rewrite_enforce(),
                     "observe" => {
                         let lifecycle = external_lifecycle_guard(

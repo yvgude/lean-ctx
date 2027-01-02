@@ -24,6 +24,10 @@ pub(super) fn run_mcp_server() -> Result<()> {
     // process entry to the completed MCP initialize handshake.
     let started_at = std::time::Instant::now();
 
+    // The handshake counts the tokens of its instructions. Loading the
+    // tokenizer is the longest step before that answer: do it alongside.
+    std::thread::spawn(|| lean_ctx::core::tokens::count_tokens("warm"));
+
     lean_ctx::core::runtime_flags::enable_mcp_server();
     // Apply the `LEAN_CTX_KERNEL_*` switches once, so kernel health reports
     // the configuration this process actually runs with.
@@ -74,7 +78,7 @@ pub(super) fn run_mcp_server() -> Result<()> {
     // concurrent sessions still spikes the host on startup (#460). Resolve the
     // cap in three tiers:
     //   1. an explicit `LEANCTX_INDEX_THREADS` / config value always wins;
-    //   2. otherwise, if other lean-ctx processes are running, split the cores
+    //   2. otherwise, if other MCP servers are running, split the cores
     //      fairly across the fleet so N sessions use ~one core-count of index
     //      work between them instead of N × all-cores;
     //   3. a lone session keeps rayon's all-cores default untouched (0 = no cap).
@@ -83,7 +87,10 @@ pub(super) fn run_mcp_server() -> Result<()> {
         if configured > 0 {
             configured
         } else {
+            #[cfg(unix)]
+            let concurrent = super::mcp_instances::live_servers();
             // `find_pids_by_name` excludes us, so +1 counts this process too.
+            #[cfg(not(unix))]
             let concurrent = lean_ctx::ipc::process::find_pids_by_name("lean-ctx").len() + 1;
             if concurrent > 1 {
                 herd_aware_index_threads(parallelism, concurrent)

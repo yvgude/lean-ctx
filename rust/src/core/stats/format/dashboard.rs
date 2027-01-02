@@ -74,7 +74,9 @@ pub fn format_gain_hero_themed(t: &Theme) -> String {
     let c4 = t.accent.fg();
     let tok_val = format_big(input_saved);
     let pct_val = format!("{pct:.0}%");
-    let usd_val = format_usd(cost.total_saved);
+    // The measured token difference at the input rate; the assumed shorter replies
+    // are named in the cost breakdown only.
+    let usd_val = format_usd(cost.input_cost_without - cost.input_cost_with);
 
     let kw = 18;
     let v1 = theme::pad_right(&format!("{c1}{bold}{tok_val}{rst}"), kw);
@@ -89,7 +91,7 @@ pub fn format_gain_hero_themed(t: &Theme) -> String {
 
     let l1 = theme::pad_right(&format!("{dim}token difference{rst}"), kw);
     let l2 = theme::pad_right(&format!("{dim}representation ratio{rst}"), kw);
-    let l3 = theme::pad_right(&format!("{dim}USD estimate{rst}"), kw);
+    let l3 = theme::pad_right(&format!("{dim}USD, input rate{rst}"), kw);
     out.push(box_line(&format!("  {l1}{l2}{l3}")));
     out.push(box_line(""));
 
@@ -327,7 +329,9 @@ fn render_gain_dashboard_for_store(
     let tok_val = format_big(total_saved);
     let pct_val = format!("{pct:.1}%");
     let cmd_val = format_num(store.total_commands);
-    let usd_val = format_usd(cost.total_saved);
+    // The measured token difference at the input rate; the assumed shorter replies
+    // are named in the cost breakdown only.
+    let usd_val = format_usd(cost.input_cost_without - cost.input_cost_with);
 
     let c1 = t.success.fg();
     let c2 = t.secondary.fg();
@@ -353,7 +357,7 @@ fn render_gain_dashboard_for_store(
     let l1 = theme::pad_right(&format!("{dim}token difference{rst}"), kw[0]);
     let l2 = theme::pad_right(&format!("{dim}compression{rst}"), kw[1]);
     let l3 = theme::pad_right(&format!("{dim}commands{rst}"), kw[2]);
-    let l4 = theme::pad_right(&format!("{dim}USD estimate{rst}"), kw[3]);
+    let l4 = theme::pad_right(&format!("{dim}USD, input rate{rst}"), kw[3]);
     out.push(box_line(&format!("     {l1}{l2}{l3}{l4}")));
     out.push(box_line(""));
     out.push(format!("  {}", t.box_bottom(w)));
@@ -445,6 +449,11 @@ fn render_gain_dashboard_for_store(
         "  {c}{bold}You saved{rst}          {c}{bold}{:>10}{rst}  {dim}── {saved_pct:.1}% reduction ──{rst}",
         format_usd(cost.total_saved),
         c = t.success.fg(),
+    )));
+    out.push(sec_line(&format!(
+        "  {dim}{} token difference + {} assumed shorter replies{rst}",
+        format_usd(cost.input_cost_without - cost.input_cost_with),
+        format_usd(cost.output_cost_without - cost.output_cost_with),
     )));
     out.push(format!("  {}", t.box_bottom_square(w)));
 

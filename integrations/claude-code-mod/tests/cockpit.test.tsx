@@ -20,6 +20,7 @@ const BAND = {
   component: "AbovePrompt",
   props: {
     hasSurvey: false,
+    isCollapsed: false,
     isWorking: false,
     maxRows: 6,
     bodyColumns: 100,
@@ -161,4 +162,35 @@ test("a failing proof backs off instead of running every five minutes", async ($
   // a minute at a time, as the animation frames tick while a proof is shown.
   for (let minute = 0; minute <= 20; minute++) await clock.advance(60_000);
   expect(runs.length).toBe(3);
+});
+
+// GitHub #2379: every surface, hidden ones too, was drawn 14 times a second for
+// as long as Claude worked, a fifth of a core per session.
+test("a waiting turn draws slowly, and a switched-off band not at all", async ($, on) => {
+  const clock = mock.clock(on, { now: 1_000_000 });
+  let drawn = 0;
+  on("ui.render", { component: "AbovePrompt" }, ($, e) => {
+    drawn += 1;
+    const { Text } = $.ui.resolve(e);
+    return <Text>engine band</Text>;
+  });
+  on("turn.start", ($, event) => ({ turnId: event.turnId }));
+  await startSession($, on, () => "{}");
+  await $.turn.start({ text: "build it", turnId: "turn-1" });
+  const ui = await $.ui.mount({ ...BAND, props: { ...BAND.props, isWorking: true }, surface: "terminal" });
+  await clock.advance(5_000);
+  drawn = 0;
+  await clock.advance(10_000);
+  expect(drawn).toBeGreaterThan(5);
+  expect(drawn).toBeLessThan(30);
+
+  await $.command.run({ command: "cockpit", args: "pulse off" } as never);
+  await clock.advance(1_000);
+  drawn = 0;
+  await clock.advance(10_000);
+  expect(drawn).toBe(0);
+  await $.command.run({ command: "cockpit", args: "pulse on" } as never);
+  await clock.advance(1_000);
+  expect(await ui.find({ type: "Raster", key: "band-handoff" })).toBeDefined();
+  await ui.unmount();
 });

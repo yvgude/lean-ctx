@@ -614,3 +614,40 @@ async fn a_failing_call_of_a_declaring_tool_is_an_error_and_never_a_delivery() {
         );
     }
 }
+
+/// A read of named lines is measured against those raw lines. Its framing makes the
+/// answer larger, so the ledger holds extra consumption, not a share of the file.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn line_window_reads_are_booked_against_the_requested_lines() {
+    use lean_ctx::core::{savings_ledger, tokens::count_tokens};
+
+    let fixture = Fixture::new();
+    let lines: Vec<String> = (1..=721)
+        .map(|i| format!("pub fn handler_{i}(request: Request) -> Response {{ route({i}) }}"))
+        .collect();
+    let path = fixture.file("routes.rs", &lines.join("\n"));
+    let requested = count_tokens(&lines[99..109].join("\n")) as u64;
+
+    for (n, mode) in ["lines:100-109", "anchored:100-109"].iter().enumerate() {
+        let ctx = fixture.context(&path);
+        fixture
+            .read(&ctx, &path, &json!({ "mode": mode }))
+            .unwrap_or_else(|e| panic!("mode {mode}: {e}"));
+
+        // The ledger is written on a background thread.
+        let ledger = savings_ledger::store::default_path().expect("ledger path");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while savings_ledger::store::load(&ledger).len() <= n {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "mode {mode}: no event"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let event = savings_ledger::store::load(&ledger).remove(n);
+        assert_eq!(event.baseline_tokens, requested, "mode {mode}");
+        assert!(event.actual_tokens > requested, "mode {mode}");
+        assert_eq!(event.saved_tokens, 0, "mode {mode}");
+        assert!(event.saved_usd < 0.0, "mode {mode}");
+    }
+}
