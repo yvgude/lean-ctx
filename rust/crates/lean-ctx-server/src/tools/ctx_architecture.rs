@@ -4,7 +4,7 @@
 //! Discovers module clusters, dependency layers, entrypoints, cycles,
 //! and structural patterns from the Property Graph.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use lean_ctx::core::property_graph::CodeGraph;
@@ -1134,51 +1134,54 @@ struct Layer {
 }
 
 fn compute_layers(data: &GraphData) -> Vec<Layer> {
-    let leaf_files: HashSet<&String> = data
-        .all_files
+    let files: Vec<_> = data.all_files.iter().collect();
+    let index: HashMap<_, _> = files.iter().enumerate().map(|(i, &f)| (f, i)).collect();
+    let adj: Vec<Vec<usize>> = files
         .iter()
-        .filter(|f| data.forward.get(*f).is_none_or(std::vec::Vec::is_empty))
+        .map(|&file| {
+            data.forward
+                .get(file)
+                .into_iter()
+                .flatten()
+                .map(|dep| index[dep])
+                .collect()
+        })
         .collect();
 
-    let mut depth_map: HashMap<String, usize> = HashMap::new();
-    let mut queue: VecDeque<(String, usize)> = VecDeque::new();
-
-    for leaf in &leaf_files {
-        depth_map.insert((*leaf).clone(), 0);
-        queue.push_back(((*leaf).clone(), 0));
-    }
-
-    while let Some((file, depth)) = queue.pop_front() {
-        if let Some(dependents) = data.reverse.get(&file) {
-            for dep in dependents {
-                let new_depth = depth + 1;
-                let current = depth_map.get(dep).copied().unwrap_or(0);
-                if new_depth > current {
-                    depth_map.insert(dep.clone(), new_depth);
-                    queue.push_back((dep.clone(), new_depth));
-                }
-            }
+    // Tarjan emits dependencies first. Resolve a cycle as one layer: its
+    // internal edges still have no depth, so they cannot increase it forever.
+    let mut depths = vec![None; files.len()];
+    for component in lean_ctx_ext::core::graph_analysis::tarjan_scc(&adj) {
+        let depth = if adj[component[0]].is_empty() {
+            Some(0)
+        } else {
+            component
+                .iter()
+                .flat_map(|&i| &adj[i])
+                .filter_map(|&dep| depths[dep])
+                .max()
+                .map(|d| d + 1)
+        };
+        for i in component {
+            depths[i] = depth;
         }
     }
 
-    for file in &data.all_files {
-        depth_map.entry(file.clone()).or_insert(0);
-    }
-
-    let max_depth = depth_map.values().copied().max().unwrap_or(0);
+    // Keep files with no path to a leaf at depth zero.
     let mut layers: Vec<Layer> = Vec::new();
-    for d in 0..=max_depth {
-        let mut files: Vec<String> = depth_map
-            .iter()
-            .filter(|&(_, &depth)| depth == d)
-            .map(|(f, _)| f.clone())
-            .collect();
-        if !files.is_empty() {
-            files.sort();
-            layers.push(Layer { depth: d, files });
+    for (file, depth) in files.into_iter().zip(depths) {
+        let depth = depth.unwrap_or(0);
+        while layers.len() <= depth {
+            layers.push(Layer {
+                depth: layers.len(),
+                files: Vec::new(),
+            });
         }
+        layers[depth].files.push(file.clone());
     }
-
+    for layer in &mut layers {
+        layer.files.sort();
+    }
     layers
 }
 
@@ -1369,6 +1372,30 @@ mod tests {
 
         let layer2 = layers.iter().find(|l| l.depth == 2).unwrap();
         assert!(layer2.files.contains(&"a.rs".to_string()));
+    }
+
+    #[test]
+    fn layers_cycle_with_leaf_exit() {
+        // a <-> b imports a leaf. Re-enqueuing on every longer path never stops.
+        let data = GraphData {
+            forward: HashMap::from([
+                ("app".into(), vec!["a".into(), "leaf".into()]),
+                ("a".into(), vec!["b".into(), "leaf".into()]),
+                ("b".into(), vec!["a".into()]),
+            ]),
+            reverse: HashMap::from([
+                ("a".into(), vec!["app".into(), "b".into()]),
+                ("b".into(), vec!["a".into()]),
+                ("leaf".into(), vec!["a".into(), "app".into()]),
+            ]),
+            all_files: ["app", "a", "b", "leaf"].map(String::from).into(),
+        };
+
+        let layers = compute_layers(&data);
+        assert_eq!(layers.len(), 3);
+        assert_eq!(layers[0].files, ["leaf"]);
+        assert_eq!(layers[1].files, ["a", "b"]);
+        assert_eq!(layers[2].files, ["app"]);
     }
 
     #[test]
