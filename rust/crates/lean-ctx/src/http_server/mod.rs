@@ -410,6 +410,17 @@ async fn v1_index_ensure(Json(body): Json<IndexEnsureBody>) -> impl IntoResponse
         return (StatusCode::BAD_REQUEST, "root is required\n");
     }
     let root = body.root;
+    // Validate root is safe to scan before building an index
+    if !lean_ctx::core::graph_index::is_safe_scan_root_public(&root) {
+        tracing::warn!(
+            "[http] refusing to build index for unsafe root: {}",
+            root
+        );
+        return (
+            StatusCode::BAD_REQUEST,
+            "root is not a valid project directory (blocked: system path, no project markers, or too broad)\n",
+        );
+    }
     // Under a Workspace this daemon indexes only its roots (#2120).
     if !lean_ctx::core::workspace_authority::root_authorized(std::path::Path::new(&root)) {
         return (
@@ -431,6 +442,26 @@ async fn v1_index_ensure(Json(body): Json<IndexEnsureBody>) -> impl IntoResponse
         }
     });
     (StatusCode::OK, "{\"status\":\"ok\"}\n")
+}
+
+/// POST /v1/prune — request jemalloc purge to free retained pages back to the OS
+async fn v1_prune() -> impl IntoResponse {
+    let _ = crate::core::memory_guard::jemalloc_purge();
+    (StatusCode::OK, "{\"pruned\":true}\n")
+}
+
+/// GET /v1/memory — current process RSS in kB (reads /proc/self/status on Linux)
+async fn v1_memory() -> impl IntoResponse {
+    let rss_kb = std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|s| {
+            s.lines()
+                .find(|l| l.starts_with("VmRSS:"))
+                .and_then(|l| l.split_whitespace().nth(1))
+                .and_then(|v| v.parse::<u64>().ok())
+        })
+        .unwrap_or(0);
+    (StatusCode::OK, format!("{{\"rss_kb\":{rss_kb}}}\n"))
 }
 
 #[derive(Debug, Deserialize)]
@@ -1226,6 +1257,8 @@ fn build_router(
         .route("/v1/tools/call", axum::routing::post(v1_tool_call))
         .route("/v1/events", get(v1_events))
         .route("/v1/metrics", get(v1_metrics))
+        .route("/v1/prune", axum::routing::post(v1_prune))
+        .route("/v1/memory", get(v1_memory))
         .route("/v1/context/summary", get(v1_context_summary))
         .route("/v1/events/search", get(v1_events_search))
         .route("/v1/events/lineage", get(v1_events_lineage))

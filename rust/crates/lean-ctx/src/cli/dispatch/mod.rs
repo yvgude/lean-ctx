@@ -613,6 +613,10 @@ pub fn run() {
                 super::cmd_discover(&rest);
                 return;
             }
+            "memory-dump" | "memory" => {
+                super::cmd_memory_dump(&rest);
+                return;
+            }
             "engine" => {
                 super::cmd_engine(&rest);
                 return;
