@@ -58,6 +58,7 @@ mod kit_cmd;
 mod knowledge_cmd;
 mod knowledge_freshness_cmd;
 mod knowledge_graph_cmd;
+mod memory_dump_cmd;
 pub(crate) mod knowledge_shared;
 #[allow(warnings)]
 mod learn_cmd;
@@ -157,6 +158,7 @@ pub use ocla_cmd::cmd_ocla;
 pub(crate) use output_savings_cmd::cmd_output_savings;
 pub(crate) use overview_cmd::cmd_overview;
 pub(crate) use pack_cmd::cmd_pack;
+pub(crate) use memory_dump_cmd::cmd_memory_dump;
 pub(crate) use policy_cmd::cmd_policy;
 pub use profile_cmd::*;
 pub(crate) use prompt_cmd::cmd_prompt_segment;
